@@ -176,6 +176,8 @@ def _paired_analysis(result):
 
 def _worst_group(groups):
     """(readable name, its change) for the group with the lowest bound, preferring plain names."""
+    if not all(-1 <= group["lower"] <= 1 for group in groups.values()):  # false for NaN too
+        raise ValueError("a group change is outside -1 to 1")
     name, change = min(groups.items(), key=lambda item: (item[1]["lower"], len(item[0])))
     dimension, _, value = name.partition("=")
     if value.startswith("["):  # policy and task cells are stored as JSON lists

@@ -40,7 +40,7 @@ def main(argv=None):
             else:  # a file carries its own claims, and nothing here can re-check them
                 bundle = Bundle.model_validate_json(args.source.read_bytes())
                 bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
-        except (OSError, RecursionError, KeyError, ValueError) as error:
+        except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
             parser.error(f"cannot show {args.source or 'the diagnostic'}: {error!r}"[:600])
         if args.design:  # validated like any file; shown as that file's claim
             if bundle.search:

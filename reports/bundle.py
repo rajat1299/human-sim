@@ -266,8 +266,7 @@ class DesignSearch(Record):
             raise ValueError("a search with unsearched variables is not exhaustive")
         for c in self.candidates:
             _unique(f"held-out run of {c.id}", (h.run for h in c.held_out))
-            if c.confirmed and (not c.held_out
-                                or any(h.change_lower <= 0 or not h.publishable for h in c.held_out)):
+            if c.confirmed and (not c.held_out or any(h.change_lower <= 0 for h in c.held_out)):
                 raise ValueError(f"{c.id} is marked confirmed, which its held-out runs do not support")
         if (self.decision == "recommend") != (self.recommended is not None):
             raise ValueError("a recommendation names a candidate, and only a recommendation does")
@@ -275,7 +274,8 @@ class DesignSearch(Record):
             best = next((c for c in self.candidates if c.id == self.recommended), None)
             if (best is None or not best.confirmed or not best.edits or not best.within_space
                     or best.change_lower <= 0 or set(best.constraints.values()) - {"pass"}
-                    or not self.screen_valid or any(c.verdict == "error" for c in self.candidates)):
+                    or not self.screen_valid or any(c.verdict == "error" for c in self.candidates)
+                    or any(not h.publishable for h in best.held_out)):
                 raise ValueError("the recommended candidate is unconfirmed, unimproved, out of "
                                  "bounds or has an unmet constraint, or the search had errors")
         return self

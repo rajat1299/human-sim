@@ -441,6 +441,24 @@ test.describe("invented test data", () => {
     await expect(page.locator("#verdict")).not.toContainText("none could be lost");
   });
 
+  test("never rounds a recorded loss to zero, and reports both stages beside a recommendation", async ({ page }) => {
+    await page.evaluate(() => {
+      const element = document.getElementById("bundle-data")!;
+      const bundle = JSON.parse(element.textContent!);
+      const best = bundle.search.candidates[0];
+      Object.assign(bundle.search, { decision: "recommend", recommended: best.id });
+      Object.assign(best, { lost: 1 / 3000, possibly_lost: 0, change_lower: 0.5 });
+      Object.assign(best.held_out[0], { lost: 1 / 3000, possibly_lost: 0, worst_group_lower: 0.1 });
+      element.textContent = JSON.stringify(bundle);
+      const script = document.createElement("script");
+      script.textContent = [...document.querySelectorAll("script")].at(-1)!.textContent;
+      document.body.append(script);
+    });
+    await expect(page.locator("#search-losses")).toHaveText(
+      "At the search stage: under 0.001 of trials went from pass to fail. In held-out runs, at most: under 0.001 of trials went from pass to fail.");
+    await expect(page.locator("#held-out-table")).toContainText("under 0.001");
+  });
+
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {
     await page.getByLabel("Table of").selectOption("reach");
     await expect(page.locator("#matrix-validated caption")).toContainText("2 of 4 saved bodies");

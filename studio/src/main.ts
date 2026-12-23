@@ -729,7 +729,10 @@ function renderSearch(): void {
   $("search").hidden = false;
   const edited = (edits: [string, number | string][]) => edits.map(([name, value]) =>
     typeof value === "number" ? `${name} ${value > 0 ? "+" : ""}${value} m` : `${name} = ${value}`).join("; ") || "unedited design";
-  const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(3)}`;
+  // A nonzero loss or change must never round to 0.000.
+  const tiny = (v: number) => v !== 0 && Math.abs(v) < 0.0005;
+  const share = (v: number) => (tiny(v) ? "under 0.001" : v.toFixed(3));
+  const signed = (v: number) => (tiny(v) ? (v < 0 ? "just under 0" : "just over 0") : `${v > 0 ? "+" : ""}${v.toFixed(3)}`);
   const limits = (c: { constraints: Record<string, string> }) =>
     Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded";
   const heldOut = (c: (typeof search.candidates)[number]) => {
@@ -752,9 +755,18 @@ function renderSearch(): void {
   const lost = most((h) => h.lost);
   const maybe = most((h) => h.possibly_lost);
   const group = most((h) => -h.worst_group_lower);
-  const losses = best && (lost > 0 || maybe > 0 || group > 0)
-    ? `In its held-out runs, up to ${lost.toFixed(3)} of trials went from pass to fail, up to ${maybe.toFixed(3)} from pass to unknown or error, and the worst group could be down by up to ${group.toFixed(3)}.`
-    : "";
+  const found = (stage: string, fail: number, unsure: number, worst: number) => {
+    const parts = [
+      fail > 0 && `${share(fail)} of trials went from pass to fail`,
+      unsure > 0 && `${share(unsure)} went from pass to unknown or error`,
+      worst > 0 && `the worst group could be down by ${share(worst)}`,
+    ].filter(Boolean);
+    return parts.length ? `${stage}: ${parts.join("; ")}.` : "";
+  };
+  const losses = best ? [
+    found("At the search stage", best.lost, best.possibly_lost, 0),
+    found("In held-out runs, at most", lost, maybe, group),
+  ].filter(Boolean).join(" ") : "";
   fill("search-body",
     h("p", { className: "banner", role: "note" },
       "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
@@ -769,12 +781,12 @@ function renderSearch(): void {
       ["Edit", "Within declared bounds", "Passed the record's held-out checks", "Constraints", "Change, lower to upper",
         "Pass became fail", "Pass became unknown or error", "Verdict", "On the front"],
       search.candidates.map((c) => [edited(c.edits), c.within_space ? "yes" : "no, outside", heldOut(c), limits(c),
-        `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3), c.possibly_lost.toFixed(3),
+        `${signed(c.change_lower)} to ${signed(c.change_upper)}`, share(c.lost), share(c.possibly_lost),
         words(c.verdict), c.on_front ? "yes" : "no"]), { id: "search-table" })),
     runs.length ? wide("Held-out runs", table("Every held-out run in the record",
       ["Edit", "Run", "Change, lower bound", "Pass became fail", "Pass became unknown or error", "Verdict", "Worst group", "Execution errors"],
-      runs.map(({ c, h: held }) => [edited(c.edits), words(held.run), signed(held.change_lower), held.lost.toFixed(3),
-        held.possibly_lost.toFixed(3), words(held.verdict), `${held.worst_group}: ${signed(held.worst_group_lower)}`,
+      runs.map(({ c, h: held }) => [edited(c.edits), words(held.run), signed(held.change_lower), share(held.lost),
+        share(held.possibly_lost), words(held.verdict), `${held.worst_group}: ${signed(held.worst_group_lower)}`,
         held.publishable ? "none" : "yes"]), { id: "held-out-table" })) : null,
     search.rejected.length ? wide("Rejected edits", table("Edits rejected before simulation", ["Edit", "Constraints"],
       search.rejected.map((c) => [edited(c.edits), limits(c)]), { id: "rejected-table" })) : null,

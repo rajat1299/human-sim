@@ -400,6 +400,11 @@ def test_a_design_record_cannot_recommend_what_it_does_not_support():
             read(candidates=[{**best, **flaw}])
     with pytest.raises(ValueError):
         runs.search_record({**found, "confirmed": "a"})
+    errored = {**best, "confirmations": {**held, "load": {**run, "publishable": False}}}
+    assert read(decision="abstain", recommended=None, candidates=[errored]).candidates[0].confirmed
+    with pytest.raises(ValueError):
+        runs.search_record({**found, "candidates": [{**best, "confirmations": {
+            "nominal": {**run, "groups": {"a=1": {"lower": 0.5}, "b=1": {"lower": float("nan")}}}}}]})
 
 
 def test_the_command_line_explains_a_wrong_design_file(tmp_path):
