@@ -12,11 +12,11 @@ Consumed: `contracts.inputs.Experiment`, `contracts.records.Outcome`, `Patch`, `
 
 ## Tests
 
-`uv run pytest -q` (Python 3.13.18, default dependencies): 174 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
+`uv run pytest -q` (Python 3.13.18, default dependencies): 196 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
 
 Every outcome the design tests use is a made-up fixture or the supplied diagnostic. **No design has been evaluated by a real simulation.**
 
-Three Opus 5.6 reviews were run. Each found ways to get an unsupported "recommend". The reported cases were fixed and have regression tests. The fixes made after the third review have not been reviewed again.
+Five Opus 5.6 reviews were run. Each found ways to get an unsupported "recommend". The reported cases were fixed and have regression tests. The fixes made after the fifth review have not been reviewed, and the review loop was stopped there (see "Open design weakness").
 
 ## Input digests (SHA-256)
 
@@ -53,15 +53,16 @@ result = optimize(experiment, space, study, evaluate, check=check, cost_model=co
 ```
 
 - `evaluate(design_id, edits, study) -> Ledger`
+- Every evidence digest covers all inputs, including body, policy, task, draw and nuisance. One witness never answers for two trials.
 - `confirm(design_id, edits, study, nuisance) -> Ledger` for `nominal`, `stance`, `friction`, `load`, `geometry`. The ledger sets `nuisance` to the one applied. Only `geometry` may change the scene revision, so carry the others in the trial uncertainty draw.
 - `check(edits) -> {constraint: "pass" | "fail" | "unknown"}` (world/)
 - `screen(edits) -> trial keys proven to fail` (optional)
-- `DesignSpace` comes from world/: variables, source element, allowed deltas, current value, dependent ids, locked flag.
+- `DesignSpace` comes from world/: variables, source element, allowed deltas, current value, dependent ids, locked flag, and `base_revision`, the scene revision those values were read from.
 - `Patch.edits` holds absolute new values and `reverse_edits` the originals.
 
 ## Current limitations
 
-- No recommendation is made when any declared policy has fewer bodies than `population.identities`. The front and confirmations are still returned and `reasons` states the shortfall. This was decided on 2026-12-23 by the project coordinator (a Claude session), not by the owner, and is one condition in `design/search.py`. No minimum is applied to the holdout cohort.
+- **Under today's contract `optimize()` cannot recommend anything.** It abstains unless every declared policy and task has at least the declared number of independent bodies, both searched (`population.identities`) and held out (`population.holdout_identities`, which `contracts/` does not have). The recommending path is exercised only by the test fixture `Sized`, which adds that field. The front and confirmations are still returned and `reasons` states what is missing. Both conditions were decided on 2026-12-23 by the project coordinator (a Claude session), not by the owner.
 - The sampling interval is reported and does not gate the decision.
 - The nuisance declaration is trusted. An evaluator that labels a run without applying the perturbation cannot be detected from ledgers; wholly identical evidence is only flagged.
 - Study and holdout must cover exactly the declared policies, with equal weights and draws per body. Only `uniform` weighting is accepted.
@@ -92,6 +93,17 @@ Each example is rejected by the current models. To reproduce, validate the `cont
 3. From `world/`: the `DesignSpace` with current values, and the constraint `check`.
 4. From a registry: a `CostModel` with a budget.
 5. `hs export`: call `export_patch`, which withholds the contract patch until revisions are real scene digests.
+
+## Open design weakness: provenance
+
+Five review rounds each found a new way to an unsupported recommendation. `optimize()` accepts loosely described inputs (free-form evidence digests and revisions, labels, a design space and cohort plans supplied separately) and checks after the fact that they belong together. Each round found another link nothing checked, and one tightening rejected valid runtime output.
+
+The fix is a record written by whoever runs a trial that binds scene revision, edits, body, policy, task, draw, nuisance and solver fidelity to each outcome, with the design space and cohort plan bound to the same revision. That needs `contracts/` and `runtime/` (Codex). Until then, treat any recommendation as unproven. Today's contract cannot produce one.
+
+| Request | Failing example | Current error |
+| --- | --- | --- |
+| Held-out cohort size | `Experiment.population` + `"holdout_identities": 1000` | `extra_forbidden` |
+| Provenance on each outcome: scene revision, edits, body, policy, task, draw, nuisance, solver fidelity | `Outcome` + `"provenance": {}` | `extra_forbidden` |
 
 ## Next dependency
 

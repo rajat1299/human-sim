@@ -6,7 +6,8 @@ Callables supplied by the integrator:
   check(edits) -> {constraint: "pass" | "fail" | "unknown"}
   screen(edits) -> trial keys PROVEN to fail (an exclusion bound, not a heuristic)
 
-Every edited scene needs its own revision. A confirmation ledger declares the nuisance it
+An evidence digest must cover every input, including body, policy, task, draw and nuisance,
+so one witness never answers for two trials. Every edited scene needs its own revision. A confirmation ledger declares the nuisance it
 applied. Geometry must report a moved scene revision; the others must report the one that
 was searched, so carry them in the trial's uncertainty draw rather than in the scene. The
 declaration is trusted: identical evidence is flagged but cannot prove a run was skipped.
@@ -172,7 +173,8 @@ def _validate(experiment, space, study, holdout):
     if holdout.scenario != study.scenario:
         raise ValueError("holdout is for another scenario")
     for what, have in (("task and policy", lambda t: [(t.key.task, t.key.policy)]),
-                       ("group", lambda t: t.groups)):
+                       ("group in every task and policy",
+                        lambda t: [(t.key.task, t.key.policy, g) for g in t.groups])):
         wanted = {x for t in study.trials for x in have(t)}
         if wanted - {x for t in holdout.trials for x in have(t)}:
             raise ValueError(f"holdout does not cover every searched {what}")
@@ -194,14 +196,17 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     rng = np.random.default_rng(experiment.seed)
     ledgers, screened, excluded, rejected = {}, {}, {}, {}
 
-    witnesses = {}  # passing evidence -> the independent body it was produced for
+    verdicts, witnesses = {}, {}  # evidence -> its status, and the trial a witness was produced for
 
     def checked(ledger, edits, expected):
         if ledger.study.digest != expected.digest or ledger.design != design_id(edits):
             raise ValueError("evaluator returned a ledger for another study or design")
         for trial, result in ledger.rows():
-            if result.status == "pass" and witnesses.setdefault(result.evidence, trial.cluster) != trial.cluster:
-                raise ValueError("one witness was reported for two different bodies")
+            if result.evidence and verdicts.setdefault(result.evidence, result.status) != result.status:
+                raise ValueError("one evidence digest was reported with two different statuses")
+            # exclusion certificates may honestly repeat; a witness may not
+            if result.status == "pass" and witnesses.setdefault(result.evidence, trial.key) != trial.key:
+                raise ValueError("one witness was reported for two different trials")
         return ledger
 
     def run(edits):
@@ -388,7 +393,7 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     bodies = {name: _independent_bodies(cohort, declared_policies) if cohort else {}
               for name, cohort, _ in sizes}
     short = []
-    if held_out_size is None:
+    if not held_out_size:
         short.append("no edit can be recommended: the experiment declares no held-out size "
                      "(population.holdout_identities, which the v1 contract does not have yet)")
     for name, _, needed in sizes:

@@ -14,7 +14,8 @@ def _digest(value):
 
 def ledgers_from_run(run):
     """{design: Ledger}. Only a witness or exclusion certificate counts as cached evidence,
-    so unresolved rows are never cancelled as unchanged."""
+    so unresolved rows are never cancelled as unchanged. The runtime hashes the result alone,
+    so the row's pairing digest (shared across designs) is mixed in to identify the trial."""
     source = run["input"]
     population = source.get("population")
     if population and not population["pair_across_designs"]:
@@ -24,7 +25,8 @@ def ledgers_from_run(run):
     scenario = source.get("id", run["scope"])
     seed = source.get("seed", 0)
     # everything but the designs is held fixed, so it belongs to the study identity
-    frozen = {k: v for k, v in source.items() if k not in ("designs", "variants")}
+    # the seed is already part of the study digest; leaving it out here lets equal solvers compare equal
+    frozen = {k: v for k, v in source.items() if k not in ("designs", "variants", "seed")}
     designs = {d["id"]: d for d in source.get("designs", source.get("variants", []))}
     trials, results = {}, {}
     for row in run["outcomes"]:
@@ -34,8 +36,9 @@ def ledgers_from_run(run):
         body = f"identity-{seed}-{row['identity']}" if "identity" in row else row["pair"]
         key = TrialKey(participant=body, task=scenario, policy=policy, draw=0)
         trials[key] = Trial(key=key, weight=1.0, cluster=body, groups=(("policy", policy),))
+        reference = outcome.witness or outcome.certificate
         results.setdefault(row["design"], []).append(Result(
-            key=key, status=outcome.status, evidence=outcome.witness or outcome.certificate,
+            key=key, status=outcome.status, evidence=_digest([row["pair"], reference]) if reference else None,
             reason=";".join(outcome.reasons) or None, outcome=outcome.trial_key))
     study = Study(scenario=scenario, solver=f"{run['scope']}:{_digest(frozen)}", seed=seed,
                   trials=tuple(trials.values()))

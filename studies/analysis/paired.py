@@ -4,6 +4,7 @@ Solver uncertainty (the lower/upper change) and sampling uncertainty (the bootst
 intervals) are reported separately and never combined.
 """
 
+from json import dumps
 from math import fsum
 
 import numpy as np
@@ -82,9 +83,9 @@ def compare(a, b, *, replicates=2000, seed=None, level=0.95):
     # cell and each prespecified group within its cell are all groups.
     def labels(trial):
         policy, task = trial.key.policy, trial.key.task
-        cell = f"{policy}/{task}"
-        return {("policy", policy), ("task", task), ("policy/task", cell), *trial.groups,
-                *((f"cell/{dimension}", f"{cell}/{value}") for dimension, value in trial.groups)}
+        # lists, not joined strings: names may contain any separator
+        return {("policy", policy), ("task", task), ("policy/task", dumps([policy, task])), *trial.groups,
+                *((f"cell/{dimension}", dumps([policy, task, value])) for dimension, value in trial.groups)}
 
     members = [labels(p[0]) for p in pairs]
     groups = {}

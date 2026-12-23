@@ -9,7 +9,7 @@ from analysis_fixtures import ledger, study
 from contracts.inputs import Experiment, Population
 from contracts.records import Patch
 from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
-from studies.analysis import Study
+from studies.analysis import Study, compare
 
 ROOT = Path(__file__).parents[2]
 DECLARED = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
@@ -33,7 +33,7 @@ SPACE = DesignSpace(variables=(
              original=1.65, impacted=("cup",)),
     Variable(name="door.hinge_side", element="door", values=("left", "right"), original="left"),
     Variable(name="counter.depth", element="counter", locked=True),
-))
+), base_revision="rev-base")
 FLAT = CostModel(currency="USD", budget=500.0, rates=(
     ("shelf.top_y", 100.0, 0.0), ("door.hinge_side", 50.0, 0.0), ("cup.rest_z", 0.0, 0.0)))
 PRICED = CostModel(currency="USD", budget=500.0, rates=(
@@ -639,7 +639,7 @@ def test_one_witness_cannot_stand_for_many_bodies():
                      for r in real.results)
         return real.model_copy(update={"results": same})
 
-    with pytest.raises(ValueError, match="two different bodies"):
+    with pytest.raises(ValueError, match="two different trials"):
         run(evaluate=default_body)
 
 
@@ -662,3 +662,63 @@ def test_no_patch_is_written_against_a_different_design_space():
     locked = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", locked=True, original=1.65),))
     exported = export_patch(result, "shelf.top_y=-0.15", locked)
     assert exported["patch"] is None and "differs" in exported["review"]["patch_withheld"]
+
+
+def test_a_witness_cannot_be_shared_across_policies_or_draws():
+    def one_policy(design, edits, s):
+        real = evaluate(design, edits, s)
+        same = tuple(r.model_copy(update={"evidence": f"{design}:{r.key.participant}"})
+                     if r.status == "pass" else r for r in real.results)
+        return real.model_copy(update={"results": same})
+
+    both = Study(**{**dict(SEARCH), "trials": tuple(
+        t.model_copy(update={"key": t.key.model_copy(update={"policy": p})})
+        for t in SEARCH.trials for p in POLICIES)})
+    with pytest.raises(ValueError, match="two different trials"):
+        optimize(EXPERIMENT, SPACE, both, one_policy)
+
+
+def test_one_digest_cannot_be_both_a_pass_and_a_fail():
+    def contradictory(design, edits, s):
+        real = evaluate(design, edits, s)
+        return real.model_copy(update={"results": tuple(
+            r.model_copy(update={"evidence": f"reused:{r.key.participant}"}) for r in real.results)})
+
+    with pytest.raises(ValueError, match="two different"):
+        run(evaluate=contradictory)
+
+
+def test_the_holdout_needs_every_group_in_every_cell():
+    everywhere = ["short"] * 4 + ["long"] * 4
+    by_policy = ["short", "long"] * 4  # short bodies only stand, long bodies only sit
+    search = study(8, groups=everywhere, policies=POLICIES)
+    holdout = study(8, seed=9083, prefix="h", groups=by_policy, policies=POLICIES)
+    with pytest.raises(ValueError, match="group in every task and policy"):
+        optimize(EXPERIMENT, SPACE, search, evaluate, holdout=holdout)
+
+
+def test_names_with_separators_do_not_merge_cells():
+    base = study(2)
+    cells = (("a", "b/c"), ("a/b", "c"))
+    s = Study(**{**dict(base), "trials": tuple(
+        t.model_copy(update={"key": t.key.model_copy(update={"policy": p, "task": task})})
+        for t, (p, task) in zip(base.trials, cells))})
+    result = compare(ledger(s, ["pass", "fail"]), ledger(s, ["fail", "pass"], "b"))
+    lows = [g["lower"] for name, g in result["groups"].items() if name.startswith("policy/task=")]
+    assert sorted(lows) == [-1, 1]
+
+
+def test_a_cost_is_listed_once_and_a_zero_holdout_is_no_declaration():
+    with pytest.raises(ValueError, match="duplicate"):
+        CostModel(currency="USD", budget=500.0, rates=(("shelf.top_y", 900.0, 0.0), ("shelf.top_y", 100.0, 0.0)))
+    result = optimize(sized(4, 0), SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+                      holdout=HOLDOUT, confirm=confirm, replicates=20)
+    assert result["decision"] == "abstain"
+
+
+@pytest.mark.parametrize("revision", [None, "rev-older"])
+def test_no_patch_is_written_from_values_of_another_scene(revision):
+    space = DesignSpace(variables=SPACE.variables, base_revision=revision)
+    result = optimize(EXPERIMENT, space, SEARCH, evaluate, check=passing_checks, replicates=20)
+    exported = export_patch(result, "shelf.top_y=-0.15", space)
+    assert exported["patch"] is None and "not read from" in exported["review"]["patch_withheld"]

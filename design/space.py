@@ -62,6 +62,11 @@ class CostModel(Record):
     rates: tuple[tuple[Name, NonNegativeFloat, NonNegativeFloat], ...]  # name, fixed, per metre
     budget: NonNegativeFloat | None = None
 
+    @model_validator(mode="after")
+    def priced_once(self):
+        unique(name for name, *_ in self.rates)  # a second row must not replace the first
+        return self
+
     def cost(self, edits):
         """None when any edit has no rate. A missing price is never zero."""
         rates = {name: (fixed, per) for name, fixed, per in self.rates}
@@ -72,6 +77,7 @@ class CostModel(Record):
 
 class DesignSpace(Record):
     variables: tuple[Variable, ...]
+    base_revision: Name | None = None  # scene revision the original values were read from
 
     @model_validator(mode="after")
     def names(self):

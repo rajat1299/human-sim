@@ -16,7 +16,8 @@ def ledger(s, statuses, design="base", revision=None, variant="", **metrics):
     """statuses follow s.trials; None drops the job. Evidence differs per design."""
     results = tuple(
         Result(key=t.key, status=status,
-               evidence=f"{design}:{t.key.participant}:{t.key.draw}{variant}" if status != "error" else None,
+               evidence=(f"{design}:{t.key.participant}:{t.key.task}:{t.key.policy}:{t.key.draw}{variant}"
+                        if status != "error" else None),
                **{name: values[i] for name, values in metrics.items()})
         for i, (t, status) in enumerate(zip(s.trials, statuses)) if status is not None)
     moved = "-geometry" if variant == "geometry" else ""  # that perturbation changes the scene

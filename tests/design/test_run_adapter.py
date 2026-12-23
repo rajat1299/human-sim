@@ -62,3 +62,12 @@ def test_runs_with_different_frozen_inputs_do_not_pair():
         other["population"][field] = value
         with pytest.raises(ValueError):
             ledgers_from_run(evaluate(other))
+
+
+def test_evidence_identifies_the_trial_and_is_shared_across_identical_designs():
+    raw = json.loads((DOCS / "kitchen.json").read_text())
+    run = evaluate(raw)
+    ledgers = ledgers_from_run(run)
+    mine, = ledgers["base"].results
+    assert mine.evidence != run["outcomes"][0]["outcome"]["certificate"]
+    assert ledgers["base"].study.solver == ledgers_from_run(evaluate(raw))["base"].study.solver
