@@ -289,6 +289,27 @@ def test_group_the_model_skips_entirely_still_blocks(tmp_path):
     assert metric.get("failing_groups", ["band=y"]) == ["band=y"]
 
 
+@pytest.mark.parametrize("answer", ["pass", "unknown"])
+def test_abstaining_cannot_drop_a_group_out_of_the_gate(tmp_path, answer):
+    study = Study(tmp_path, source="measured", participant_splits={
+        f"p{i:03}": "locked" for i in range(1, 41)},
+        error_budgets=[budget("false_feasible_rate", 0.5, min_participants=10)])
+    study.consent({f"p{i:03}": {"consented": True, "withdrawn": False} for i in range(1, 41)})
+    trials(study, ["failed"] * 40, band=lambda i: "y" if i <= 10 else "x")
+    verdicts = {f"t{i}": answer if i <= 3 else "fail" for i in range(1, 41)}
+    metric = false_feasible(study, verdicts)
+    assert metric["status"] == "group_outside_error_budget"
+    assert metric["failing_groups"] == ["band=y"]
+
+
+def test_disconnected_design_pairs_are_not_overcounted():
+    disjoint = [("cell", f"a{i}", f"b{i}") for i in range(5)]
+    assert ev.independent_comparisons(disjoint) == 5
+    triangle = [("cell", "a", "b"), ("cell", "b", "c"), ("cell", "a", "c")]
+    assert ev.independent_comparisons(triangle) == 2
+    assert ev.independent_comparisons([("one", "a", "b"), ("two", "a", "b")]) == 2
+
+
 def test_abstaining_is_never_better_than_being_wrong(tmp_path):
     study = Study(tmp_path, source="measured", error_budgets=[budget("false_feasible_rate", 0.5)])
     for i in range(1, 41):

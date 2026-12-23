@@ -146,6 +146,24 @@ def discordance(pairs, weights):
     return float(np.mean(terms)) if terms else None
 
 
+def independent_comparisons(pairs):
+    """Edges in a spanning forest of the (cell, design a, design b) comparisons."""
+    parent = {}
+
+    def root(node):
+        while parent.setdefault(node, node) != node:
+            node = parent[node]
+        return node
+
+    count = 0
+    for cell, a, b in pairs:
+        first, second = root((cell, a)), root((cell, b))
+        if first != second:
+            parent[first] = second
+            count += 1
+    return count
+
+
 def interval(participants, statistic):
     """95% percentile bootstrap over participants; repeated trials stay together."""
     if len(participants) < 2:
@@ -216,6 +234,9 @@ def summarize(trials, predictions):
         summary["participants"] = len(people)
         if metric in FALSE_RATES:
             bound_people, evidence = sorted(worst_by_person), len(worst_by_person)
+            # Counting only decided people would let abstention shrink a group below
+            # min_participants and so stop it gating.
+            summary["participants"] = evidence
 
             def statistic(w, by_person=worst_by_person):
                 n = sum(w.get(p, 0) * len(v) for p, v in by_person.items())
@@ -224,11 +245,9 @@ def summarize(trials, predictions):
             bound_people = people
         if metric == "design_ranking_discordance":
             # Pairs sharing a design are not independent, and each needs its own people.
-            designs = {}
-            for _, _, _, cell, x, y in informative:
-                designs.setdefault(cell, set()).update((x, y))
             summary["participants"] = min(len(pair[0]) for pair in informative)
-            evidence = min(summary["participants"], sum(len(d) - 1 for d in designs.values()))
+            comparisons = independent_comparisons([pair[3:] for pair in informative])
+            evidence = min(summary["participants"], comparisons)
         bounds = interval(bound_people, statistic)
         if bounds and metric in BOUNDED:
             bounds[1] = max(bounds[1], wilson_upper(worst, evidence))

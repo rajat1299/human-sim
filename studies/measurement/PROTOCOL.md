@@ -102,9 +102,9 @@ Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
   so eligible values of different models are over identical trials.
 - Intervals are bootstrap over participants. For metrics between 0 and 1 the upper end is
   at least the Wilson bound with one observation per participant. For design ranking the
-  observations are the independent comparisons (designs minus one in each layout, task and
-  policy) and `min_participants` applies to every design pair, so a study with few designs
-  cannot establish a ranking.
+  observations are the independent comparisons (the edges of a spanning forest of the
+  compared designs in each layout, task and policy) and `min_participants` applies to every
+  design pair, so a study with few independent comparisons cannot establish a ranking.
 - A metric is eligible only if the data is measured, it has a predeclared budget, enough
   participants, the upper end of the interval is inside the budget, and no reported group
   is outside it. A group is judged on its bound when it has enough participants for one and
