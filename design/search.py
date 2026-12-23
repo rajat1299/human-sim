@@ -8,11 +8,17 @@ design, edits, scene, task, bodies, policy, cohort, seed, draw, fidelity and nui
 result computed for anything else is rejected. Ledgers are built here, never supplied.
 
 Callables supplied by the integrator:
-  compile_scene(edits, geometry) -> Compiled   `geometry` is {} unless that perturbation applies
+  compile_scene(edits, geometry) -> Compiled   `geometry` is {} unless that perturbation applies.
+      Compiled.edits states the design's values, not the perturbed ones.
   evaluate(trials) -> Outcomes                 search fidelity
   confirm(trials) -> Outcomes                  detailed physics, held-out bodies
   check(edits) -> {constraint: "pass" | "fail" | "unknown"}
-  screen(edits) -> trial keys PROVEN to fail (an exclusion bound, not a heuristic)
+  screen(edits) -> studies.analysis.TrialKey values PROVEN to fail (an exclusion bound, not a
+      heuristic), built with studies.analysis.ledger.assigned(trial).key
+
+Every witness and certificate is a digest over its trial_key (contracts.provenance), so one
+that appears on two trials is refused. compile_scene has no way to say "this edit does not
+compile": check() must fail such an edit first, or the search stops with its error.
 
 A digest shows what a record says it was computed for, not who computed it. An evaluator or
 compiler that stamps a requested record on other work is not detected here; only an independent
@@ -68,13 +74,15 @@ def _derive(base, design, scene, nuisance=None, uncertainty=()):
 def _cohort(experiment, trials, name, seed):
     """Read the base design's trial records and the frozen study they state."""
     trials = tuple(_revalidated(Trial, t) for t in trials)
+    if not trials:
+        raise ValueError(f"no {name} trials")
     if len({(t.input_digest, t.scene, t.base_scene_revision, t.validation_scope,
              t.fidelity, canonical_digest(t.solver_config)) for t in trials}) != 1:
         raise ValueError(f"{name} trials do not share one input, scene and solver configuration")
     first = trials[0]
     if first.scene != experiment.scene or first.base_scene_revision is None:
         raise ValueError(f"{name} trials need the experiment's scene, compiled")
-    bodies, hashes = {}, {}
+    bodies, hashes, clusters = {}, {}, {}
     for t in trials:
         if t.cohort != name or t.seeds.get("cohort") != seed:
             raise ValueError(f"{name} trials must belong to the {name} cohort and use its seed {seed}")
@@ -82,6 +90,9 @@ def _cohort(experiment, trials, name, seed):
             if (bodies.setdefault(human, asset) != asset
                     or (asset and hashes.setdefault(asset, human) != human)):
                 raise ValueError(f"{name}: one body has two identities or two asset hashes")
+            # teams that share a body are not independent units
+            if clusters.setdefault(human, t.cluster) != t.cluster:
+                raise ValueError(f"{name}: one body is counted in two clusters")
     study = Study(scenario=experiment.id, seed=seed, trials=tuple(assigned(t) for t in trials),
                   solver=canonical_digest([first.validation_scope, first.input_digest,
                                            first.fidelity, first.solver_config]))
@@ -277,7 +288,7 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
     ledgers, screened, excluded, rejected = {}, {}, {}, {}
     declared_ids = {space.edits(dict(d.edits_m)): d.id for d in reversed(experiment.designs)}
     named = lambda edits: declared_ids.get(edits, design_id(edits))  # as contracts.Trial.design
-    scenes, revisions = {}, {}  # compiled once; revision -> what it is a scene of
+    scenes, revisions = {}, {}  # compiled once; (perturbed, revision) -> the edits it shows
     witnesses = {}  # evidence digest -> the one trial it answers
 
     def compiled(edits, geometry=()):
@@ -294,16 +305,19 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
                 if name not in deltas:
                     raise ValueError(f"the compiled scene changed {name}, which was not edited")
                 continue
-            meant = deltas.get(name, variable.noop)
-            if not isinstance(meant, str):
+            meant = deltas.get(name, variable.original)
+            if name in deltas and not isinstance(meant, str):
                 meant += variable.original
             if not (value == meant if isinstance(meant, str) or isinstance(value, str)
                     else isclose(value, meant, abs_tol=1e-6)):
                 raise ValueError(f"the compiled scene has {name}={value}, not {meant}")
-        # one revision is one design, moved or not: this also keeps a geometry run off the
-        # searched scene and two designs off each other's
-        if revisions.setdefault(scene.scene_revision, key) != key:
+        # two designs never share a scene, searched or perturbed. A perturbed scene may equal
+        # what another design looks like unperturbed, but never its own.
+        moved = bool(geometry)
+        if revisions.setdefault((moved, scene.scene_revision), edits) != edits:
             raise ValueError(f"{design_id(edits)} compiled to another design's scene revision")
+        if moved and scene.scene_revision == compiled(edits).scene_revision:
+            raise ValueError(f"the geometry perturbation did not move the {design_id(edits)} scene")
         scenes[key] = scene
         return scene
 
@@ -331,7 +345,8 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
 
     base = compiled(())
     for name, trials in (("search", cohort), ("holdout", holdout)):
-        if any(_derive(t, named(()), base) != t for t in trials):
+        if any(_derive(t, named(()), base) != t or t.base_scene_revision != base.scene_revision
+               for t in trials):
             raise ValueError(f"{name} trials are not records of the compiled base design")
 
     def constraints_of(edits):
@@ -365,13 +380,21 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
     base_pass = summarize(baseline)["mass"]["pass"]
     total_weight = fsum(t.weight for t in study.trials)
 
+    study_keys = {t.key for t in study.trials}
+
+    def screened_keys(edits):
+        keys = set(screen(edits))
+        if not keys <= study_keys:
+            raise ValueError("screen returned keys that are not trials of this study")
+        return keys
+
     def score(edits):
         """Verified mass, or -1 for a candidate that was not worth simulating."""
         if edits not in ledgers:
             if not allowed(edits):
                 return -1.0
             if screen is not None:
-                keys = set(screen(edits))
+                keys = screened_keys(edits)
                 upper = 1 - fsum(t.weight for t in study.trials if t.key in keys) / total_weight
                 if upper <= base_pass + EPS:
                     excluded[edits], screened[edits] = keys, upper
@@ -394,7 +417,7 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
         for i in rng.choice(len(names), size=audited, replace=False):
             run(names[i])
         for edits, ledger in ledgers.items():
-            keys = excluded[edits] if edits in excluded else set(screen(edits))
+            keys = excluded[edits] if edits in excluded else screened_keys(edits)
             if any(t.key in keys and r.status == "pass" for t, r in ledger.rows()):
                 screen_valid = False
         if not screen_valid:

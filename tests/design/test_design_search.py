@@ -815,7 +815,7 @@ def moved_edits(scene):
     # an edit that never reached the scene
     (lambda e, g, s: {"scene_revision": BASE_SCENE} if e else {}, "another design's"),
     # a geometry perturbation that moved nothing
-    (lambda e, g, s: {"scene_revision": compiler(SPACE)(e, {}).scene_revision} if g else {}, "another design's"),
+    (lambda e, g, s: {"scene_revision": compiler(SPACE)(e, {}).scene_revision} if g else {}, "did not move"),
     # two designs on one perturbed scene
     (lambda e, g, s: {"scene_revision": "2" * 64} if g else {}, "another design's"),
     (lambda e, g, s: {"edits": moved_edits(s)} if e else {}, "the compiled scene has"),
@@ -867,6 +867,53 @@ def test_one_body_under_many_names_is_not_a_larger_cohort():
               for t in records(SEARCH)]
     with pytest.raises(ValueError, match="two identities"):
         bound(cohort=cloned)
+
+
+@pytest.mark.parametrize("cluster", ["own", "partner"])
+def test_teams_that_share_a_body_are_not_independent_units(cluster):
+    teams = []
+    for i, t in enumerate(records(SEARCH)):
+        partner = f"partner-{i}"
+        teams.append(rewritten(t, humans=["shared", partner], cluster=partner if cluster == "partner" else t.cluster,
+                               asset_hashes={**t.asset_hashes.model_dump(), "humans": {
+                                   "shared": canonical_digest("shared"), partner: canonical_digest(partner)}}))
+    with pytest.raises(ValueError, match="two clusters"):
+        bound(cohort=teams)
+
+
+@pytest.mark.parametrize("offset", [-0.05, 0.05])
+def test_a_perturbed_scene_may_equal_another_designs_unperturbed_one(offset):
+    def on_the_grid(edits, geometry):
+        # the revision depends on scene content only, so a 5 cm error lands on a neighbour
+        height = round(1.65 + dict(edits).get("shelf.top_y", 0.0) + (offset if geometry else 0.0), 9)
+        content = [height, dict(edits).get("door.hinge_side"), dict(edits).get("cup.rest_z")]
+        return compiler(SPACE)(edits, {}).model_copy(update={"scene_revision": canonical_digest(content)})
+
+    base = canonical_digest([1.65, None, None])
+    moved = [rewritten(t, scene_revision=base, base_scene_revision=base,
+                       asset_hashes={**t.asset_hashes.model_dump(), "scene": base})
+             for t in records(SEARCH)]
+    held = [rewritten(t, scene_revision=base, base_scene_revision=base,
+                      asset_hashes={**t.asset_hashes.model_dump(), "scene": base})
+            for t in records(HOLDOUT, "holdout")]
+    result = optimize(EXPERIMENT, SPACE, moved, honest(), on_the_grid, check=passing_checks, cost_model=FLAT,
+                      holdout=held, confirm=honest(), nuisances=NUISANCE_VALUES, replicates=20)
+    assert result["confirmed"]
+
+
+@pytest.mark.parametrize("wrong", [lambda t: t.trial_key, lambda t: assigned(t).key.model_copy(
+    update={"participant": t.humans[0]})])
+def test_a_screen_that_names_no_trial_of_the_study_is_refused(wrong):
+    with pytest.raises(ValueError, match="not trials of this study"):
+        bound(screen=lambda edits: [wrong(t) for t in records(SEARCH)] if edits else [])
+
+
+def test_the_base_scene_is_its_own_base():
+    cohort = [rewritten(t, base_scene_revision="5" * 64) for t in records(SEARCH)]
+    with pytest.raises(ValueError, match="not records of the compiled base"):
+        optimize(EXPERIMENT, SPACE, cohort, honest(), compiler(SPACE))
+    with pytest.raises(ValueError, match="no search trials"):
+        bound(cohort=[])
 
 
 def test_confirmation_needs_a_value_for_every_perturbation():
