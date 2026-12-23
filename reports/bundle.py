@@ -203,6 +203,22 @@ class Comparison(Record):
     unavailable: str | None = None  # why studies.analysis gave no record
 
 
+class Linked(Record):
+    """A record from another part of the system, whole and unchanged."""
+
+    id: Name
+    title: Name
+    label: Name  # where it came from and what that does not establish
+    record: dict[str, JsonValue] | None = None
+    unavailable: str | None = None
+
+    @model_validator(mode="after")
+    def one(self):
+        if (self.record is None) == (self.unavailable is None):
+            raise ValueError("a linked record has its content or the reason it has none")
+        return self
+
+
 class Run(Record):
     id: Name
     title: Name
@@ -235,11 +251,13 @@ class Bundle(Record):
     comparisons: tuple[Comparison, ...] = ()
     # a design.optimize result, whole and unchanged; the studio does not interpret it
     search: dict[str, JsonValue] | None = None
+    linked: tuple[Linked, ...] = ()
 
     @model_validator(mode="after")
     def references(self):
         if (self.run.source == "fixture") != (self.run.fixture_label is not None):
             raise ValueError("fixture runs, and only fixture runs, carry a fixture_label")
+        _unique("linked record", (entry.id for entry in self.linked))
         designs = _unique("design", (d.id for d in self.designs))
         bodies = _unique("body", (b.id for b in self.bodies))
         nodes = {d.id: _unique(f"node in {d.id}", (n.id for n in d.scene)) for d in self.designs}

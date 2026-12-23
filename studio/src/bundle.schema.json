@@ -1090,6 +1090,56 @@
       "title": "Line",
       "type": "object"
     },
+    "Linked": {
+      "additionalProperties": false,
+      "description": "A record from another part of the system, whole and unchanged.",
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "title": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "label"
+      ],
+      "title": "Linked",
+      "type": "object"
+    },
     "Marker": {
       "additionalProperties": false,
       "properties": {
@@ -1758,6 +1808,13 @@
         }
       ],
       "default": null
+    },
+    "linked": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Linked"
+      },
+      "type": "array"
     }
   },
   "required": [

@@ -731,7 +731,8 @@ function fields(value: unknown, name = ""): HTMLElement {
 
 function renderRecords(): void {
   const comparisons = (bundle.comparisons ?? []).filter((c) => c.record || c.unavailable);
-  if (!comparisons.length && !bundle.search) return;
+  const linked = bundle.linked ?? [];
+  if (!comparisons.length && !bundle.search && !linked.length) return;
   $("records").hidden = false;
   const note = (text: string) => h("p", { className: "banner", role: "note" }, text);
   fill("records-body",
@@ -743,7 +744,12 @@ function renderRecords(): void {
         : note(`PAIRED ANALYSIS · Not available: ${visible(c.unavailable!)}`))),
     bundle.search ? h("section", { id: "record-search" }, h("h3", {}, "Design search"),
       note("FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
-      fields(bundle.search)) : null);
+      fields(bundle.search)) : null,
+    // The heading repeats the record's own status, so no state sits only deep inside it.
+    linked.map((entry, i) => h("section", { id: `linked-${i}` },
+      h("h3", {}, visible(typeof entry.record?.status === "string" ? `${entry.title} · status: ${entry.record.status}` : entry.title)),
+      note(entry.label),
+      entry.record ? fields(entry.record) : note(`Not available: ${visible(entry.unavailable!)}`))));
 }
 
 function render(): void {

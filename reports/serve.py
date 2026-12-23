@@ -100,14 +100,16 @@ def server(bundle: Bundle, port: int = 8765, service: tuple[str, str] | None = N
             try:
                 with httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}"},
                                   timeout=30) as http:
-                    bundle = from_service(Client(http), json.loads(draft))
-                _keep(pages, bundle, _pages(bundle))
+                    made = from_service(Client(http), json.loads(draft))
+                # Records loaded at start stay on every page, unresolved ones included.
+                made = made.model_copy(update={"search": bundle.search, "linked": bundle.linked})
+                _keep(pages, made, _pages(made))
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
                 return [f"service: {error}"], None
             except Exception as error:  # answer the browser instead of dropping the connection
                 logging.exception("run failed")
                 return [f"service: unexpected {type(error).__name__}; see the server log"], None
-            return [], bundle.run.id
+            return [], made.run.id
 
         def log_message(self, *args):
             pass

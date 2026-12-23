@@ -426,7 +426,8 @@ test.describe("invented test data", () => {
   test("shows every field of every design record, on the page and in the exported report", async ({ page }, info) => {
     const search = JSON.parse(readFileSync(join(ROOT, "tests/browser/design-record.json"), "utf8"));
     const bundle = await page.evaluate(() => JSON.parse(document.getElementById("bundle-data")!.textContent!));
-    const wanted: [string, unknown][] = [["#record-search", search],
+    const patch = JSON.parse(readFileSync(join(ROOT, "tests/browser/patch-record.json"), "utf8"));
+    const wanted: [string, unknown][] = [["#record-search", search], ["#linked-0", patch],
       ...bundle.comparisons.filter((c: any) => c.record).map((c: any) => [`#record-${c.candidate}`, c.record] as [string, unknown])];
     expect(wanted.length).toBeGreaterThan(1);
     // Every name and value of the record, in order. A dropped, reworded or rounded one fails.
@@ -453,6 +454,7 @@ test.describe("invented test data", () => {
       }
       await expect(shown.locator("#records")).toContainText("FROM A SEPARATE FILE");
       await expect(shown.locator("#records")).toContainText("Claimed by this run, not confirmed");
+      await expect(shown.locator("#linked-0 h3")).toContainText("status: unverified");
     };
     await check(page);
     const download = page.waitForEvent("download");

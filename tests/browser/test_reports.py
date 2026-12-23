@@ -394,3 +394,44 @@ def test_paired_analysis_from_the_design_branch_is_kept_whole():
     base, *others = analysis.ledgers_from_run(result).values()
     shown = {c.candidate: c.record for c in runs.diagnostic().comparisons}
     assert shown == {o.design: json.loads(json.dumps(analysis.compare(base, o))) for o in others}
+
+
+def show(tmp_path, *arguments):
+    out = tmp_path / "bundle.json"
+    done = subprocess.run([sys.executable, "-m", "reports", "json", *arguments, "-o", str(out)],
+                          cwd=runs.DOCS.parents[1], capture_output=True, text=True, check=True)
+    assert "Traceback" not in done.stderr
+    return Bundle.model_validate_json(out.read_bytes()).linked
+
+
+def test_a_patch_report_file_is_carried_whole(tmp_path):
+    source = Path(__file__).parent / "patch-record.json"
+    entry, = show(tmp_path, "--patch", str(source))
+    assert entry.record == json.loads(source.read_text())
+    assert entry.label.startswith("FROM A SEPARATE FILE")
+
+
+def test_scene_checks_are_the_scene_compilers_own(tmp_path):
+    world = pytest.importorskip("world")
+    entry, missing = show(tmp_path, "--scene", "registry://kitchen/adjustable", "--scene", "registry://no/such")
+    compiled = world.compile_scene("registry://kitchen/adjustable")
+    assert entry.record["validate"] == [c.model_dump(mode="json") for c in world.validate(compiled)]
+    assert "unknown" in {c["status"] for c in entry.record["validate"]}
+    assert entry.record["unresolved"] == [u.model_dump(mode="json") for u in compiled.unresolved]
+    assert missing.record is None and "no registered scene" in missing.unavailable
+
+
+def test_every_scenario_keeps_its_own_unresolved_state(tmp_path):
+    loading = pytest.importorskip("studies.scenarios.load")
+    root = runs.DOCS.parents[1]
+    paths = [root / "docs/human-sim/experiment.json", *(
+        root / f"studies/scenarios/{name}.json" for name in (
+            "workstation", "workstation_loading", "shared_aisle", "shared_aisle_bay", "shared_aisle_handoff"))]
+    linked = show(tmp_path, "--scenario", *map(str, paths), str(root / "studies/scenarios/registry.json"))
+    reports = [e for e in linked if e.title.startswith("Scenario: ")]
+    for path, entry in zip(paths, reports):
+        assert entry.record == json.loads(json.dumps(loading.load(path).report()))
+        assert entry.record["status"] == "unresolved"
+    # a file that cannot be loaded stays on the page with the reason
+    assert reports[-1].record is None and "ScenarioError" in reports[-1].unavailable
+    assert len([e for e in linked if e.title.startswith("Scene checks for scenario")]) == len(paths)

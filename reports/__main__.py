@@ -6,37 +6,16 @@ Without a source, the engine computes the supplied constructed kitchen, labeled 
 
 import argparse
 import json
-import math
 import os
 import sys
 from pathlib import Path
 
 from .bundle import Bundle
 from .export import checks_csv, report_html
+from .links import patch, read_record, scenario, scene
 from .runs import diagnostic, load
 from .schema import studio_schema
 from .serve import server
-
-
-def _finite(text):
-    value = float(text)
-    mantissa = text.lower().split("e")[0]
-    if not math.isfinite(value) or (value == 0 and mantissa.strip("-0.")):  # null or zero on the page
-        raise ValueError(f"{text} is not a number the page can show")
-    return value
-
-
-def _exact(text):
-    if abs(int(text)) >= 2 ** 53:  # the page would round it
-        raise ValueError(f"{text} is too large to show exactly")
-    return int(text)
-
-
-def _once(pairs):
-    found = dict(pairs)
-    if len(found) != len(pairs):  # the last would silently win
-        raise ValueError("a name appears twice in one object")
-    return found
 
 
 def main(argv=None):
@@ -46,10 +25,14 @@ def main(argv=None):
     parser.add_argument("--service", help="base URL of the running api")
     parser.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
     parser.add_argument("--design", type=Path, help="JSON of a design.optimize result to show beside the run")
+    parser.add_argument("--patch", type=Path, action="append", default=[], help="JSON of a world PatchReport to show")
+    parser.add_argument("--scenario", type=Path, action="extend", nargs="+", default=[],
+                        help="scenario or experiment files to load and show, with their scene checks")
+    parser.add_argument("--scene", action="append", default=[], help="registry:// scene to check and show")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
-    if args.design and args.command not in ("serve", "html", "json"):
-        parser.error(f"--design has no effect on {args.command}; use serve, html or json")
+    if (args.design or args.patch or args.scenario or args.scene) and args.command not in ("serve", "html", "json"):
+        parser.error(f"records have no effect on {args.command}; use serve, html or json")
 
     if args.command == "schema":
         text = json.dumps(studio_schema(), indent=2) + "\n"
@@ -68,14 +51,23 @@ def main(argv=None):
             if bundle.search:
                 print("--design replaces the search record already in the bundle", file=sys.stderr)
             try:
-                record = json.loads(args.design.read_bytes(), parse_float=_finite,
-                                    parse_constant=_finite, parse_int=_exact, object_pairs_hook=_once)
-                if not (isinstance(record, dict) and {"decision", "candidates"} <= record.keys()):
-                    raise ValueError("it has no decision and candidates")
+                record = read_record(args.design, "decision", "candidates")
                 bundle = Bundle.model_validate_json(json.dumps(
                     {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
             except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
                 parser.error(f"--design is not a usable design.optimize result: {error!r}"[:600])
+        if args.patch or args.scenario or args.scene:
+            try:
+                linked = [*(scene(ref) for ref in args.scene),
+                          *(entry for path in args.scenario for entry in scenario(path)),
+                          *(patch(path) for path in args.patch)]
+                bundle = Bundle.model_validate_json(json.dumps(
+                    {**bundle.model_dump(mode="json", by_alias=True),
+                     "linked": [*bundle.model_dump(mode="json")["linked"], *linked]}))
+            except ImportError as error:
+                parser.error(f"--scene needs world/ and --scenario also tasks/ and studies/scenarios/: {error}")
+            except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
+                parser.error(f"cannot show those records: {error!r}"[:600])
         if args.command == "serve":
             token = os.environ.get("HS_TOKEN")
             if args.service and not token:

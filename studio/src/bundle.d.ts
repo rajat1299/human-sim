@@ -24,6 +24,7 @@ export interface Bundle {
   search?: {
     [k: string]: JsonValue;
   } | null;
+  linked?: Linked[];
 }
 export interface Run {
   id: string;
@@ -344,6 +345,18 @@ export interface Comparison {
   candidate: string;
   recommendation?: string | null;
   stats?: Stat[];
+  record?: {
+    [k: string]: JsonValue;
+  } | null;
+  unavailable?: string | null;
+}
+/**
+ * A record from another part of the system, whole and unchanged.
+ */
+export interface Linked {
+  id: string;
+  title: string;
+  label: string;
   record?: {
     [k: string]: JsonValue;
   } | null;
