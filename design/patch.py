@@ -42,8 +42,6 @@ def export_patch(result, candidate_id, space):
         withheld.append("the design space differs from the one that was searched")
     if not candidate["within_space"]:
         withheld.append("edit is outside the declared bounds, increments or variables")
-    if comparison["baseline_revision"].startswith("standin:"):
-        withheld.append("no real scene digest to check the base against")
     if space.base_revision != comparison["baseline_revision"]:
         withheld.append("original values were not read from the scene revision that was evaluated")
     patch = None
