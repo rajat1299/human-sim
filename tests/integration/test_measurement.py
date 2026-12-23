@@ -13,6 +13,13 @@ from studies.measurement.ingest import delete_participant, import_export
 from studies.measurement.records import METRICS, MeasuredTrial, Prediction, Registration, Series
 
 FRAME = "x_right_y_up_z_toward_user"
+SHIPPED_LEDGER_VOUCHED = ev.LEDGER_VOUCHED
+
+
+@pytest.fixture(autouse=True)
+def vouched_ledger(monkeypatch):
+    """Nothing vouches for a ledger yet; assume it here so the rest of the gate is still tested."""
+    monkeypatch.setattr(ev, "LEDGER_VOUCHED", True)
 
 
 def budget(metric, max_value, min_participants=2):
@@ -218,6 +225,17 @@ def measured(tmp_path, people=2, **registration_changes):
 
 def linked_arm(study, verdicts):
     return study.run(study.predict(verdicts))["models"]["linked_arm"]
+
+
+def test_no_metric_is_eligible_until_the_ledger_is_vouched_for(tmp_path, monkeypatch):
+    assert not SHIPPED_LEDGER_VOUCHED
+    monkeypatch.setattr(ev, "LEDGER_VOUCHED", SHIPPED_LEDGER_VOUCHED)
+    study, ids = measured(tmp_path)
+    report = study.run(study.predict(dict.fromkeys(ids, "fail")))
+    assert report["ledger_vouched"] is False
+    metric = report["models"]["linked_arm"]["metrics"]["false_feasible_rate"]
+    assert metric["status"] == "not_eligible_ledger_not_vouched"
+    assert "eligible" not in statuses(report)
 
 
 def test_eligibility_uses_interval_and_budget(tmp_path):
