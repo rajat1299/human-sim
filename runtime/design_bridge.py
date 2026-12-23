@@ -1,6 +1,9 @@
 """Optional study analysis for the CLI. A recorded run supplies declared designs only."""
 
+import json
 from importlib.util import find_spec
+
+from contracts.records import Outcome
 
 from .execution import compare, validate, verify_run
 
@@ -37,11 +40,10 @@ def declared_designs(run, *, export=False):
         verify_run(run)
         return {}
 
-    from design import DesignSpace, Variable, export_patch, increments, optimize
-    from studies.analysis import ledgers_from_run
+    from design import Compiled, DesignSpace, Variable, export_patch, increments, optimize
     from studies.scenarios.load import resolve
 
-    ledgers = ledgers_from_run(run)
+    verify_run(run)
     spec = validate(run["input"])
     scene = resolve(spec).scene
     if scene is None:
@@ -60,14 +62,24 @@ def declared_designs(run, *, export=False):
         variables.append(Variable(name=name, element=element, original=original,
                                   values=choices, impacted=impacted))
     space = DesignSpace(variables=tuple(variables), base_revision=scene.digest)
-    by_edit = {space.edits(dict(d.edits_m)): ledgers[d.id] for d in spec.designs}
-    if () not in by_edit or by_edit[()].revision != space.base_revision:
+    names_by_edit = {space.edits(dict(d.edits_m)): d.id for d in reversed(spec.designs)}
+    compiled = run["compiled_designs"]
+    base = names_by_edit.get(())
+    if base is None or compiled.get(base, {}).get("scene_revision") != space.base_revision:
         return {}
+    records = [Outcome.model_validate_json(json.dumps(row["outcome"])) for row in run["outcomes"]]
+    by_key = {o.trial_key: o for o in records}
 
-    def recorded(design, edits, study):
-        return by_edit[edits].model_copy(update={"design": design})
+    def compile_scene(edits, geometry):
+        entry = compiled[names_by_edit[edits]]
+        return Compiled(scene_revision=entry["scene_revision"], edits=entry["edits"],
+                        tasks={spec.id: entry["task_hash"]})
 
-    result = optimize(spec, space, by_edit[()].study, recorded, max_candidates=0)
+    def recorded(trials):
+        return [by_key[t.trial_key] for t in trials]
+
+    result = optimize(spec, space, [o.trial for o in records if o.trial.design == base],
+                      recorded, compile_scene, max_candidates=0)
     if not export:
         return {"analysis": {k: result[k] for k in ("decision", "recommended", "reasons", "cohort", "front")}}
     previews = []
