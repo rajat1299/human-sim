@@ -366,20 +366,42 @@ def test_studio_type_checks():
 
 
 def test_a_design_record_cannot_recommend_what_it_does_not_support():
+    change = {"lower": 0.5, "upper": 0.5, "lost": 0.0, "possibly_lost": 0.0}
+    held = {"nominal": {"change": change, "publishable": True}}
     best = {"id": "a", "edits": [["shelf.top_y", -0.1]], "constraints": {"fixed_structure": "pass"},
-            "comparison": {"change": {"lower": 0.5, "upper": 0.5, "lost": 0.0}}, "on_front": True}
+            "within_space": True, "on_front": True, "confirmations": held,
+            "comparison": {"change": change, "verdict": "no_regression"}}
     found = {"decision": "recommend", "recommended": "a", "reasons": [], "scope": "s",
-             "confirmed": ["a"], "candidates": [best]}
+             "confirmed": ["a"], "candidates": [best], "rejected": [], "screened_out": {},
+             "unsearched_variables": [], "exhaustive": True}
 
-    def read(**change):
-        record = runs.search_record({**found, **change})
+    def read(**changed):
+        record = runs.search_record({**found, **changed})
         return DesignSearch.model_validate_json(json.dumps(record))
 
     assert read().recommended == "a"
-    for change in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain"),
-                   dict(candidates=[{**best, "constraints": {"fixed_structure": "unknown"}}])):
+    worse = {"load": {"change": {**change, "lower": -0.5, "lost": 0.5}, "publishable": True}}
+    assert runs.search_record({**found, "candidates": [{**best, "confirmations": {**held, **worse}}]})[
+        "candidates"][0]["held_out_lower"] == -0.5
+    for broken in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain")):
         with pytest.raises(ValidationError):
-            read(**change)
+            read(**broken)
+    for flaw in (dict(constraints={"fixed_structure": "unknown"}), dict(within_space=False),
+                 dict(confirmations={}), dict(confirmations={**held, **worse}),
+                 dict(constraints={"fixed_structure": "certified safe"}),
+                 dict(comparison={"change": {**change, "lower": 7}, "verdict": "no_regression"})):
+        with pytest.raises(ValidationError):
+            read(candidates=[{**best, **flaw}])
+    with pytest.raises(ValueError):
+        runs.search_record({**found, "confirmed": "a"})
+
+
+def test_the_command_line_explains_a_wrong_design_file(tmp_path):
+    (tmp_path / "wrong.json").write_text('{"result": 1}')
+    done = subprocess.run([sys.executable, "-m", "reports", "json", "--design", str(tmp_path / "wrong.json")],
+                          cwd=runs.DOCS.parents[1], capture_output=True, text=True)
+    assert done.returncode == 2 and "not a usable design.optimize result" in done.stderr
+    assert "Traceback" not in done.stderr
 
 
 def test_paired_analysis_from_the_design_branch_is_shown():

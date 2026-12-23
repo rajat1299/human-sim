@@ -341,6 +341,7 @@ export interface Comparison {
   recommendation?: string | null;
   stats?: Stat[];
   verdict?: ("regression" | "unresolved" | "no_regression" | "error") | null;
+  note?: string | null;
 }
 /**
  * What a design search recorded. The studio neither runs nor confirms it.
@@ -351,6 +352,10 @@ export interface DesignSearch {
   reasons: string[];
   scope: string;
   candidates: Proposal[];
+  rejected: Rejected[];
+  screened_out: number;
+  unsearched: string[];
+  exhaustive: boolean;
 }
 /**
  * One candidate edit in a design search record.
@@ -359,12 +364,26 @@ export interface Proposal {
   id: string;
   edits: [string, number | string][];
   constraints: Constraints;
+  within_space: boolean;
   change_lower: number;
   change_upper: number;
   lost: number;
+  possibly_lost: number;
+  verdict: "regression" | "unresolved" | "no_regression" | "error";
   on_front: boolean;
   confirmed: boolean;
+  held_out_lower: number | null;
+  held_out_lost: number | null;
+  held_out_errors: boolean;
 }
 export interface Constraints {
-  [k: string]: string;
+  [k: string]: "pass" | "fail" | "unknown" | "error";
+}
+export interface Rejected {
+  id: string;
+  edits: [string, number | string][];
+  constraints: Constraints1;
+}
+export interface Constraints1 {
+  [k: string]: "pass" | "fail" | "unknown" | "error";
 }

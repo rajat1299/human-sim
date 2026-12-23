@@ -130,6 +130,11 @@ class Frame(Record):
     forces: tuple[Force, ...] = ()
 
 
+Verdict = Literal["regression", "unresolved", "no_regression", "error"]
+Change = Annotated[float, Field(ge=-1, le=1)]
+Share = Annotated[float, Field(ge=0, le=1)]
+
+
 class Stat(Record):
     label: Name
     value: float
@@ -198,20 +203,35 @@ class Comparison(Record):
     candidate: Name
     recommendation: str | None = None
     stats: tuple[Stat, ...] = ()
-    verdict: Literal["regression", "unresolved", "no_regression", "error"] | None = None
+    verdict: Verdict | None = None
+    note: str | None = None  # why there is no paired analysis, when it failed
 
 
 class Proposal(Record):
     """One candidate edit in a design search record."""
 
-    id: str  # the unedited design has an empty id
+    id: Name
     edits: tuple[tuple[Name, float | str], ...]
-    constraints: dict[str, str]
-    change_lower: float
-    change_upper: float
-    lost: float
+    constraints: dict[str, Status]
+    within_space: bool
+    # search-stage comparison with the unedited design
+    change_lower: Change
+    change_upper: Change
+    lost: Share
+    possibly_lost: Share
+    verdict: Verdict
     on_front: bool
+    # worst case over the held-out confirmation runs, where there are any
     confirmed: bool
+    held_out_lower: Change | None
+    held_out_lost: Share | None
+    held_out_errors: bool
+
+
+class Rejected(Record):
+    id: Name
+    edits: tuple[tuple[Name, float | str], ...]
+    constraints: dict[str, Status]
 
 
 class DesignSearch(Record):
@@ -222,6 +242,10 @@ class DesignSearch(Record):
     reasons: tuple[str, ...]
     scope: str
     candidates: tuple[Proposal, ...]
+    rejected: tuple[Rejected, ...]
+    screened_out: int = Field(ge=0)
+    unsearched: tuple[str, ...]
+    exhaustive: bool
 
     @model_validator(mode="after")
     def supported(self):
@@ -230,10 +254,12 @@ class DesignSearch(Record):
             raise ValueError("a recommendation names a candidate, and only a recommendation does")
         if self.recommended is not None:
             best = next((c for c in self.candidates if c.id == self.recommended), None)
-            if (best is None or not best.confirmed or best.change_lower <= 0
+            if (best is None or not best.confirmed or not best.within_space
+                    or best.change_lower <= 0 or best.held_out_errors
+                    or best.held_out_lower is None or best.held_out_lower <= 0
                     or set(best.constraints.values()) - {"pass"}):
-                raise ValueError("the recommended candidate is unconfirmed, unimproved or "
-                                 "has an unmet constraint")
+                raise ValueError("the recommended candidate is unconfirmed, unimproved, out of "
+                                 "bounds or has an unmet constraint")
         return self
 
 

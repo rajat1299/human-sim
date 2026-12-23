@@ -144,10 +144,11 @@ def _comparisons(result):
         return [{"baseline": base, "candidate": d, "recommendation": f"Not comparable: {error}."}
                 for d in designs[1:]]
     reason = optimize(result)["optimization"]["reason"]
-    paired = _paired_analysis(result)
+    paired, note = _paired_analysis(result)
     return [{
         "baseline": base, "candidate": design,
         "verdict": paired[design]["verdict"] if design in paired else None,
+        "note": note,
         "recommendation": f"No recommendation: the optimizer abstains ({reason}).",
         "stats": [{
             "label": f"Conservative change in verified feasible fraction, {end} bound "
@@ -161,29 +162,33 @@ def _comparisons(result):
 
 
 def _paired_analysis(result):
-    """{design: comparison with the first design} from studies.analysis, where it is installed."""
+    """({design: comparison with the first design}, why not) from studies.analysis."""
     try:
         from studies.analysis import compare, ledgers_from_run
     except ImportError:  # the design branch is not merged
-        return {}
+        return {}, None
     try:
         base, *others = ledgers_from_run(result).values()
-        return {other.design: compare(base, other) for other in others}
-    except ValueError:  # runs it cannot pair; the runtime's bounds are still shown
-        return {}
+        return {other.design: compare(base, other) for other in others}, None
+    except ValueError as error:  # the runtime's bounds are still shown
+        return {}, f"Paired analysis not available: {error}"
 
 
 def _analysis_stats(found):
     change = found["change"]
     mass = f"share of {change['trials']} paired trials, from 0 to 1"
+    group, worst = min(found["groups"].items(), key=lambda item: item[1]["lower"])
+    dimension, _, value = group.partition("=")
+    if value.startswith("["):  # policy and task cells are stored as JSON lists
+        value = " / ".join(json.loads(value))
+    group = f"{dimension}: {value}"
     rows = [("Verified pass became proved fail", change["lost"], mass),
             ("Verified pass became unknown or error", change["possibly_lost"], mass),
             ("Proved fail became verified pass", change["gained"], mass),
-            ("Worst group, conservative change, lower bound",
-             min(group["lower"] for group in found["groups"].values()), "from -1 to 1")]
+            (f"Worst group ({group}), conservative change, lower bound", worst["lower"], "from -1 to 1")]
     for end, interval in (found["sampling_interval"] or {}).items():
         rows += [(f"Sampling interval of the {end} bound, {side} end", value,
-                  "cluster bootstrap, 95%; not solver uncertainty")
+                  "cluster bootstrap, 95%; not demographic confidence and not solver uncertainty")
                  for side, value in zip(("low", "high"), interval)]
     return [{"label": label, "value": value, "unit": unit, "source": "studies.analysis.compare"}
             for label, value, unit in rows]
@@ -191,14 +196,30 @@ def _analysis_stats(found):
 
 def search_record(found: dict) -> dict:
     """The parts of a design.optimize result that the studio shows."""
-    return {**{k: found[k] for k in ("decision", "recommended", "reasons", "scope")},
-            "candidates": [{
-                "id": c["id"], "edits": c["edits"], "constraints": c["constraints"],
-                "change_lower": c["comparison"]["change"]["lower"],
-                "change_upper": c["comparison"]["change"]["upper"],
-                "lost": c["comparison"]["change"]["lost"],
-                "on_front": c["on_front"], "confirmed": c["id"] in found["confirmed"],
-            } for c in found["candidates"]]}
+    confirmed = found["confirmed"]
+    if not isinstance(confirmed, list):
+        raise ValueError("confirmed must be a list")
+
+    def candidate(c):
+        change, held = c["comparison"]["change"], c["confirmations"].values()
+        return {
+            **{k: c[k] for k in ("id", "edits", "constraints", "within_space", "on_front")},
+            "change_lower": change["lower"], "change_upper": change["upper"],
+            "lost": change["lost"], "possibly_lost": change["possibly_lost"],
+            "verdict": c["comparison"]["verdict"],
+            "confirmed": c["id"] in confirmed,
+            "held_out_lower": min((h["change"]["lower"] for h in held), default=None),
+            "held_out_lost": max((h["change"]["lost"] for h in held), default=None),
+            "held_out_errors": not all(h["publishable"] for h in held),
+        }
+
+    return {
+        **{k: found[k] for k in ("decision", "recommended", "reasons", "scope", "exhaustive")},
+        "candidates": [candidate(c) for c in found["candidates"]],
+        "rejected": [{k: r[k] for k in ("id", "edits", "constraints")} for r in found["rejected"]],
+        "screened_out": len(found["screened_out"]),
+        "unsearched": found["unsearched_variables"],
+    }
 
 
 # --- Fixed-stance diagnostic -------------------------------------------------

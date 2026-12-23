@@ -502,7 +502,8 @@ function renderCompare(): void {
       ["Check", "Now pass (was not)", "No longer pass", "Unchanged", "Either side unknown or error", "Not assessed"], summary, { id: "summary-table", className: "heat" }),
     h("p", { className: "muted" }, "The last two columns can include bodies already counted to their left."),
     h("p", { className: "muted" }, "Counts are of saved synthetic bodies under this model. They are not a share of customers or users."),
-    stored?.verdict ? h("p", { id: "verdict" }, attributed(`Paired verdict on task outcomes over the saved bodies: ${words(stored.verdict)}. A single check can still get worse; see the table above.`)) : null,
+    stored?.verdict ? h("p", { id: "verdict" }, attributed(verdictText(stored.verdict, state.baseline))) : null,
+    stored?.note ? h("p", { className: "muted" }, attributed(stored.note)) : null,
     stored?.stats?.length ? table(bundle.run.verified ? "Stored statistics" : "Claimed statistics, not confirmed", ["Statistic", "Value", "Source"],
       stored.stats.map((s) => [s.label, `${s.value} ${s.unit}`, s.source])) : h("p", { className: "muted" }, "No paired bounds or intervals are stored for this pair."),
     h("p", { id: "recommendation" }, stored?.recommendation ? attributed(stored.recommendation) : "No recommendation is stored. The studio does not compute one."));
@@ -709,26 +710,67 @@ function renderExports(): void {
     (run.notes?.length ?? 0) > 0 && h("ul", {}, run.notes!.map((n) => h("li", {}, n))));
 }
 
+/** The paired verdict is about whole task outcomes, over every policy and body. */
+function verdictText(verdict: string, baseline: string): string {
+  const scope = "Paired verdict on task outcomes, across all policies and bodies:";
+  if (!bundle.trials.some((t) => t.design === baseline && t.status === "pass")) {
+    return `${scope} no trial passed in the baseline, so none could be lost.${verdict === "error" ? " There were execution errors." : ""}`;
+  }
+  const said: Record<string, string> = {
+    regression: "at least one trial that passed in the baseline is recorded as failing.",
+    no_regression: "no trial that passed in the baseline is recorded as lost. A single check can still get worse; see the table above.",
+    unresolved: "it cannot be ruled out that trials were lost.",
+    error: "there were execution errors, so there is no verdict.",
+  };
+  return `${scope} ${said[verdict]}`;
+}
+
 /** A record from a separate file: nothing here ran it or can tie it to the run shown. */
 function renderSearch(): void {
   const search = bundle.search;
   if (!search) return;
   $("search").hidden = false;
-  const name = (id: string) => id || "unedited";
+  const edited = (edits: [string, number | string][]) => edits.map(([name, value]) =>
+    typeof value === "number" ? `${name} ${value > 0 ? "+" : ""}${value} m` : `${name} = ${value}`).join("; ") || "unedited design";
   const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(3)}`;
+  const limits = (c: { constraints: Record<string, string> }) =>
+    Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded";
+  const heldOut = (c: (typeof search.candidates)[number]) => {
+    if (c.held_out_errors) return "had execution errors";
+    if (!c.confirmed) return "no";
+    return search.decision === "abstain" ? "improved, but the record abstains" : "improved (recorded)";
+  };
+  const best = search.candidates.find((c) => c.id === search.recommended);
+  // These tables are wider than the column, so the keyboard must be able to scroll them.
+  const wide = (label: string, element: HTMLElement) => {
+    element.tabIndex = 0;
+    element.setAttribute("role", "region");
+    element.setAttribute("aria-label", label);
+    return element;
+  };
   fill("search-body",
     h("p", { className: "banner", role: "note" },
       "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
     h("p", { id: "search-decision" }, search.decision === "recommend"
-      ? `The record says: recommend ${search.recommended}. The studio has not confirmed it.`
+      ? `The record says: recommend ${edited(best!.edits)}. The studio has not confirmed it.`
       : search.decision === "tradeoffs" ? "The record says: trade-offs, no single edit is recommended."
         : "The record says: abstain, no edit is recommended."),
-    h("ul", {}, search.reasons.map((r) => h("li", {}, r))),
-    table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials.",
-      ["Edit", "Change, lower to upper", "Pass became fail", "Constraints", "On the front", "Confirmed"],
-      search.candidates.map((c) => [name(c.id), `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3),
-        Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded",
-        c.on_front ? "yes" : "no", c.confirmed ? "recorded as confirmed" : "no"]), { id: "search-table" }),
+    h("h3", {}, "Reasons given in the file"),
+    search.reasons.length ? h("ul", {}, search.reasons.map((r) => h("li", {}, r))) : h("p", {}, "None."),
+    wide("Candidates", table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials. Held-out figures are the worst case across the confirmation runs.",
+      ["Edit", "Search stage: change, lower to upper", "Search stage: pass became fail", "Search stage: pass became unknown or error",
+        "Search stage verdict", "Held-out: lowest change", "Held-out: most pass became fail", "Improved in held-out runs", "Constraints", "Within declared bounds", "On the front"],
+      search.candidates.map((c) => [edited(c.edits), `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3),
+        c.possibly_lost.toFixed(3), words(c.verdict), c.held_out_lower === null ? "not run" : signed(c.held_out_lower),
+        c.held_out_lost === null ? "not run" : c.held_out_lost.toFixed(3), heldOut(c), limits(c),
+        c.within_space ? "yes" : "no, outside", c.on_front ? "yes" : "no"]), { id: "search-table" })),
+    search.rejected.length ? wide("Rejected edits", table("Edits rejected before simulation", ["Edit", "Constraints"],
+      search.rejected.map((c) => [edited(c.edits), limits(c)]), { id: "rejected-table" })) : null,
+    h("p", { id: "search-coverage" }, [
+      search.exhaustive ? "The record says the whole grid was searched." : "The record says the search did not cover everything.",
+      search.screened_out ? ` ${search.screened_out} edits were screened out by a bound without a full evaluation.` : "",
+      search.unsearched.length ? ` Not searched: ${search.unsearched.join(", ")}.` : "",
+    ].join("")),
     h("p", { className: "muted" }, `Recorded scope: ${search.scope}`));
 }
 

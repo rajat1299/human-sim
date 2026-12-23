@@ -713,6 +713,17 @@
             }
           ],
           "default": null
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -758,6 +769,25 @@
             "$ref": "#/$defs/Proposal"
           },
           "type": "array"
+        },
+        "rejected": {
+          "items": {
+            "$ref": "#/$defs/Rejected"
+          },
+          "type": "array"
+        },
+        "screened_out": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsearched": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exhaustive": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -765,7 +795,11 @@
         "recommended",
         "reasons",
         "scope",
-        "candidates"
+        "candidates",
+        "rejected",
+        "screened_out",
+        "unsearched",
+        "exhaustive"
       ],
       "title": "DesignSearch",
       "type": "object"
@@ -1315,6 +1349,7 @@
       "description": "One candidate edit in a design search record.",
       "properties": {
         "id": {
+          "pattern": "\\S",
           "type": "string"
         },
         "edits": {
@@ -1344,24 +1379,80 @@
         },
         "constraints": {
           "additionalProperties": {
+            "enum": [
+              "pass",
+              "fail",
+              "unknown",
+              "error"
+            ],
             "type": "string"
           },
           "title": "Constraints",
           "type": "object"
         },
+        "within_space": {
+          "type": "boolean"
+        },
         "change_lower": {
+          "maximum": 1,
+          "minimum": -1,
           "type": "number"
         },
         "change_upper": {
+          "maximum": 1,
+          "minimum": -1,
           "type": "number"
         },
         "lost": {
+          "maximum": 1,
+          "minimum": 0,
           "type": "number"
+        },
+        "possibly_lost": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "verdict": {
+          "enum": [
+            "regression",
+            "unresolved",
+            "no_regression",
+            "error"
+          ],
+          "type": "string"
         },
         "on_front": {
           "type": "boolean"
         },
         "confirmed": {
+          "type": "boolean"
+        },
+        "held_out_lower": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": -1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "held_out_lost": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "held_out_errors": {
           "type": "boolean"
         }
       },
@@ -1369,13 +1460,73 @@
         "id",
         "edits",
         "constraints",
+        "within_space",
         "change_lower",
         "change_upper",
         "lost",
+        "possibly_lost",
+        "verdict",
         "on_front",
-        "confirmed"
+        "confirmed",
+        "held_out_lower",
+        "held_out_lost",
+        "held_out_errors"
       ],
       "title": "Proposal",
+      "type": "object"
+    },
+    "Rejected": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "edits": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "items": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        },
+        "constraints": {
+          "additionalProperties": {
+            "enum": [
+              "pass",
+              "fail",
+              "unknown",
+              "error"
+            ],
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "edits",
+        "constraints"
+      ],
+      "title": "Rejected",
       "type": "object"
     },
     "Run": {

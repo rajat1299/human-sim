@@ -26,6 +26,8 @@ def main(argv=None):
     parser.add_argument("--design", type=Path, help="JSON of a design.optimize result to show beside the run")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
+    if args.design and args.command not in ("serve", "html", "json"):
+        parser.error(f"--design has no effect on {args.command}; use serve, html or json")
 
     if args.command == "schema":
         text = json.dumps(studio_schema(), indent=2) + "\n"
@@ -38,9 +40,14 @@ def main(argv=None):
             bundle = Bundle.model_validate_json(args.source.read_bytes())
             bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
         if args.design:  # validated like any file; shown as that file's claim
-            record = search_record(json.loads(args.design.read_bytes()))
-            bundle = Bundle.model_validate_json(json.dumps(
-                {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
+            if bundle.search:
+                print("--design replaces the search record already in the bundle", file=sys.stderr)
+            try:
+                record = search_record(json.loads(args.design.read_bytes()))
+                bundle = Bundle.model_validate_json(json.dumps(
+                    {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
+            except (KeyError, TypeError, AttributeError, ValueError) as error:
+                parser.error(f"--design is not a usable design.optimize result: {error!r}"[:600])
         if args.command == "serve":
             token = os.environ.get("HS_TOKEN")
             if args.service and not token:

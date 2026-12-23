@@ -417,8 +417,12 @@ test.describe("invented test data", () => {
     await expect(record).toContainText("abstain, no edit is recommended");
     await expect(record).toContainText("-0.250 to +0.500");
     await expect(record).toContainText("valid assembly: unknown");
+    for (const text of ["shelf.top_y -0.15 m", "-0.500", "improved, but the record abstains", "no, outside",
+      "door.hinge_side = right", "2 edits were screened out", "Not searched: counter.depth"]) {
+      await expect(record).toContainText(text);
+    }
     await page.getByRole("combobox", { name: "Candidate" }).selectOption("lower");
-    await expect(page.locator("#verdict")).toContainText("Claimed by this run, not confirmed: Paired verdict on task outcomes");
+    await expect(page.locator("#verdict")).toContainText("Claimed by this run, not confirmed: Paired verdict on task outcomes, across all policies and bodies");
   });
 
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {
