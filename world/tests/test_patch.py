@@ -1,11 +1,16 @@
 import json
+from functools import partial
 
 import numpy as np
 import pytest
 
-from world import StaleBase, apply_design, compile_scene, export_patch, site
+import world
+from world import StaleBase, apply_design, compile_scene, site
 from world.compile import load_params, params_document
 from world.kitchen import ASSETS, KitchenParams
+
+
+export_patch = partial(world.export_patch, edit_semantics="delta_from_base")
 
 
 def cup_position(scene):
@@ -419,3 +424,10 @@ def test_a_declared_support_does_not_excuse_a_new_fall(tmp_path):
 
     report = accepted_or_not(tmp_path, build, {"cup.rest_x": -0.02}, ["table", "cup"])
     assert report.status == "unverified", report
+
+
+def test_reverse_edits_cannot_be_replayed_without_saying_what_they_are(tmp_path, params_file):
+    base = compile_scene(params_file)
+    with pytest.raises(TypeError, match="edit_semantics"):
+        world.export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out")
+    assert not (tmp_path / "out").exists()

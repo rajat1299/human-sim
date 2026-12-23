@@ -108,6 +108,7 @@ def invented_bundle() -> Bundle:
             {"id": "lower", "label": "Lower", "edits_m": [["shelf.top_y", -0.15]], "scene": _scene(1.48)},
         ],
         "bodies": bodies,
+        "policies": [p["id"] for p in experiment["policies"]],
         "trials": trials,
         "linked": [{"title": "Scene checks: registry://no/such", "producer": "world.validate",
                     "origin": "computed", "unavailable": "KeyError: INVENTED, written for tests"}],

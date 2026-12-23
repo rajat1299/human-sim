@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
 
 from .geometry import Shape
-from .provenance import Digest, Trial
+from .provenance import Digest, Trial, evidence_digest
 from .inputs import Action, Name, Names, Record, Vec3, graph, unique
 
 Status = Literal["pass", "fail", "unknown", "error"]
@@ -275,6 +275,23 @@ class Attempt(Record):
     checks: tuple[Check, ...]
 
 
+def outcome_reference(trial_key, status, checks, attempts, evidence_sha256=None, *, effort=None,
+                      task_time_s=None, reasons=(), elapsed_s=None, resources=None, validation=None):
+    """The one digest an outcome's witness, certificate and checks may cite.
+
+    It covers the trial, the producer's raw evidence (by digest) and every other field of the
+    outcome, so in an outcome that cites it none of those can be taken from another trial's. An
+    outcome that cites nothing is not checked. It does not show that the work was really done.
+    """
+    number = lambda x: None if x is None else float(x)
+    return evidence_digest(trial_key, {
+        "status": status, "evidence": evidence_sha256, "reasons": list(reasons),
+        "effort": number(effort), "task_time_s": number(task_time_s), "elapsed_s": number(elapsed_s),
+        "resources": {k: float(v) for k, v in (resources or {}).items()}, "validation": validation,
+        "checks": [c.model_dump(mode="json", exclude={"evidence"}) for c in checks],
+        "attempts": [a.model_dump(mode="json") for a in attempts]})
+
+
 class Outcome(Record):
     schema_id: Literal["human-sim.outcome.v1"] = Field(alias="schema")
     trial_key: Digest
@@ -285,6 +302,7 @@ class Outcome(Record):
     attempts: tuple[Attempt, ...]
     witness: Digest | None
     certificate: Digest | None
+    evidence_sha256: Digest | None = None  # of the producer's raw evidence
     reasons: Names
     checks: tuple[Check, ...]
     elapsed_s: NonNegativeFloat | None
@@ -313,6 +331,12 @@ class Outcome(Record):
             raise ValueError("exclusion requires certificate")
         if self.status in ("unknown", "error") and not self.reasons:
             raise ValueError("missing reason")
+        cited = [x for x in (self.witness, self.certificate, *(c.evidence for c in self.checks)) if x]
+        if cited and set(cited) != {outcome_reference(
+                self.trial_key, self.status, self.checks, self.attempts, self.evidence_sha256,
+                effort=self.effort, task_time_s=self.task_time_s, reasons=self.reasons,
+                elapsed_s=self.elapsed_s, resources=self.resources, validation=self.validation)}:
+            raise ValueError("cited evidence was not derived from this trial and outcome")
         return self
 
 

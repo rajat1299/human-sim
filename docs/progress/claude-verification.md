@@ -48,6 +48,9 @@ for five rounds.
 
 ## Known and not fixed
 
+Update: patch replay, borrowed outcome evidence, re-run or deleted measurement data and the missing
+policy were addressed afterwards; see `claude-faults.md` for what is left of each.
+
 None is graded serious, except the first, which is a limit rather than a defect that code
 here can remove.
 

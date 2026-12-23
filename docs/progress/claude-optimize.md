@@ -32,8 +32,8 @@ held-out bodies that reuse a search body's name, asset hash or cluster.
 
 - A digest says what a record was computed for, not who computed it. An evaluator or compiler
   that stamps a requested record on other work passes. Only an independent verifier can tell.
-- The witness and certificate digests cannot be recomputed here: the outcome does not carry
-  the evidence they cover.
+- A witness or certificate covers the outcome's own content and a digest of the producer's raw
+  evidence (`claude-faults.md`). The raw evidence is not carried, so that digest is not checked here.
 - `check`, `screen` and the cost model are keyed by edits and are not bound to a scene.
 - An edit whose original value the space does not state is not compared with the compiled value.
   No patch is exported for it.

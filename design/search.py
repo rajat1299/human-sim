@@ -16,8 +16,8 @@ Callables supplied by the integrator:
   screen(edits) -> studies.analysis.TrialKey values PROVEN to fail (an exclusion bound, not a
       heuristic), built with studies.analysis.ledger.assigned(trial).key
 
-Every witness and certificate is a digest over its trial_key (contracts.provenance), so one
-that appears on two trials is refused. compile_scene has no way to say "this edit does not
+A witness or certificate must be derived from its own trial (contracts.records.outcome_reference),
+so one cannot answer for two. compile_scene has no way to say "this edit does not
 compile": check() must fail such an edit first, or the search stops with its error.
 
 A digest shows what a record says it was computed for, not who computed it. An evaluator or
@@ -289,7 +289,6 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
     declared_ids = {space.edits(dict(d.edits_m)): d.id for d in reversed(experiment.designs)}
     named = lambda edits: declared_ids.get(edits, design_id(edits))  # as contracts.Trial.design
     scenes, revisions = {}, {}  # compiled once; (perturbed, revision) -> the edits it shows
-    witnesses = {}  # evidence digest -> the one trial it answers
 
     def compiled(edits, geometry=()):
         key = edits, tuple(sorted(dict(geometry).items()))
@@ -330,9 +329,6 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
             if outcome.trial_key not in wanted or outcome.trial_key in found:
                 raise ValueError("evaluator returned an outcome for a trial it was not asked for, or twice")
             found[outcome.trial_key] = outcome
-            for digest in filter(None, (outcome.witness, outcome.certificate)):
-                if witnesses.setdefault(digest, outcome.trial_key) != outcome.trial_key:
-                    raise ValueError("one evidence digest was reported for two different trials")
         return Ledger(study=frozen, design=design_id(edits), revision=trials[0].scene_revision,
                       nuisance=trials[0].nuisance, results=tuple(map(observed, found.values())))
 

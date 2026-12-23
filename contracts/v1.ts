@@ -215,6 +215,7 @@ export type Outcome = {
   readonly attempts: ReadonlyArray<Attempt>;
   readonly witness: string | null;
   readonly certificate: string | null;
+  readonly evidence_sha256?: string | null;
   readonly reasons: ReadonlyArray<string>;
   readonly checks: ReadonlyArray<Check>;
   readonly elapsed_s: number | null;

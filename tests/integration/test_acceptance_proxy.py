@@ -23,8 +23,8 @@ import pytest
 from test_acceptance import CRITERIA  # the strict ledger these checks point at
 
 from contracts.inputs import Experiment
-from contracts.provenance import canonical_digest, evidence_digest, make_trial
-from contracts.records import Outcome
+from contracts.provenance import canonical_digest, make_trial
+from contracts.records import Check, Outcome, outcome_reference
 from design import Compiled, CostModel, DesignSpace, Variable, optimize
 from engine.motion import plan
 from engine.motion.diagnostic import evaluate_fixture
@@ -468,15 +468,18 @@ def compile_shelf(edits, geometry):
 
 
 def arm_outcome(trial, status):
-    reference = evidence_digest(trial.trial_key, status)
     check = dict(schema="human-sim.check.v1", predicate="reach", scope="proxy", interval=[0, 0], measured=None,
-                 threshold=None, units="boolean", margin=None, involved_ids=[], evidence=reference,
-                 status=status, reason="planar_reach")
+                 threshold=None, units="boolean", margin=None, involved_ids=[], evidence=None,
+                 status="unknown", reason="planar_reach")
+    made = Check.model_validate_json(json.dumps(check)).model_copy(update={"status": status})
+    reasons = [] if status in ("pass", "fail") else ["planar_reach"]
+    reference = outcome_reference(trial.trial_key, status, [made], [], reasons=reasons)
+    check.update(evidence=reference, status=status)
     return Outcome.model_validate_json(json.dumps(dict(
         schema="human-sim.outcome.v1", trial=trial.model_dump(mode="json"), trial_key=trial.trial_key,
         status=status, attempts=[], witness=reference if status == "pass" else None,
         certificate=reference if status == "fail" else None,
-        reasons=[] if status in ("pass", "fail") else ["planar_reach"], checks=[check],
+        reasons=reasons, checks=[check],
         elapsed_s=None, resources={}, validation=None)))
 
 
