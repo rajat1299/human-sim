@@ -777,8 +777,14 @@
           "type": "array"
         },
         "screened_out": {
-          "minimum": 0,
-          "type": "integer"
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "screen_valid": {
+          "type": "boolean"
         },
         "unsearched": {
           "items": {
@@ -798,6 +804,7 @@
         "candidates",
         "rejected",
         "screened_out",
+        "screen_valid",
         "unsearched",
         "exhaustive"
       ],
@@ -1111,6 +1118,64 @@
         "joints"
       ],
       "title": "Frame",
+      "type": "object"
+    },
+    "HeldOut": {
+      "additionalProperties": false,
+      "description": "One held-out confirmation run of a candidate, as recorded.",
+      "properties": {
+        "run": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "change_lower": {
+          "maximum": 1,
+          "minimum": -1,
+          "type": "number"
+        },
+        "lost": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "possibly_lost": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "verdict": {
+          "enum": [
+            "regression",
+            "unresolved",
+            "no_regression",
+            "error"
+          ],
+          "type": "string"
+        },
+        "publishable": {
+          "type": "boolean"
+        },
+        "worst_group": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "worst_group_lower": {
+          "maximum": 1,
+          "minimum": -1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "run",
+        "change_lower",
+        "lost",
+        "possibly_lost",
+        "verdict",
+        "publishable",
+        "worst_group",
+        "worst_group_lower"
+      ],
+      "title": "HeldOut",
       "type": "object"
     },
     "Line": {
@@ -1428,32 +1493,11 @@
         "confirmed": {
           "type": "boolean"
         },
-        "held_out_lower": {
-          "anyOf": [
-            {
-              "maximum": 1,
-              "minimum": -1,
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "held_out_lost": {
-          "anyOf": [
-            {
-              "maximum": 1,
-              "minimum": 0,
-              "type": "number"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "held_out_errors": {
-          "type": "boolean"
+        "held_out": {
+          "items": {
+            "$ref": "#/$defs/HeldOut"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1468,9 +1512,7 @@
         "verdict",
         "on_front",
         "confirmed",
-        "held_out_lower",
-        "held_out_lost",
-        "held_out_errors"
+        "held_out"
       ],
       "title": "Proposal",
       "type": "object"

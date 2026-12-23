@@ -367,12 +367,14 @@ def test_studio_type_checks():
 
 def test_a_design_record_cannot_recommend_what_it_does_not_support():
     change = {"lower": 0.5, "upper": 0.5, "lost": 0.0, "possibly_lost": 0.0}
-    held = {"nominal": {"change": change, "publishable": True}}
+    run = {"change": change, "publishable": True, "verdict": "no_regression",
+           "groups": {"policy=standing": {"lower": 0.5}}}
+    held = {"nominal": run}
     best = {"id": "a", "edits": [["shelf.top_y", -0.1]], "constraints": {"fixed_structure": "pass"},
             "within_space": True, "on_front": True, "confirmations": held,
             "comparison": {"change": change, "verdict": "no_regression"}}
     found = {"decision": "recommend", "recommended": "a", "reasons": [], "scope": "s",
-             "confirmed": ["a"], "candidates": [best], "rejected": [], "screened_out": {},
+             "confirmed": ["a"], "candidates": [best], "rejected": [], "screened_out": {}, "screen_valid": True,
              "unsearched_variables": [], "exhaustive": True}
 
     def read(**changed):
@@ -380,14 +382,18 @@ def test_a_design_record_cannot_recommend_what_it_does_not_support():
         return DesignSearch.model_validate_json(json.dumps(record))
 
     assert read().recommended == "a"
-    worse = {"load": {"change": {**change, "lower": -0.5, "lost": 0.5}, "publishable": True}}
+    worse = {"load": {**run, "change": {**change, "lower": -0.5, "lost": 0.5}}}
     assert runs.search_record({**found, "candidates": [{**best, "confirmations": {**held, **worse}}]})[
-        "candidates"][0]["held_out_lower"] == -0.5
-    for broken in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain")):
+        "candidates"][0]["held_out"][1]["change_lower"] == -0.5
+    for broken in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain"), dict(screen_valid=False),
+                   dict(screened_out={"a": {}}), dict(unsearched_variables=["x"])):
         with pytest.raises(ValidationError):
             read(**broken)
     for flaw in (dict(constraints={"fixed_structure": "unknown"}), dict(within_space=False),
-                 dict(confirmations={}), dict(confirmations={**held, **worse}),
+                 dict(confirmations={}), dict(confirmations={**held, **worse}), dict(edits=[]),
+                 *(dict(confirmations={**held, "load": {**run, **bad}}) for bad in (
+                     dict(publishable="no"), dict(publishable=False),
+                     dict(change={**change, "lower": float("nan")}), dict(change={**change, "lost": 7}))),
                  dict(constraints={"fixed_structure": "certified safe"}),
                  dict(comparison={"change": {**change, "lower": 7}, "verdict": "no_regression"})):
         with pytest.raises(ValidationError):

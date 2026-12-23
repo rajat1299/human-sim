@@ -116,11 +116,13 @@ def invented_bundle() -> Bundle:
             "candidates": [{"id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]],
                             "constraints": {"valid_assembly": "unknown"}, "within_space": False,
                             "change_lower": -0.25, "change_upper": 0.5, "lost": 0.25, "possibly_lost": 0.125,
-                            "verdict": "regression", "on_front": False, "confirmed": True,
-                            "held_out_lower": -0.5, "held_out_lost": 0.5, "held_out_errors": False}],
+                            "verdict": "regression", "on_front": False, "confirmed": False,
+                            "held_out": [{"run": "load", "change_lower": -0.5, "lost": 0.5, "possibly_lost": 0.25,
+                                          "verdict": "regression", "publishable": True,
+                                          "worst_group": "policy: standing", "worst_group_lower": -0.75}]}],
             "rejected": [{"id": "door.hinge_side=right", "edits": [["door.hinge_side", "right"]],
                           "constraints": {"fixed_structure": "fail"}}],
-            "screened_out": 2, "unsearched": ["counter.depth"], "exhaustive": False,
+            "screened_out": ["a", "b"], "screen_valid": True, "unsearched": ["counter.depth"], "exhaustive": False,
         },
     }))
 

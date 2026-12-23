@@ -32,13 +32,16 @@ def main(argv=None):
     if args.command == "schema":
         text = json.dumps(studio_schema(), indent=2) + "\n"
     else:
-        if args.source is None:
-            bundle = diagnostic()
-        elif args.source.is_dir():
-            bundle = load(args.source)
-        else:  # a file carries its own claims, and nothing here can re-check them
-            bundle = Bundle.model_validate_json(args.source.read_bytes())
-            bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
+        try:
+            if args.source is None:
+                bundle = diagnostic()
+            elif args.source.is_dir():
+                bundle = load(args.source)
+            else:  # a file carries its own claims, and nothing here can re-check them
+                bundle = Bundle.model_validate_json(args.source.read_bytes())
+                bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
+        except (OSError, RecursionError, KeyError, ValueError) as error:
+            parser.error(f"cannot show {args.source or 'the diagnostic'}: {error!r}"[:600])
         if args.design:  # validated like any file; shown as that file's claim
             if bundle.search:
                 print("--design replaces the search record already in the bundle", file=sys.stderr)
@@ -46,7 +49,7 @@ def main(argv=None):
                 record = search_record(json.loads(args.design.read_bytes()))
                 bundle = Bundle.model_validate_json(json.dumps(
                     {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
-            except (KeyError, TypeError, AttributeError, ValueError) as error:
+            except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
                 parser.error(f"--design is not a usable design.optimize result: {error!r}"[:600])
         if args.command == "serve":
             token = os.environ.get("HS_TOKEN")

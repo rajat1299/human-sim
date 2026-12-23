@@ -712,17 +712,14 @@ function renderExports(): void {
 
 /** The paired verdict is about whole task outcomes, over every policy and body. */
 function verdictText(verdict: string, baseline: string): string {
-  const scope = "Paired verdict on task outcomes, across all policies and bodies:";
-  if (!bundle.trials.some((t) => t.design === baseline && t.status === "pass")) {
-    return `${scope} no trial passed in the baseline, so none could be lost.${verdict === "error" ? " There were execution errors." : ""}`;
-  }
   const said: Record<string, string> = {
     regression: "at least one trial that passed in the baseline is recorded as failing.",
     no_regression: "no trial that passed in the baseline is recorded as lost. A single check can still get worse; see the table above.",
-    unresolved: "it cannot be ruled out that trials were lost.",
+    unresolved: "unresolved. It cannot be ruled out that trials were lost.",
     error: "there were execution errors, so there is no verdict.",
   };
-  return `${scope} ${said[verdict]}`;
+  const passed = bundle.trials.some((t) => t.design === baseline && t.status === "pass");
+  return `Paired verdict on task outcomes, across all policies and bodies: ${said[verdict]}${passed ? "" : " No trial is a verified pass in the baseline."}`;
 }
 
 /** A record from a separate file: nothing here ran it or can tie it to the run shown. */
@@ -736,10 +733,12 @@ function renderSearch(): void {
   const limits = (c: { constraints: Record<string, string> }) =>
     Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded";
   const heldOut = (c: (typeof search.candidates)[number]) => {
-    if (c.held_out_errors) return "had execution errors";
+    if (!c.held_out.length) return "not run";
+    if (c.held_out.some((h) => !h.publishable)) return "had execution errors";
     if (!c.confirmed) return "no";
-    return search.decision === "abstain" ? "improved, but the record abstains" : "improved (recorded)";
+    return search.decision === "abstain" ? "yes, but the record abstains" : "yes (recorded)";
   };
+  const runs = search.candidates.flatMap((c) => c.held_out.map((h) => ({ c, h })));
   const best = search.candidates.find((c) => c.id === search.recommended);
   // These tables are wider than the column, so the keyboard must be able to scroll them.
   const wide = (label: string, element: HTMLElement) => {
@@ -748,6 +747,14 @@ function renderSearch(): void {
     element.setAttribute("aria-label", label);
     return element;
   };
+  // A recommendation can stand with some losses; say so next to it, not only in a table.
+  const most = (pick: (h: (typeof runs)[number]["h"]) => number) => Math.max(0, ...(best?.held_out ?? []).map(pick));
+  const lost = most((h) => h.lost);
+  const maybe = most((h) => h.possibly_lost);
+  const group = most((h) => -h.worst_group_lower);
+  const losses = best && (lost > 0 || maybe > 0 || group > 0)
+    ? `In its held-out runs, up to ${lost.toFixed(3)} of trials went from pass to fail, up to ${maybe.toFixed(3)} from pass to unknown or error, and the worst group could be down by up to ${group.toFixed(3)}.`
+    : "";
   fill("search-body",
     h("p", { className: "banner", role: "note" },
       "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
@@ -755,20 +762,26 @@ function renderSearch(): void {
       ? `The record says: recommend ${edited(best!.edits)}. The studio has not confirmed it.`
       : search.decision === "tradeoffs" ? "The record says: trade-offs, no single edit is recommended."
         : "The record says: abstain, no edit is recommended."),
+    losses ? h("p", { id: "search-losses", className: "banner" }, losses) : null,
     h("h3", {}, "Reasons given in the file"),
     search.reasons.length ? h("ul", {}, search.reasons.map((r) => h("li", {}, r))) : h("p", {}, "None."),
-    wide("Candidates", table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials. Held-out figures are the worst case across the confirmation runs.",
-      ["Edit", "Search stage: change, lower to upper", "Search stage: pass became fail", "Search stage: pass became unknown or error",
-        "Search stage verdict", "Held-out: lowest change", "Held-out: most pass became fail", "Improved in held-out runs", "Constraints", "Within declared bounds", "On the front"],
-      search.candidates.map((c) => [edited(c.edits), `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3),
-        c.possibly_lost.toFixed(3), words(c.verdict), c.held_out_lower === null ? "not run" : signed(c.held_out_lower),
-        c.held_out_lost === null ? "not run" : c.held_out_lost.toFixed(3), heldOut(c), limits(c),
-        c.within_space ? "yes" : "no, outside", c.on_front ? "yes" : "no"]), { id: "search-table" })),
+    wide("Candidates", table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials, at the search stage.",
+      ["Edit", "Within declared bounds", "Passed the record's held-out checks", "Constraints", "Change, lower to upper",
+        "Pass became fail", "Pass became unknown or error", "Verdict", "On the front"],
+      search.candidates.map((c) => [edited(c.edits), c.within_space ? "yes" : "no, outside", heldOut(c), limits(c),
+        `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3), c.possibly_lost.toFixed(3),
+        words(c.verdict), c.on_front ? "yes" : "no"]), { id: "search-table" })),
+    runs.length ? wide("Held-out runs", table("Every held-out run in the record",
+      ["Edit", "Run", "Change, lower bound", "Pass became fail", "Pass became unknown or error", "Verdict", "Worst group", "Execution errors"],
+      runs.map(({ c, h: held }) => [edited(c.edits), words(held.run), signed(held.change_lower), held.lost.toFixed(3),
+        held.possibly_lost.toFixed(3), words(held.verdict), `${held.worst_group}: ${signed(held.worst_group_lower)}`,
+        held.publishable ? "none" : "yes"]), { id: "held-out-table" })) : null,
     search.rejected.length ? wide("Rejected edits", table("Edits rejected before simulation", ["Edit", "Constraints"],
       search.rejected.map((c) => [edited(c.edits), limits(c)]), { id: "rejected-table" })) : null,
     h("p", { id: "search-coverage" }, [
-      search.exhaustive ? "The record says the whole grid was searched." : "The record says the search did not cover everything.",
-      search.screened_out ? ` ${search.screened_out} edits were screened out by a bound without a full evaluation.` : "",
+      search.exhaustive ? "The record says every combination in the declared grid was considered." : "The record says the search did not cover everything.",
+      search.screen_valid ? "" : " The record says its screening bound was contradicted.",
+      search.screened_out.length ? ` ${search.screened_out.length} edits were screened out by a bound without a full evaluation.` : "",
       search.unsearched.length ? ` Not searched: ${search.unsearched.join(", ")}.` : "",
     ].join("")),
     h("p", { className: "muted" }, `Recorded scope: ${search.scope}`));

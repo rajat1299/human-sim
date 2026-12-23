@@ -207,6 +207,19 @@ class Comparison(Record):
     note: str | None = None  # why there is no paired analysis, when it failed
 
 
+class HeldOut(Record):
+    """One held-out confirmation run of a candidate, as recorded."""
+
+    run: Name
+    change_lower: Change
+    lost: Share
+    possibly_lost: Share
+    verdict: Verdict
+    publishable: bool
+    worst_group: Name
+    worst_group_lower: Change
+
+
 class Proposal(Record):
     """One candidate edit in a design search record."""
 
@@ -221,11 +234,8 @@ class Proposal(Record):
     possibly_lost: Share
     verdict: Verdict
     on_front: bool
-    # worst case over the held-out confirmation runs, where there are any
     confirmed: bool
-    held_out_lower: Change | None
-    held_out_lost: Share | None
-    held_out_errors: bool
+    held_out: tuple[HeldOut, ...]
 
 
 class Rejected(Record):
@@ -243,23 +253,31 @@ class DesignSearch(Record):
     scope: str
     candidates: tuple[Proposal, ...]
     rejected: tuple[Rejected, ...]
-    screened_out: int = Field(ge=0)
+    screened_out: tuple[Name, ...]
+    screen_valid: bool
     unsearched: tuple[str, ...]
     exhaustive: bool
 
     @model_validator(mode="after")
     def supported(self):
-        _unique("candidate", (c.id for c in self.candidates))
+        _unique("candidate", [*(c.id for c in self.candidates), *(r.id for r in self.rejected),
+                              *self.screened_out])
+        if self.exhaustive and self.unsearched:
+            raise ValueError("a search with unsearched variables is not exhaustive")
+        for c in self.candidates:
+            _unique(f"held-out run of {c.id}", (h.run for h in c.held_out))
+            if c.confirmed and (not c.held_out
+                                or any(h.change_lower <= 0 or not h.publishable for h in c.held_out)):
+                raise ValueError(f"{c.id} is marked confirmed, which its held-out runs do not support")
         if (self.decision == "recommend") != (self.recommended is not None):
             raise ValueError("a recommendation names a candidate, and only a recommendation does")
         if self.recommended is not None:
             best = next((c for c in self.candidates if c.id == self.recommended), None)
-            if (best is None or not best.confirmed or not best.within_space
-                    or best.change_lower <= 0 or best.held_out_errors
-                    or best.held_out_lower is None or best.held_out_lower <= 0
-                    or set(best.constraints.values()) - {"pass"}):
+            if (best is None or not best.confirmed or not best.edits or not best.within_space
+                    or best.change_lower <= 0 or set(best.constraints.values()) - {"pass"}
+                    or not self.screen_valid or any(c.verdict == "error" for c in self.candidates)):
                 raise ValueError("the recommended candidate is unconfirmed, unimproved, out of "
-                                 "bounds or has an unmet constraint")
+                                 "bounds or has an unmet constraint, or the search had errors")
         return self
 
 

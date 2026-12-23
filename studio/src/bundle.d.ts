@@ -353,7 +353,8 @@ export interface DesignSearch {
   scope: string;
   candidates: Proposal[];
   rejected: Rejected[];
-  screened_out: number;
+  screened_out: string[];
+  screen_valid: boolean;
   unsearched: string[];
   exhaustive: boolean;
 }
@@ -372,12 +373,23 @@ export interface Proposal {
   verdict: "regression" | "unresolved" | "no_regression" | "error";
   on_front: boolean;
   confirmed: boolean;
-  held_out_lower: number | null;
-  held_out_lost: number | null;
-  held_out_errors: boolean;
+  held_out: HeldOut[];
 }
 export interface Constraints {
   [k: string]: "pass" | "fail" | "unknown" | "error";
+}
+/**
+ * One held-out confirmation run of a candidate, as recorded.
+ */
+export interface HeldOut {
+  run: string;
+  change_lower: number;
+  lost: number;
+  possibly_lost: number;
+  verdict: "regression" | "unresolved" | "no_regression" | "error";
+  publishable: boolean;
+  worst_group: string;
+  worst_group_lower: number;
 }
 export interface Rejected {
   id: string;

@@ -174,14 +174,19 @@ def _paired_analysis(result):
         return {}, f"Paired analysis not available: {error}"
 
 
+def _worst_group(groups):
+    """(readable name, its change) for the group with the lowest bound, preferring plain names."""
+    name, change = min(groups.items(), key=lambda item: (item[1]["lower"], len(item[0])))
+    dimension, _, value = name.partition("=")
+    if value.startswith("["):  # policy and task cells are stored as JSON lists
+        value = " / ".join(json.loads(value))
+    return f"{dimension}: {value}", change
+
+
 def _analysis_stats(found):
     change = found["change"]
     mass = f"share of {change['trials']} paired trials, from 0 to 1"
-    group, worst = min(found["groups"].items(), key=lambda item: item[1]["lower"])
-    dimension, _, value = group.partition("=")
-    if value.startswith("["):  # policy and task cells are stored as JSON lists
-        value = " / ".join(json.loads(value))
-    group = f"{dimension}: {value}"
+    group, worst = _worst_group(found["groups"])
     rows = [("Verified pass became proved fail", change["lost"], mass),
             ("Verified pass became unknown or error", change["possibly_lost"], mass),
             ("Proved fail became verified pass", change["gained"], mass),
@@ -200,24 +205,31 @@ def search_record(found: dict) -> dict:
     if not isinstance(confirmed, list):
         raise ValueError("confirmed must be a list")
 
+    def held_out(run, found_run):
+        change = found_run["change"]
+        group, worst = _worst_group(found_run["groups"])
+        return {"run": run, "change_lower": change["lower"], "lost": change["lost"],
+                "possibly_lost": change["possibly_lost"], "verdict": found_run["verdict"],
+                "publishable": found_run["publishable"], "worst_group": group,
+                "worst_group_lower": worst["lower"]}
+
     def candidate(c):
-        change, held = c["comparison"]["change"], c["confirmations"].values()
+        change = c["comparison"]["change"]
         return {
             **{k: c[k] for k in ("id", "edits", "constraints", "within_space", "on_front")},
             "change_lower": change["lower"], "change_upper": change["upper"],
             "lost": change["lost"], "possibly_lost": change["possibly_lost"],
             "verdict": c["comparison"]["verdict"],
             "confirmed": c["id"] in confirmed,
-            "held_out_lower": min((h["change"]["lower"] for h in held), default=None),
-            "held_out_lost": max((h["change"]["lost"] for h in held), default=None),
-            "held_out_errors": not all(h["publishable"] for h in held),
+            "held_out": [held_out(run, value) for run, value in c["confirmations"].items()],
         }
 
     return {
-        **{k: found[k] for k in ("decision", "recommended", "reasons", "scope", "exhaustive")},
+        **{k: found[k] for k in ("decision", "recommended", "reasons", "scope", "exhaustive",
+                                 "screen_valid")},
         "candidates": [candidate(c) for c in found["candidates"]],
         "rejected": [{k: r[k] for k in ("id", "edits", "constraints")} for r in found["rejected"]],
-        "screened_out": len(found["screened_out"]),
+        "screened_out": list(found["screened_out"]),
         "unsearched": found["unsearched_variables"],
     }
 
