@@ -1,0 +1,39 @@
+{
+  "scope": "synthetic fixed-shoulder two-link distance bounds only",
+  "seed": 230126,
+  "count": 1000,
+  "revision": "69a73d4e70c0daacdb2af9e71cc8e52260868781",
+  "digest": "262c7a3ff1a3b28926b3b251324a58c465eace7a8d1950c9da28f41db3556353",
+  "targets_m": [
+    [
+      0.16,
+      1.75,
+      -0.44
+    ],
+    [
+      0.16,
+      1.6,
+      -0.44
+    ],
+    [
+      0.16,
+      1.75,
+      -0.34
+    ]
+  ],
+  "inside_bounds": [
+    158,
+    528,
+    479
+  ],
+  "paired_gains": [
+    0,
+    370,
+    321
+  ],
+  "paired_losses": [
+    0,
+    0,
+    0
+  ]
+}

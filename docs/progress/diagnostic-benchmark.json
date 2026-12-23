@@ -1,0 +1,150 @@
+{
+  "complete": false,
+  "scope": "synthetic planar diagnostic only",
+  "seed": 230126,
+  "hardware": "macOS-26.5.1-arm64-arm-64bit",
+  "versions": {
+    "code": "91bdcfbcb1348d2898b8cc74173324be360afdd474f89ed6953686c1f95dda9e",
+    "python": "3.12.4 | packaged by Anaconda, Inc. | (main, Jun 18 2024, 10:07:17) [Clang 14.0.6 ]",
+    "numpy": "2.5.5",
+    "machine": "arm64",
+    "platform": "macOS-26.5.1-arm64-arm-64bit",
+    "precision": "float64"
+  },
+  "measurements": [
+    {
+      "identities": 1,
+      "cache": "cold",
+      "runs_s": [
+        0.1918128749821335,
+        0.0058698749635368586,
+        0.0054764579981565475,
+        0.0053764579351991415,
+        0.005452665966004133
+      ],
+      "median_s": 0.0054764579981565475,
+      "range_s": [
+        0.0053764579351991415,
+        0.1918128749821335
+      ],
+      "cache_hit_rate": 0,
+      "identities_per_s": 182.59977531766225,
+      "result": "59885b0209f589b6b10b151be44a2678b291f60895aadc820151969a65ccbebf",
+      "outcomes": 4,
+      "errors": 0,
+      "unknown_rate": 0.0
+    },
+    {
+      "identities": 1,
+      "cache": "warm",
+      "runs_s": [
+        0.005669042002409697,
+        0.004979083081707358,
+        0.004681499907746911,
+        0.004690792178735137,
+        0.004763124976307154
+      ],
+      "median_s": 0.004763124976307154,
+      "range_s": [
+        0.004681499907746911,
+        0.005669042002409697
+      ],
+      "cache_hit_rate": 1,
+      "identities_per_s": 209.94620233023971,
+      "result": "59885b0209f589b6b10b151be44a2678b291f60895aadc820151969a65ccbebf",
+      "outcomes": 4,
+      "errors": 0,
+      "unknown_rate": 0.0
+    },
+    {
+      "identities": 32,
+      "cache": "cold",
+      "runs_s": [
+        0.04369633295573294,
+        0.044239875162020326,
+        0.043043917044997215,
+        0.03362658293917775,
+        0.03091704100370407
+      ],
+      "median_s": 0.043043917044997215,
+      "range_s": [
+        0.03091704100370407,
+        0.044239875162020326
+      ],
+      "cache_hit_rate": 0,
+      "identities_per_s": 743.426764960723,
+      "result": "04f624a64781879c1a1398ac3ad4df31a4b20cb62b476b0d546cfc72dcd2dc02",
+      "outcomes": 128,
+      "errors": 0,
+      "unknown_rate": 0.0
+    },
+    {
+      "identities": 32,
+      "cache": "warm",
+      "runs_s": [
+        0.02117579197511077,
+        0.02069220901466906,
+        0.02080529206432402,
+        0.020911542000249028,
+        0.02068287506699562
+      ],
+      "median_s": 0.02080529206432402,
+      "range_s": [
+        0.02068287506699562,
+        0.02117579197511077
+      ],
+      "cache_hit_rate": 1,
+      "identities_per_s": 1538.0702131489018,
+      "result": "04f624a64781879c1a1398ac3ad4df31a4b20cb62b476b0d546cfc72dcd2dc02",
+      "outcomes": 128,
+      "errors": 0,
+      "unknown_rate": 0.0
+    },
+    {
+      "identities": 1000,
+      "cache": "cold",
+      "runs_s": [
+        0.8330318748485297,
+        0.873026791960001,
+        0.9135079998522997,
+        0.8675823751837015,
+        0.8779500829987228
+      ],
+      "median_s": 0.873026791960001,
+      "range_s": [
+        0.8330318748485297,
+        0.9135079998522997
+      ],
+      "cache_hit_rate": 0,
+      "identities_per_s": 1145.4402192571158,
+      "result": "25f5e7ed44d73348e5ff9d3c5a464742b622114228d2bb4f2598622d86758fdf",
+      "outcomes": 4000,
+      "errors": 0,
+      "unknown_rate": 0.0
+    },
+    {
+      "identities": 1000,
+      "cache": "warm",
+      "runs_s": [
+        0.5674931250978261,
+        0.5592240421101451,
+        0.5474040419794619,
+        0.6930622078943998,
+        0.5691383751109242
+      ],
+      "median_s": 0.5674931250978261,
+      "range_s": [
+        0.5474040419794619,
+        0.6930622078943998
+      ],
+      "cache_hit_rate": 1,
+      "identities_per_s": 1762.1358846023325,
+      "result": "25f5e7ed44d73348e5ff9d3c5a464742b622114228d2bb4f2598622d86758fdf",
+      "outcomes": 4000,
+      "errors": 0,
+      "unknown_rate": 0.0
+    }
+  ],
+  "parent_peak_rss_bytes": 239337472,
+  "child_peak_rss_bytes": 52445184
+}
