@@ -1,9 +1,11 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
-from runtime.execution import compare, optimize, replay, save, scenario, validate, verify
+from runtime.design_bridge import available, compare_runs, declared_designs
+from runtime.execution import optimize, replay, save, scenario, validate, verify
 from runtime.store import Store
 from runtime.worker import run_local
 
@@ -26,7 +28,10 @@ def main(argv=None):
             cmd.add_argument("--paired", action="store_true")
         if name == "verify":
             cmd.add_argument("--independent", action="store_true")
+        if name == "studio":
+            cmd.add_argument("--port", type=int, default=8765, choices=range(65536), metavar="PORT")
         if name == "export":
+            cmd.add_argument("--html", type=Path)
             cmd.add_argument("--review-only", action="store_true", required=True)
     args = parser.parse_args(argv)
     try:
@@ -56,19 +61,41 @@ def execute(args):
         return {"digest": save(args.output, result), "status": result["outcomes"][0]["status"]}
     if args.cmd == "verify":
         return verify(source)
+    if args.cmd == "studio" or (args.cmd == "export" and args.html):
+        if not available("reports.runs"):
+            raise ValueError("Studio is unavailable in this build. Use hs replay for recorded evidence.")
+        from reports.runs import load
+        bundle = load(source)
+        if args.cmd == "studio":
+            from reports.serve import server
+            with server(bundle, port=args.port) as httpd:
+                print(f"Studio at http://127.0.0.1:{httpd.server_port}/", file=sys.stderr, flush=True)
+                try:
+                    httpd.serve_forever()
+                except KeyboardInterrupt:
+                    pass
+            return {"status": "stopped"}
+        from reports.export import report_html
+        html = report_html(bundle)
+        args.html.parent.mkdir(parents=True, exist_ok=True)
+        with args.html.open("x", encoding="utf-8") as output:
+            output.write(html)
+        return {"review_only": True, "html": str(args.html), "verified": bundle.run.verified}
     data = replay(source)
     if args.cmd == "replay":
         return data
     if args.cmd == "compare":
-        return compare(data, replay(args.candidate))
+        return compare_runs(data, data if source == args.candidate else replay(args.candidate))
     if args.cmd == "optimize":
+        analysis = declared_designs(data)
         result = optimize(data)
-        return {"digest": save(args.output, result), **result["optimization"]}
+        return {"digest": save(args.output, result), **result["optimization"], **analysis}
     if args.cmd == "export":
         return {"review_only": True, "base": data["source"], "status": "unknown",
                 "proposed_designs": data["input"].get("designs", []),
-                "reason": "scene registry and reimport unavailable"}
-    raise ValueError("Studio is unavailable in this build. Use hs replay for recorded evidence.")
+                "reason": "full-task validation and reimport unavailable",
+                **declared_designs(data, export=True)}
+    raise ValueError(f"unknown command {args.cmd}")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,12 @@ class Client:
     def run(self, run):
         return self.http.get(f"/runs/{run}").raise_for_status().json()
 
+    def input(self, run):
+        return self.http.get(f"/runs/{run}/input").raise_for_status().json()
+
+    def metadata(self, run):
+        return self.http.get(f"/runs/{run}/metadata").raise_for_status().json()
+
     def cancel(self, run):
         return self.http.post(f"/runs/{run}/cancel").raise_for_status().json()
 

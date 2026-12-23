@@ -183,3 +183,107 @@ def test_rehashed_registry_claim_rejected(tmp_path, field, bogus):
     save(tmp_path, result)
     with pytest.raises(ValueError):
         verify(tmp_path)
+
+
+def test_evidence_and_attempts_belong_to_the_trial():
+    from runtime.execution import verify_run
+    from runtime.store import digest
+
+    run = evaluate(read())
+    assert len(run["revision"]["code"]) == 64
+    base, lower = run["outcomes"][:2]
+    check = base["outcome"]["checks"][0]
+    assert check["measured"] > check["threshold"] and check["margin"] < 0
+    assert check["units"] == "m" and "shelf" in check["involved_ids"]
+    for row in (base, lower):
+        outcome = row["outcome"]
+        assert outcome["witness"] or outcome["certificate"]
+        assert (outcome["witness"] or outcome["certificate"]) == digest(
+            {"trial_key": outcome["trial_key"], "evidence": row["evidence"]})
+    assert len(lower["outcome"]["attempts"]) == 2
+    base.update(status=lower["status"], evidence=lower["evidence"])
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))
+
+
+@pytest.mark.parametrize("mutation", ["branches", "reason", "revision"])
+def test_rehashed_diagnostic_cannot_remove_branches_or_invent_reasons(mutation):
+    from runtime.execution import verify_run
+
+    run = evaluate(read())
+    if mutation == "branches":
+        run["outcomes"][1]["evidence"]["branches"].clear()
+    elif mutation == "reason":
+        run["outcomes"][1]["evidence"]["reason"] = "invented"
+    else:
+        run["revision"]["code"] = "0" * 64
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))
+
+
+def test_motion_replay_requires_the_attempt_sequence_and_reason():
+    from runtime.execution import verify_run
+
+    run = scenario("blocked")
+    row, = run["outcomes"]
+    first = row["outcome"]["attempts"][0]
+    assert first["trajectory"]["trial_key"] == row["outcome"]["trial_key"]
+    assert "panel" in first["checks"][0]["involved_ids"]
+    assert first["checks"][0]["margin"] < 0
+    row["reason"] = "budget_exhausted"
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))
+    row["reason"] = "no_verified_route"
+    row["evidence"]["attempts"].pop()
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))
+
+
+def test_holdout_assignments_remain_unknown_without_human_assets():
+    from runtime.execution import verify_run
+
+    raw = read("experiment")
+    raw["scene"] = "/untrusted/path.json"
+    raw["population"].update(identities=1, holdout_identities=2)
+    search = evaluate(raw)
+    holdout = evaluate(raw, cohort="holdout")
+    assert verify_run(holdout)["counts"] == {"unknown": 12}
+    trial = holdout["outcomes"][0]["outcome"]["trial"]
+    assert trial["seeds"]["cohort"] == raw["population"]["holdout_seed"]
+    assert trial["cluster"] != search["outcomes"][0]["outcome"]["trial"]["cluster"]
+    assert trial["scene_revision"] is trial["asset_hashes"]["task"] is None
+    assert set(trial["asset_hashes"]["humans"].values()) == {None}
+    holdout["outcomes"][0]["outcome"] = search["outcomes"][0]["outcome"]
+    with pytest.raises(ValueError):
+        verify_run(holdout)
+
+
+@pytest.mark.parametrize("name", ["workstation", "blocked"])
+def test_attempts_cannot_reuse_another_routes_failure(name):
+    from runtime.execution import verify_run
+
+    run = scenario(name)
+    row, = run["outcomes"]
+    evidence = row["evidence"]
+    attempts = evidence["attempts"]
+    evidence["attempts"] = [{**attempts[0], "strategy": a["strategy"]} for a in attempts]
+    evidence.update(trajectory=None, verification=None)
+    row.update(status="unknown", reason="no_verified_route")
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))
+
+
+def test_over_deadline_attempt_still_requires_the_declared_controls():
+    from runtime.execution import verify_run
+    from runtime.store import digest
+
+    run = scenario("blocked")
+    row, = run["outcomes"]
+    run["input"]["deadline_s"] = 0.5
+    row["pair"] = run["source"] = digest(run["input"])
+    for attempt in row["evidence"]["attempts"]:
+        attempt["check"] = {"status": "fail", "violations": [{"reason": "deadline"}]}
+    assert verify_run(serialize(run))["counts"] == {"unknown": 1}
+    attempt["trajectory"]["samples"][0]["controls"]["worker"][0] = 1.
+    with pytest.raises(ValueError):
+        verify_run(serialize(run))

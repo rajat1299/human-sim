@@ -158,3 +158,46 @@ def verify(trial, trajectory):
         return _verify(trial, trajectory)
     except (ValueError, KeyError, TypeError, IndexError, ArithmeticError) as exc:
         return dict(status="error", violations=[{"reason": str(exc)}], min_clearance_m=None)
+
+
+def verify_route(trial, trajectory, choices):
+    """Check the declared joint route, even if its duration precludes a witness."""
+    samples = trajectory["samples"]
+    end = samples[-1]["t"]
+    _validate({**trial, "deadline_s": max(end, trial["deadline_s"])}, trajectory)
+    times = {0.}
+    for actor, (_, delay, waypoints) in zip(trial["actors"], choices, strict=True):
+        name = actor["id"]
+        point = actor["start"]
+        events = [(0., point)]
+        if delay:
+            events.append((delay, point))
+        # Only the final approach may stop at the goal radius.
+        for index, target in enumerate([*waypoints, actor["goal"]]):
+            final = index == len(waypoints)
+            radius = actor.get("goal_radius_m", 0.) if final else 0.
+            distance = dist(point, target)
+            if distance <= radius:
+                continue
+            arrival = events[-1][0] + (distance - radius) / actor["speed_m_s"]
+            point = ([a + (b - a) * (1 - radius / distance) for a, b in zip(point, target)]
+                     if final else target)
+            events.append((arrival, point))
+        times.update(t for t, _ in events)
+        segment = 0
+        for sample in samples:
+            t = sample["t"]
+            while segment + 1 < len(events) and events[segment + 1][0] <= t:
+                segment += 1
+            start, origin = events[segment]
+            velocity = ZERO
+            if segment + 1 < len(events):
+                finish, target = events[segment + 1]
+                velocity = [(b - a) / (finish - start) for a, b in zip(origin, target)]
+            if (dist(sample["roots"][name]["translation"], _shift(origin, velocity, t - start)) > EPS
+                    or dist(sample["controls"][name], velocity) > EPS):
+                raise ValueError("trajectory does not follow declared route")
+    if len(times) == 1:
+        times.add(trial["deadline_s"])
+    if [sample["t"] for sample in samples] != sorted(times):
+        raise ValueError("trajectory does not follow declared timing")

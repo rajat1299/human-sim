@@ -78,6 +78,34 @@ def _same(actual, expected):
     return actual == expected
 
 
+def branches_match(s, row, distance):
+    """Check both planar solutions and deterministic choice without invoking the planner."""
+    inner, outer = abs(s["a"] - s["b"]), s["a"] + s["b"]
+    if distance > outer + s["tolerance"] or inner - distance > s["tolerance"]:
+        return row.get("reach") == "fail" and row.get("branches") == [] and "witness" not in row
+    if not distance or s["shoulder"][0] != s["wrist"][0]:
+        return (row.get("reach") == "unknown" and row.get("reason") == "unsupported_direction"
+                and row.get("branches") == [] and "witness" not in row)
+    branches = row.get("branches")
+    if not isinstance(branches, list) or len(branches) != 2:
+        return False
+    x, y, z = s["shoulder"]
+    dy, dz = (s["wrist"][1] - y) / distance, (s["wrist"][2] - z) / distance
+    length = min(outer, max(inner, distance))
+    target = [x, y + length * dy, z + length * dz]
+    for sign, branch in zip((1, -1), branches):
+        elbow = branch["elbow_m"]
+        if (not _same(branch, check_pose(s, elbow, target))
+                or sign * ((elbow[2] - z) * dy - (elbow[1] - y) * dz) < -1e-12):
+            return False
+    passing = [b for b in branches if b["status"] == "pass"]
+    if passing:
+        return (row.get("reach") == "pass" and "reason" not in row
+                and _same(row.get("witness"), max(passing, key=lambda b: b["elbow_m"][1])))
+    return (row.get("reach") == "unknown" and row.get("reason") == "no_verified_branch"
+            and "witness" not in row)
+
+
 def verify_fixture(raw, result):
     """Recompute recorded endpoint witnesses, exclusions and visibility."""
     issues = []
@@ -98,6 +126,13 @@ def verify_fixture(raw, result):
                         arm_length_m=s["a"] + s["b"], scope="fixed_planar_endpoint")
         if any(k not in row or not _same(row[k], value) for k, value in expected.items()):
             issues.append(f"{key}.geometry")
+        try:
+            valid = branches_match(s, row, distance)
+        except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
+            valid = False
+        if not valid and row.get("reach") != "fail":
+            issues.append(f"{key}.pose")
+            continue
         if row.get("reach") == "pass":
             try:
                 pose = check_pose(s, row["witness"]["elbow_m"], row["witness"]["wrist_m"])
@@ -110,7 +145,7 @@ def verify_fixture(raw, result):
                 issues.append(f"{key}.pose")
         elif row.get("reach") == "fail":
             inner = abs(s["a"] - s["b"]) - dist(s["shoulder"], s["wrist"])
-            if not ((margin < -s["tolerance"] and row.get("reason") == "outside_outer_bound")
+            if not valid or not ((margin < -s["tolerance"] and row.get("reason") == "outside_outer_bound")
                     or (inner > s["tolerance"] and row.get("reason") == "inside_inner_bound")):
                 issues.append(f"{key}.exclusion")
         elif row.get("reach") != "unknown":

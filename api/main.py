@@ -74,6 +74,14 @@ def create_app(root=None, tokens=None):
     def status(run: str, store=Depends(project)):
         return job(store, run)
 
+    @app.get("/runs/{run}/input")
+    def run_input(run: str, store=Depends(project)):
+        return store.read(job(store, run)["source"])
+
+    @app.get("/runs/{run}/metadata")
+    def metadata(run: str, store=Depends(project)):
+        return {k: v for k, v in result(store, run).items() if k not in ("input", "outcomes")}
+
     @app.post("/runs/{run}/cancel")
     def cancel(run: str, store=Depends(project)):
         job(store, run)
