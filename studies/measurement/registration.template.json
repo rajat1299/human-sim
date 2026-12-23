@@ -1,0 +1,17 @@
+{
+  "schema": "human-sim.measurement.registration.v1",
+  "id": null,
+  "evidence_source": "measured",
+  "ethics_review_ref": null,
+  "target_population": null,
+  "tasks": ["kitchen-retrieve-fill-serve"],
+  "stopping_rules": null,
+  "instruments": null,
+  "reference_measurements": null,
+  "sample_size_basis": null,
+  "group_variables": null,
+  "error_budgets": null,
+  "validated_domain": null,
+  "participant_splits": null,
+  "layout_splits": null
+}
