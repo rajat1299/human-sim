@@ -169,16 +169,40 @@ def test_a_blocked_retry_is_not_listed_as_a_step_that_ran():
     assert compiled.dead_end_order == ("t", "fix")
 
 
-def test_taking_from_a_held_tray_keeps_the_real_location_and_its_gate():
-    # `table` stands in for a tray: actor a holds it next to the gated shelf
-    start = ["a.holding_table", "a.at_shelf", "cup.on_table", "basin.on_table", "door.open"]
-    steps = [step("first", "grasp_and_remove", "cup", actor="a"),
-             step("shut", "close", "door", ["first"], actor="b"),
-             step("second", "grasp_and_remove", "basin", ["shut"], actor="b")]
-    two_things = SCENE.model_copy(update={"objects": {
-        **SCENE.objects, "basin": SceneObject(roles=("graspable",))}})
-    with pytest.raises(TaskError, match="door.open"):
-        compile_task(task(steps, ["b.holding_basin"], start, **TWO), two_things)
+def with_things(**things):
+    return SCENE.model_copy(update={"objects": {**SCENE.objects, **{
+        name: SceneObject(**fields) for name, fields in things.items()}}})
+
+
+def test_what_is_in_a_hand_is_no_longer_behind_the_gate():
+    # `table` stands in for a tray: actor a holds it next to the closed, gated shelf
+    scene = with_things(basin={"roles": ("graspable",)})
+    start = ["a.holding_table", "a.at_shelf", "basin.on_table", "door.closed"]
+    take = step("take", "grasp_and_remove", "basin", actor="b")
+    compile_task(task([take], ["b.holding_basin"], start, **TWO), scene)
+    phone = with_things(phone={"roles": ("graspable", "operable")})
+    steps = [step("take", "grasp_and_remove", "phone"), step("shut", "close", "door", ["take"]),
+             step("use", "use", "phone", ["shut"])]
+    compiled = compile_task(task(steps, ["phone.used"], ["door.open", "phone.on_shelf"]), phone)
+    assert compiled.dead_end_order == ()
+
+
+@pytest.mark.parametrize("extra", [[], [step("l", "close", "door", actor="d")]])
+def test_a_start_at_something_in_a_hand_is_rejected(extra):
+    start = ["a.holding_cup", "a.at_tray", "b.at_tray", "c.holding_tray", "door.open"]
+    give = step("give", "handoff", "cup", actor="a", to="b", via="table")
+    actors = [{"id": name} for name in "abcd"]
+    scene = with_things(tray={"roles": ("graspable", "support")})
+    with pytest.raises(TaskError, match="in a hand"):
+        compile_task(task([give, *extra], ["b.holding_cup"], start, actors=actors), scene)
+
+
+def test_taking_a_tray_leaves_what_is_on_it_on_it():
+    scene = with_things(tray={"roles": ("graspable", "support")})
+    steps = [step("lift", "grasp_and_remove", "tray"), step("set", "place", "tray", ["lift"], to="table"),
+             step("shut", "close", "door", ["set"]), step("g", "grasp_and_remove", "cup", ["shut"])]
+    compile_task(task(steps, ["actor.holding_cup"], ["door.open", "tray.on_shelf", "cup.at_tray"]),
+                 scene)
 
 
 def test_taking_from_a_tray_does_not_move_the_actor_onto_it():

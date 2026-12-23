@@ -209,6 +209,10 @@ def _check_initial(facts, actors):
     for thing in {f.partition(".")[0] for f in carried}:
         if thing in _chain(carried, thing)[1:]:
             raise TaskError(f"initial state rests {thing} on itself")
+    for fact in facts:
+        subject, at, place = fact.partition(".at_")
+        if at and subject in actors and any(_held(carried, t) for t in _chain(carried, place)):
+            raise TaskError(f"{fact}: that is in a hand, so name the fixed place under it")
     if both := set(places) & set(holders):
         raise TaskError(f"held objects take their location from the holder: {sorted(both)}")
     for actor, found in held_by.items():
@@ -238,15 +242,27 @@ def _chain(facts, start):
     return chain
 
 
+def _held(facts, thing):
+    return _matches(facts, f"*.holding_{thing}")
+
+
 def _ground(facts, start):
     """The fixed place under `start`, or None if there is only something in a hand."""
     bottom = _chain(facts, start)[-1]
-    return None if _matches(facts, f"*.holding_{bottom}") else bottom
+    return None if _held(facts, bottom) else bottom
+
+
+def _behind(facts, thing):
+    """`thing` and what it rests in or on. What is in a hand is no longer inside anything."""
+    for link in _chain(facts, thing):
+        yield link
+        if _held(facts, link):
+            return
 
 
 def _unmet(step, facts, actors, gates):
     missing = [f for f in step.preconditions if f not in facts]
-    under = {thing for reached in step.reaches for thing in _chain(facts, reached)}
+    under = {thing for reached in step.reaches for thing in _behind(facts, reached)}
     missing += [need for thing, need in gates if thing in under and need not in facts]
     if OPS[step.op].takes and not _places(facts, step.target):
         missing.append(f"{step.target} is on or at something")
@@ -271,18 +287,17 @@ def _carry(facts):
     return frozenset(kept)
 
 
-def _settle(before, facts):
-    """Nobody stays `at` something that is in a hand: they are at the fixed place under it."""
-    held = {f.partition(".holding_")[2] for f in facts} - {""}
+def _settle(before, facts, actors):
+    """No actor stays `at` something that is in a hand: they are at the fixed place under it."""
     for fact in sorted(facts):
         subject, at, place = fact.partition(".at_")
-        if at and subject not in held and held.intersection(_chain(facts, place)):
+        if at and subject in actors and any(_held(facts, t) for t in _chain(facts, place)):
             facts.discard(fact)
             if ground := _ground(before, place):
                 facts.add(f"{subject}.at_{ground}")
 
 
-def _apply(step, facts):
+def _apply(step, facts, actors):
     kept = {f for f in facts if not any(fnmatchcase(f, p) for p in step.delete)} | set(step.add)
     takes = OPS[step.op].takes
     if takes or step.op == "place":  # the holder ends up at the fixed place under the object
@@ -291,7 +306,7 @@ def _apply(step, facts):
             kept.add(f"{step.actor}.at_{ground}")
         else:  # only a hand underneath, somewhere unknown: nobody moved
             kept |= {f for f in facts if f.startswith(f"{step.actor}.at_")}
-    _settle(facts, kept)
+    _settle(facts, kept, actors)
     return _carry(kept)
 
 
@@ -346,7 +361,7 @@ def _search(spec, steps, actors, gates):
                 moved = True
                 if recoveries:
                     attempts.append((done, facts, step, path))
-                rest = visit(done | {step.id}, _apply(step, facts), (*path, step.id))
+                rest = visit(done | {step.id}, _apply(step, facts, actors), (*path, step.id))
                 if rest is None:
                     strand = strand or (step.id,)
                     continue
@@ -378,7 +393,7 @@ def _search(spec, steps, actors, gates):
         for done, facts, step, path in nominal:
             if step.id != fix.recovers or _unmet(fix, facts, actors, gates):
                 continue
-            fixed = _apply(fix, facts)
+            fixed = _apply(fix, facts, actors)
             used = (*path, fix.id)
             if _unmet(step, fixed, actors, gates):
                 rest = visit(done, fixed, used)
@@ -388,7 +403,7 @@ def _search(spec, steps, actors, gates):
                     hazard = hazard or (*used, *rest[2])
                 continue
             used = (*used, step.id)
-            rest = visit(done | {step.id}, _apply(step, fixed), used)
+            rest = visit(done | {step.id}, _apply(step, fixed, actors), used)
             if rest is None:
                 hazard = hazard or used
                 continue

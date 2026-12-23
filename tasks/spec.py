@@ -78,6 +78,7 @@ class CompiledTask(Record):
     - a held object is wherever its holder is;
     - after a grasp or a place the holder is at the fixed place under the object;
     - nobody is `at` something in a hand, only at the fixed place under it;
+    - a thing in a hand is no longer inside anything, so that walk down stops at it;
     - nothing rests on itself;
     - an object can only be taken while it is on or at something;
     - a step needs the `gates` of each object in `reaches`, and of everything under it

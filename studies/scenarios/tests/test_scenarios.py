@@ -16,9 +16,12 @@ KITCHEN = ROOT / "docs/human-sim/experiment.json"
 WORKSTATION = ROOT / "studies/scenarios/workstation.json"
 AISLE = ROOT / "studies/scenarios/shared_aisle.json"
 BAY = ROOT / "studies/scenarios/shared_aisle_bay.json"
+LOADING = ROOT / "studies/scenarios/workstation_loading.json"
+HANDOFF = ROOT / "studies/scenarios/shared_aisle_handoff.json"
+EVERY = [KITCHEN, WORKSTATION, AISLE, BAY, LOADING, HANDOFF]
 
 
-@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE, BAY])
+@pytest.mark.parametrize("path", EVERY)
 def test_scenarios_compile_and_report_missing_data(path):
     scenario = load(path)
     report = scenario.report()
@@ -58,14 +61,15 @@ def test_unreadable_input_raises_scenario_error(tmp_path, text):
 
 def test_workstation_is_a_valid_experiment_for_codex():
     Experiment.model_validate_json(WORKSTATION.read_text())
+    Experiment.model_validate_json(LOADING.read_text())
 
 
-@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE, BAY])
+@pytest.mark.parametrize("path", EVERY)
 def test_scenarios_export_the_shared_task_record(path):
     scenario = load(path)
     record = scenario.task_record()  # contracts.Task validates the graph itself
     assert set(record.predecessors) == {s.id for s in scenario.task.steps}
-    assert record.timeout_s == (60.0 if path in (AISLE, BAY) else 300)
+    assert record.timeout_s == (60.0 if path in (AISLE, BAY, HANDOFF) else 300)
     assert record.tolerances["cup_tilt_max_rad"] > 0 and "task_timeout_s" not in record.tolerances
 
 
@@ -129,16 +133,63 @@ def test_limits_come_from_the_scene_and_missing_facts_are_listed():
     assert "scene:faucet.flow_m3_s" in blocked["spill_screen_passed"]
     assert "scene:cup.friction" in blocked["no_drops"]
     assert scenario.task.scene_digest == report["scene_digest"]
-    assert set(report["unchecked_assembly"]) == {"base", "lower", "forward"}
+    assert set(report["unchecked_assembly"]) == {"(scene)", "lower", "forward"}
+    assert "scene:cup.mass_kg" in blocked["within_capacity"]
+    assert "scene:door.door_hinge.latch" in blocked["within_capacity"]
+    assert "missing_facts" in report["unchecked_assembly"]["(scene)"]
 
 
 @pytest.mark.parametrize("edits", [
-    [["shelf.depth", 0.13]], [["shelf.top_y", 0.45]], [["cup.rest_z", 0.2]], [["cup.rest_x", 0.25]],
-    [["wall_cabinet.height", -0.2], ["handle.position", 0.4]]])
+    [["shelf.depth", 0.13]], [["shelf.top_y", 0.45]], [["cup.rest_z", 0.2]], [["cup.rest_x", 0.25]]])
 def test_a_design_that_cannot_be_assembled_raises(tmp_path, edits):
     path = variant(tmp_path, lambda d: d["designs"][1].update(edits_m=edits))
-    with pytest.raises(ScenarioError, match="design lower cannot be"):
+    with pytest.raises(ScenarioError, match="design lower cannot be assembled"):
         load(path)
+
+
+def test_an_assumed_quota_rejects_only_a_study_that_lists_it(tmp_path):
+    def narrow(data):
+        data["designs"][1].update(edits_m=[["wall_cabinet.width", -0.2]])
+
+    with pytest.raises(ScenarioError, match="preserve_storage"):
+        load(variant(tmp_path, narrow))
+
+    def unlisted(data):
+        narrow(data)
+        data["search"]["constraints"] = ["valid_assembly"]
+
+    report = load(variant(tmp_path, unlisted)).report()
+    assert report["assembly_warnings"]["lower"][0].startswith("preserve_storage")
+
+
+def test_an_unbuildable_base_scene_raises(tmp_path):
+    def change(registry):
+        registry["entries"]["registry://kitchen/adjustable"]["overrides"] = {"shelf.depth": 0.43}
+
+    with pytest.raises(ScenarioError, match="base scene cannot be assembled"):
+        load(KITCHEN, with_registry(tmp_path, change))
+
+
+def test_designs_keep_the_registry_overrides(tmp_path, monkeypatch):
+    build, seen = world.compile_scene, []
+
+    def spy(source, overrides=None):
+        seen.append(overrides or {})
+        return build(source, overrides)
+
+    def change(registry):
+        registry["entries"]["registry://kitchen/adjustable"]["overrides"] = {"counter.depth": 0.65}
+
+    monkeypatch.setattr(world, "compile_scene", spy)
+    load(KITCHEN, with_registry(tmp_path, change))
+    assert len(seen) == 3 and all(o["counter.depth"] == 0.65 for o in seen)
+
+
+def test_blocked_invariants_keep_the_status_unresolved():
+    scenario = load(KITCHEN)
+    for requirement in scenario.requirements.values():
+        requirement["status"] = "provisional"
+    assert scenario.blocked and scenario.status == "unresolved"  # scene facts still missing
 
 
 def test_a_start_that_contradicts_the_scene_raises(tmp_path):
@@ -228,7 +279,8 @@ def test_the_least_available_device_is_the_one_reported(tmp_path):
 def test_unknown_scene_is_unresolved_not_an_error(tmp_path):
     scenario = load(variant(tmp_path, lambda d: d.update(scene="registry://kitchen/nowhere")))
     assert scenario.task is None and scenario.status == "unresolved"
-    assert scenario.report()["witness_order"] is None
+    report = scenario.report()
+    assert report["witness_order"] is None and report["unresolved_scene_facts"] is None
 
 
 def test_command_line_report():
