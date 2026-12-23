@@ -56,3 +56,22 @@ The bundle is still refused and `hs verify` catches `RuntimeError`, but callers 
 scenes to the engine and not changed here.
 
 ## Runs
+
+Tested code commit `d781da1` (main `3458dcd` plus this branch). Only this section follows it.
+
+| run | result |
+| --- | --- |
+| `python -m pytest` | 799 passed, 31 skipped |
+| `tests/browser` (Chromium) | 41 passed |
+| `HS_REQUIRE_ACCEPTANCE=1` acceptance | 6 passed, 28 failed |
+
+Linux, Python 3.12.3, `uv sync --locked` with the physics, gnm and ifc extras, Node 22. The
+browser suite pins Playwright 1.63.0, whose Chromium is not installed here, so it ran with a
+temporary config that points at the preinstalled Chromium. The 31 skips are the 28 strict
+entries and 3 GNM body tests whose weights cannot be downloaded from this environment.
+
+Review: one round by Claude Opus 5.6, medium effort, read only, of the first version of the
+checks: one serious finding (the replay control passed with `hs verify` recomputing nothing),
+three medium, several minor. The serious one and the mid-swing one were fixed and confirmed
+by injecting the reviewer's faults. The fixes and the later rewrite of the subgroup check had
+no second review.
