@@ -361,3 +361,19 @@ def test_an_undecided_goal_is_not_a_failed_check(monkeypatch):
     checks = [c for a in run["outcomes"][0]["outcome"]["attempts"] for c in a["checks"]]
     assert {c["status"] for c in checks if c["predicate"] == "uncertain_goal"} == {"unknown"}
     assert verify_run(run)["counts"] == {"unknown": 1}
+
+def test_an_editable_install_placeholder_is_not_a_second_package(monkeypatch):
+    import runtime.execution as execution
+
+    real = execution.find_spec
+
+    def installed(name):
+        spec = real(name)
+        if name == "engine":
+            spec.submodule_search_locations = [*spec.submodule_search_locations,
+                                               "__editable__.human_sim-0.1.0.finder.__path_hook__"]
+        return spec
+
+    before = revision()["code"]
+    monkeypatch.setattr(execution, "find_spec", installed)
+    assert revision()["code"] == before

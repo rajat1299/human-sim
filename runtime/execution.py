@@ -29,7 +29,8 @@ def revision():
         except ModuleNotFoundError:
             continue
         if spec:
-            found = {Path(d).resolve() for d in spec.submodule_search_locations or []}
+            # an editable install adds a placeholder entry that is not a directory
+            found = {Path(d).resolve() for d in spec.submodule_search_locations or [] if Path(d).is_dir()}
             if len(found) > 1:
                 raise RuntimeError(f"{package} is split across {sorted(map(str, found))}; "
                                    "the code digest cannot say which one runs")
