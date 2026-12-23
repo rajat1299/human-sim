@@ -21,8 +21,10 @@ C = Z_UP_TO_Y_UP[:3, :3]
 LARGE_COORDINATE = 10_000.0
 NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement", "IfcSpace", "IfcBuilding",
                 "IfcBuildingStorey", "IfcSpatialZone", "IfcAnnotation", "IfcGrid", "IfcPort")
-NOT_SOLID = ("Axis", "FootPrint", "Box", "Annotation", "Profile", "Reference", "Clearance",
-             "Lighting")
+# representation identifiers (lower case). Anything in neither list makes the element incomplete.
+SOLID = ("body", "body-fallback", "facetation", "")
+NOT_SOLID = ("axis", "footprint", "box", "annotation", "profile", "reference", "clearance",
+             "lighting", "cog", "surveypoints")
 SYNONYMS = {"teacup": "cup", "mug": "cup", "shelve": "shelf", "bookshelf": "shelf",
             "countertop": "counter", "worktop": "counter", "tabletop": "table",
             "washbasin": "basin"}
@@ -84,10 +86,31 @@ def _roles(element):
     return (), 0.0, "no affordance inferred"
 
 
+def _bodies(element):
+    """(representations that make up the element's solid, identifiers not known either way)."""
+    bodies, unknown = [], []
+    for representation in element.Representation.Representations if element.Representation else ():
+        kind = (representation.RepresentationIdentifier or "").lower()
+        if kind in SOLID:
+            bodies.append(representation)
+        elif kind not in NOT_SOLID:
+            unknown.append(representation.RepresentationIdentifier)
+    return bodies, unknown
+
+
+def _sources(representation):
+    """Representation ids the geometry iterator may report for this representation."""
+    ids = {representation.id()}
+    for item in representation.Items:
+        if item.is_a("IfcMappedItem"):
+            ids |= _sources(item.MappingSource.MappedRepresentation)
+    return ids
+
+
 def _assembled(element, geometry):
     """An aggregate without its own body is complete when its parts converted."""
     parts = [p for rel in getattr(element, "IsDecomposedBy", ()) for p in rel.RelatedObjects]
-    return (not element.Representation and bool(parts)
+    return (not any(_bodies(element)) and bool(parts)
             and all(p in geometry or _assembled(p, geometry) for p in parts))
 
 
@@ -110,24 +133,44 @@ def _leaves(item):
     return [leaf for part in parts for leaf in _leaves(part)]
 
 
-def _lost_solids(element, settings, cache):
-    """True when some solid in the element's body does not convert on its own.
+def _converts(representation, settings, cache):
+    """True when every solid in the representation converts on its own.
 
     The merged result cannot show this: a failed solid simply leaves no faces.
     """
     ifc = _ifc()
-    for representation in element.Representation.Representations:
-        if representation.RepresentationIdentifier in NOT_SOLID:
-            continue
-        for leaf in (x for item in representation.Items for x in _leaves(item)):
-            if leaf.id() not in cache:
-                try:
-                    cache[leaf.id()] = len(ifc.geom.create_shape(settings, leaf).faces) > 0
-                except Exception:  # any converter failure means the solid is not there
-                    cache[leaf.id()] = False
-            if not cache[leaf.id()]:
-                return True
-    return False
+    for leaf in (x for item in representation.Items for x in _leaves(item)):
+        if leaf.id() not in cache:
+            try:
+                cache[leaf.id()] = len(ifc.geom.create_shape(settings, leaf).faces) > 0
+            except Exception:  # any converter failure means the solid is not there
+                cache[leaf.id()] = False
+        if not cache[leaf.id()]:
+            return False
+    return True
+
+
+def _problems(element, yielded, settings, cache):
+    """Why this element's geometry cannot be called complete.
+
+    Everything the file lists for it (body solids, openings, projections) must be accounted for.
+    """
+    bodies, unknown = _bodies(element)
+    out = [f"unrecognised representation '{name}'" for name in unknown]
+    if not all(_converts(r, settings, cache) for r in bodies):
+        out.append("only some of its solids converted")
+    if yielded and not all(_sources(r) & yielded for r in bodies):
+        out.append("a body representation produced no geometry")
+    whole = element
+    while whole is not None:  # openings and projections of an aggregate apply to its parts
+        if getattr(whole, "HasProjections", ()):
+            out.append("projections are not converted")
+        for relation in getattr(whole, "HasOpenings", ()):
+            holes = _bodies(relation.RelatedOpeningElement)[0]
+            if not (holes and all(_converts(r, settings, cache) for r in holes)):
+                out.append("an opening did not convert")
+        whole = next((r.RelatingObject for r in getattr(whole, "Decomposes", ())), None)
+    return out
 
 
 def _hinge_side(element):
@@ -157,10 +200,11 @@ def load_ifc(path, overrides=None):
         raise ValueError("bindings must name distinct existing GlobalIds")
     ids = {e: by_guid.get(e.GlobalId) or records[e].get("node_id") or e.GlobalId for e in records}
 
-    geometry, representation, converted = {}, {}, {}
-    shaped = [e for e in physical if e.Representation]
+    geometry, representation, converted, yielded = {}, {}, {}, {}
+    settings = ifc.geom.settings()
+    wanted = {e: {i for r in _bodies(e)[0] for i in _sources(r)} for e in physical}
+    shaped = [e for e in physical if wanted[e]]
     if shaped:
-        settings = ifc.geom.settings()
         iterator = ifc.geom.iterator(settings, f, 1, include=shaped)
         if iterator.initialize():
             while True:
@@ -168,7 +212,9 @@ def load_ifc(path, overrides=None):
                 element = f.by_guid(shape.guid)
                 matrix = np.array(shape.transformation.matrix).reshape(4, 4).T  # column-major, m
                 vertices = np.array(shape.geometry.verts).reshape(-1, 3)
-                if len(vertices):
+                source_id = int(str(shape.geometry.id).split("-")[0])
+                if len(vertices) and source_id in wanted[element]:
+                    yielded.setdefault(element, set()).add(source_id)
                     faces = np.array(shape.geometry.faces).reshape(-1, 3)
                     items = np.array(shape.geometry.item_ids)
                     # one solid per representation item, so touching parts stay separate
@@ -214,14 +260,12 @@ def load_ifc(path, overrides=None):
         if e in geometry:
             _, vertices, faces = geometry[e]
             meshes = [part for group in faces for part in components(vertices @ C.T, group)]
-        elif e in physical and not _assembled(e, geometry):
+        problems = _problems(e, yielded.get(e, set()), settings, converted) if e in physical else []
+        if e in physical and e not in geometry and not _assembled(e, geometry):
+            problems.insert(0, "no convertible solid")
+        if problems:
             missing.append(e.GlobalId)
-            unresolved.append(Unresolved(node=node_id, fact="geometry",
-                                         reason="no convertible solid"))
-        if e in geometry and _lost_solids(e, settings, converted):
-            missing.append(e.GlobalId)
-            unresolved.append(Unresolved(node=node_id, fact="geometry",
-                                         reason="only some of its solids converted"))
+            unresolved.append(Unresolved(node=node_id, fact="geometry", reason=problems[0]))
         if "roles" in record:
             roles, confidence, why, source = record["roles"], 1.0, f"{PSET} property set", "ifc"
         else:

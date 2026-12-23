@@ -2,7 +2,6 @@
 
 The source is never modified.
 """
-from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -12,15 +11,12 @@ from contracts import Patch
 from . import kitchen as builders
 from .compile import compile_scene, load_params, params_document
 from .frames import from_transform, to_transform
-from .geometry import distance
 from .records import Constraint, PatchReport
 from .scene import (
-    SUPPORT_TOLERANCE,
-    _near,
     bounds,
-    colliders,
+    contact_points,
+    contacts,
     meshes,
-    rests_over,
     subtree,
     validate,
     world_transforms,
@@ -93,18 +89,14 @@ def _compare(expected, actual):
 
 
 def _holding(cs):
-    """What holds what: ("touches", a, b) for any contact, and ("on", a, b) when b is
-    directly under the middle of a."""
-    shapes = {}
-    for c in colliders(cs):
-        shapes.setdefault(c.node, []).append(c.shape)
+    """What holds what: ("touches", a, b) for any contact, and ("on", a, b) when a's
+    flat underside lies on b."""
     surfaces = meshes(cs)
     out = set()
-    for a, b in combinations(sorted(shapes), 2):
-        if any(distance(x, y) <= SUPPORT_TOLERANCE for x in shapes[a] for y in shapes[b]
-               if _near(*x.aabb(), y, SUPPORT_TOLERANCE)):
-            out.add(("touches", a, b))
-            out |= {("on", u, v) for u, v in ((a, b), (b, a)) if rests_over(surfaces[u], surfaces[v])}
+    for a, b in contacts(cs):
+        out.add(("touches", a, b))
+        out |= {("on", u, v) for u, v in ((a, b), (b, a))
+                if contact_points(surfaces[u], [surfaces[v]])}
     return out
 
 
@@ -123,13 +115,8 @@ def _constraints(base, candidate, kitchen):
         out += builders.kitchen_constraints(candidate)
     before, after = _holding(base), _holding(candidate)
     lost = sorted(f"{a} {how} {b}" for how, a, b in before - after)
-    touching = {n for _, a, b in after for n in (a, b)}
-    adrift = sorted(n for n in _changed_nodes(base, candidate) - touching
-                    if n in meshes(candidate))
-    problems = ([f"no longer true: {'; '.join(lost)}"] if lost else []) + [
-        f"{n} touches nothing" for n in adrift]
-    out.append(Constraint(name="support_contacts", status="unknown" if problems else "pass",
-                          detail="; ".join(problems) or "ok"))
+    out.append(Constraint(name="support_contacts", status="unknown" if lost else "pass",
+                          detail=f"no longer true: {'; '.join(lost)}" if lost else "ok"))
     facts = sorted(f"{u.node}.{u.fact}" for u in candidate.unresolved)
     blocking = any(u.fact.rpartition(".")[2].startswith(BLOCKING_FACTS)
                    for u in candidate.unresolved)

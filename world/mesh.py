@@ -78,6 +78,36 @@ def components(vertices, triangles):
         tris = np.array(tris)
         used, local = np.unique(tris, return_inverse=True)
         out.append((v[used], local.reshape(-1, 3)))
+    return _keep_cavities(out)
+
+
+def _keep_cavities(pieces):
+    """A shell inside another and wound the opposite way is the wall of a cavity.
+
+    Keep the two as one surface, so containment is judged by ray parity. Apart, the
+    outer shell alone would be filled in as a solid.
+    """
+    if len(pieces) < 2:
+        return pieces
+    signed, boxes = [], []
+    for v, t in pieces:
+        tri = v[t] - v.mean(0)
+        signed.append(np.einsum("ij,ij->", tri[:, 0], np.cross(tri[:, 1], tri[:, 2])))
+        boxes.append((v.min(0), v.max(0)))
+    group = list(range(len(pieces)))
+    for inner, (low, high) in enumerate(boxes):
+        hosts = [j for j, (a, b) in enumerate(boxes)
+                 if signed[j] * signed[inner] < 0 and (a < low).all() and (high < b).all()]
+        if hosts:
+            host = min(hosts, key=lambda j: np.prod(boxes[j][1] - boxes[j][0]))
+            old, new = group[inner], group[host]
+            group = [new if g == old else g for g in group]
+    out = []
+    for key in dict.fromkeys(group):
+        chosen = [piece for piece, g in zip(pieces, group) if g == key]
+        offsets = np.cumsum([0] + [len(v) for v, _ in chosen[:-1]])
+        out.append((np.vstack([v for v, _ in chosen]),
+                    np.vstack([t + o for (_, t), o in zip(chosen, offsets)])))
     return out
 
 
