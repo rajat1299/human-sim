@@ -1,0 +1,19 @@
+{
+  "schema": "human-sim.task-spec.v1",
+  "id": "shared-aisle-pass-and-deliver",
+  "actors": [{"id": "a"}, {"id": "b"}],
+  "initial": ["a.at_end_west", "b.at_end_east", "parcel.on_shelf_west"],
+  "steps": [
+    {"id": "a_fetch", "actor": "a", "op": "approach", "target": "shelf_west"},
+    {"id": "a_take", "actor": "a", "op": "grasp_and_remove", "target": "parcel", "after": ["a_fetch"]},
+    {"id": "a_to_bay", "actor": "a", "op": "navigate", "target": "passing_bay", "after": ["a_take"], "uses": ["aisle"]},
+    {"id": "b_to_bay", "actor": "b", "op": "navigate", "target": "passing_bay", "uses": ["aisle"]},
+    {"id": "transfer", "actor": "a", "op": "handoff", "target": "parcel", "to": "b", "via": "passing_bay", "after": ["a_to_bay", "b_to_bay"]},
+    {"id": "a_cross", "actor": "a", "op": "navigate", "target": "end_east", "after": ["transfer"], "uses": ["aisle"]},
+    {"id": "b_deliver", "actor": "b", "op": "place", "target": "parcel", "to": "table_west", "after": ["transfer"], "uses": ["aisle"]},
+    {"id": "b_finish", "actor": "b", "op": "navigate", "target": "end_west", "after": ["b_deliver"], "uses": ["aisle"]}
+  ],
+  "goals": ["a.at_end_east", "b.at_end_west", "parcel.stable_on_table_west"],
+  "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "within_capacity", "no_interpersonal_contact"],
+  "deadline_s": 60.0
+}

@@ -1,0 +1,11 @@
+{
+  "status": "unverified",
+  "rerun": "not_run",
+  "unapplied": ["cup.rest_z: change by 0.1 by hand; the source does not declare it"],
+  "constraints": [
+    {"name": "valid_assembly", "status": "unknown", "detail": "INVENTED RECORD: written for tests, no patch produced it"},
+    {"name": "within_budget", "status": "unknown", "detail": "no cost model supplied"}
+  ],
+  "comparison": [],
+  "candidate_digest": null
+}

@@ -1,0 +1,12 @@
+{
+  "schema": "human-sim.device-envelope.draft-1",
+  "id": "powered-chair",
+  "units": "m",
+  "provenance": "authored_fixture",
+  "note": "Invented envelope for tests. Not measured from any product and not a population value.",
+  "parts": [
+    {"name": "base", "min": [-0.32, 0.05, -0.42], "max": [0.32, 0.45, 0.45]},
+    {"name": "seat_back", "min": [-0.24, 0.45, 0.25], "max": [0.24, 1.0, 0.4]},
+    {"name": "footrests", "min": [-0.2, 0.06, -0.68], "max": [0.2, 0.18, -0.42]}
+  ]
+}

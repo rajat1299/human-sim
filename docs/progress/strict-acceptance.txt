@@ -1,0 +1,31 @@
+.....FFFFFFFFFFFFFFFFFFFFFFFFF.FFF                                       [100%]
+=========================== short test summary info ============================
+FAILED tests/integration/test_acceptance.py::test_acceptance[step_resolves_fixed_stance_failure]
+FAILED tests/integration/test_acceptance.py::test_acceptance[valid_pose_blocked_approach]
+FAILED tests/integration/test_acceptance.py::test_acceptance[moving_door_conflict]
+FAILED tests/integration/test_acceptance.py::test_acceptance[seated_route] - ...
+FAILED tests/integration/test_acceptance.py::test_acceptance[object_transfer]
+FAILED tests/integration/test_acceptance.py::test_acceptance[two_people_narrow_aisle]
+FAILED tests/integration/test_acceptance.py::test_acceptance[thousand_identities]
+FAILED tests/integration/test_acceptance.py::test_acceptance[review_patch_roundtrip]
+FAILED tests/integration/test_acceptance.py::test_acceptance[incremental_rerun]
+FAILED tests/integration/test_acceptance.py::test_acceptance[resolve_all_assets]
+FAILED tests/integration/test_acceptance.py::test_acceptance[every_required_policy]
+FAILED tests/integration/test_acceptance.py::test_acceptance[paired_design_comparison]
+FAILED tests/integration/test_acceptance.py::test_acceptance[replay_without_solver]
+FAILED tests/integration/test_acceptance.py::test_acceptance[reproduce_failure_and_unknown]
+FAILED tests/integration/test_acceptance.py::test_acceptance[validity_labels]
+FAILED tests/integration/test_acceptance.py::test_acceptance[second_task_no_code_change]
+FAILED tests/integration/test_acceptance.py::test_acceptance[cross_machine_replay]
+FAILED tests/integration/test_acceptance.py::test_acceptance[recover_known_trajectories]
+FAILED tests/integration/test_acceptance.py::test_acceptance[impossible_with_certificate]
+FAILED tests/integration/test_acceptance.py::test_acceptance[reachable_wrist_impossible_grip]
+FAILED tests/integration/test_acceptance.py::test_acceptance[mid_swing_collision]
+FAILED tests/integration/test_acceptance.py::test_acceptance[foot_sliding] - ...
+FAILED tests/integration/test_acceptance.py::test_acceptance[chair_blocked_footrests]
+FAILED tests/integration/test_acceptance.py::test_acceptance[resource_contention]
+FAILED tests/integration/test_acceptance.py::test_acceptance[edit_harms_subgroup]
+FAILED tests/integration/test_acceptance.py::test_acceptance[mirrored_and_equivalent_units]
+FAILED tests/integration/test_acceptance.py::test_acceptance[cli_and_studio_same_hashes]
+FAILED tests/integration/test_acceptance.py::test_held_out_physical_trial - F...
+28 failed, 6 passed in 2.17s

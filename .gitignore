@@ -1,0 +1,10 @@
+.venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+runs/
+.env
+.DS_Store
+/human-sim.zip
+/.hs/
