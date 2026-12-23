@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from pydantic import ValidationError
 
 import world
 from contracts import Experiment, Task
+from world.records import Unresolved
 from studies.scenarios.load import ScenarioError, load
 from tasks import SceneInventory, compile_task
 
@@ -162,6 +164,48 @@ def test_an_assumed_quota_rejects_only_a_study_that_lists_it(tmp_path):
     assert report["assembly_warnings"]["lower"][0].startswith("preserve_storage")
 
 
+def test_the_hand_clearance_quota_can_be_listed(tmp_path):
+    def tight(data):
+        data["designs"][1].update(edits_m=[
+            ["wall_cabinet.height", -0.2], ["shelf.top_y", 0.2], ["wall_cabinet.width", 0.3]])
+
+    report = load(variant(tmp_path, tight)).report()
+    assert report["assembly_warnings"]["lower"][0].startswith("clear_opening")
+
+    def listed(data):
+        tight(data)
+        data["search"]["constraints"].append("clear_opening")
+
+    with pytest.raises(ScenarioError, match="clear_opening"):
+        load(variant(tmp_path, listed))
+
+
+@pytest.mark.parametrize("fact", ["hinge_side", "hinge_leaf", "hinge_limits"])
+def test_an_imported_door_with_an_unknown_hinge_blocks_the_effort_judgement(fact):
+    scenario = load(KITCHEN)
+    doubt = scenario.scene.model_copy(update={"unresolved": (Unresolved(node="door", fact=fact, reason="test"),)})
+    blocked = replace(scenario, scene=doubt).blocked
+    assert f"scene:door.{fact}" in blocked["within_capacity"]
+
+
+@pytest.mark.parametrize("name, value", [("cup.mass_kg", 0), ("cup.friction", -1)])
+def test_an_impossible_fact_does_not_clear_a_blocker(tmp_path, name, value):
+    def change(registry):
+        registry["entries"]["registry://kitchen/adjustable"]["overrides"] = {name: value}
+
+    with pytest.raises(ScenarioError, match=name):
+        load(KITCHEN, with_registry(tmp_path, change))
+
+
+def test_an_importer_error_reaches_the_caller_as_a_scenario_error(monkeypatch):
+    def broken(source, overrides=None):
+        raise IndexError("missing node")
+
+    monkeypatch.setattr(world, "compile_scene", broken)
+    with pytest.raises(ScenarioError, match="cannot build"):
+        load(KITCHEN)
+
+
 def test_an_unbuildable_base_scene_raises(tmp_path):
     def change(registry):
         registry["entries"]["registry://kitchen/adjustable"]["overrides"] = {"shelf.depth": 0.43}
@@ -234,6 +278,11 @@ def test_a_stand_in_device_keeps_the_status_unresolved(tmp_path):
     assert scenario.status == "unresolved"
 
 
+def test_the_handoff_scene_really_has_a_bay():
+    # world/ creates a passing_bay node even at zero depth, so the compiler cannot notice
+    assert load(HANDOFF).scene.parameter("aisle.bay_depth") > 0
+
+
 def test_the_narrow_aisle_scenes_differ_only_by_the_bay():
     plain, bay = load(AISLE), load(BAY)
     assert plain.scene.parameter("aisle.width") == bay.scene.parameter("aisle.width") == 0.8
@@ -281,6 +330,7 @@ def test_unknown_scene_is_unresolved_not_an_error(tmp_path):
     assert scenario.task is None and scenario.status == "unresolved"
     report = scenario.report()
     assert report["witness_order"] is None and report["unresolved_scene_facts"] is None
+    assert report["unevaluable_invariants"] is None
 
 
 def test_command_line_report():

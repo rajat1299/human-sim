@@ -14,6 +14,6 @@
     {"id": "b_finish", "actor": "b", "op": "navigate", "target": "end_west", "after": ["b_deliver"], "uses": ["aisle"]}
   ],
   "goals": ["a.at_end_east", "b.at_end_west", "parcel.stable_on_table_west"],
-  "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "no_interpersonal_contact"],
+  "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "within_capacity", "no_interpersonal_contact"],
   "deadline_s": 60.0
 }

@@ -34,7 +34,8 @@ SCENE_FACTS = {
     "within_capacity": ("mass_kg",),
 }
 # names the optimiser is expected to implement; a typo here must not pass silently
-CONSTRAINTS = {"valid_assembly", "preserve_storage", "fixed_structure", "within_budget"}
+CONSTRAINTS = {"valid_assembly", "preserve_storage", "clear_opening", "fixed_structure",
+               "within_budget"}
 OBJECTIVES = {"verified_task_mass", "effort", "time", "cost", "worst_group_loss"}
 
 
@@ -93,7 +94,9 @@ class Scenario:
             why += [f"scene:{u.node}.{u.fact}" for u in self.scene.unresolved
                     if u.fact in SCENE_FACTS.get(name, ())
                     # a door or guard the task moves needs its hinge to judge the effort
-                    or (name == "within_capacity" and u.node in moved and "." in u.fact)]
+                    or (name == "within_capacity" and u.node in moved
+                        # "<joint>.<fact>" from world/ scenes, "hinge_*" from imported ones
+                        and ("." in u.fact or u.fact.startswith("hinge_")))]
             if why:
                 found[name] = why
         return found
@@ -119,7 +122,7 @@ class Scenario:
             "unchecked_assembly": self.unchecked_assembly if scene else None,
             "assembly_warnings": self.assembly_warnings if scene else None,
             "requirements": self.requirements,
-            "unevaluable_invariants": self.blocked,
+            "unevaluable_invariants": self.blocked if task else None,
         }
 
 
@@ -163,6 +166,9 @@ def load(path, registry=REGISTRY) -> Scenario:
     unchecked, warnings = {}, {}
     if source := entry(scene_ref).world:
         overrides = entry(scene_ref).overrides
+        for name, value in overrides.items():
+            if (name.endswith(".mass_kg") and value <= 0) or (name.endswith(".friction") and value < 0):
+                raise ScenarioError(f"{spec.id}: {name} cannot be {value}")
         try:
             scene = world.compile_scene(source, overrides)
             _check_initial_supports(spec, scene)
@@ -170,7 +176,7 @@ def load(path, registry=REGISTRY) -> Scenario:
             unchecked["(scene)"], warnings["(scene)"] = _assembly(spec.id, "base scene", scene, listed)
         except ScenarioError:
             raise
-        except (KeyError, ValueError, TypeError, AttributeError, OSError, ImportError) as error:
+        except Exception as error:  # importers raise their own types, so wrap them all
             raise ScenarioError(f"{spec.id}: cannot build {source}: {error}") from None
         if experiment:
             built = _validate(experiment, scene, source, overrides)
@@ -258,7 +264,7 @@ def _validate(experiment, scene, source, base):
                                              search.constraints)
             except ScenarioError as error:
                 problems.append(str(error))
-            except (KeyError, ValueError) as error:
+            except Exception as error:
                 problems.append(f"design {design.id} cannot be built: {error}")
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))
