@@ -95,4 +95,22 @@ unknown actor (found by another thread).
 
 ## Verification
 
-Filled in after the final review and runs.
+**Not merged.** A third Opus 5.6 review, after the redesign, found no fault in visibility or in
+the record re-check beyond the stated limits, and three open faults. The first and third were
+confirmed by re-running the reviewer's probes.
+
+1. `holds()` accepts a hand nowhere near the object when the fingers are nearly parallel to
+   its axis: a recorded motion "takes" the cup from 0.6 m and `step:take` passes, and
+   `door_motion` passes 0.3 m from the handle. The planner's own wrist limits keep it from
+   producing such motions, so the scene results above do not rest on it.
+2. A `holding_` goal passes for an object listed as carried although its grip failed (from
+   the review; not re-run).
+3. A moving scene part that starts wholly inside a closed non-convex solid is swept as
+   clear: the enclosure test skips scene parts.
+
+So the statements above that a collision pass covers every moving thing, and that goals pass
+only when shown, are not yet true. A recorded attempt can also be replaced by a single
+standing sample, which falls under "cannot show that the motions came from the planner".
+
+Test runs on this version: the 43 scene-trial and acceptance tests passed (26 unwritten
+criteria skipped). The full Python and browser suites have not been run since the redesign.
