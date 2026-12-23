@@ -1,0 +1,13 @@
+{
+  "schema": "human-sim.task-spec.v1",
+  "id": "shared-aisle-pass",
+  "actors": [{"id": "a"}, {"id": "b"}],
+  "initial": ["a.at_end_west", "b.at_end_east"],
+  "steps": [
+    {"id": "a_cross", "actor": "a", "op": "navigate", "target": "end_east"},
+    {"id": "b_cross", "actor": "b", "op": "navigate", "target": "end_west"}
+  ],
+  "goals": ["a.at_end_east", "b.at_end_west"],
+  "invariants": ["allowed_contacts_only", "no_interpersonal_contact"],
+  "deadline_s": 60.0
+}

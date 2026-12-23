@@ -1,0 +1,17 @@
+{
+  "schema": "human-sim.scene-inventory.v1",
+  "source": "fixture",
+  "objects": {
+    "wall_cabinet": {},
+    "door": {"roles": ["openable"], "handle": "handle"},
+    "handle": {},
+    "shelf": {"roles": ["support"], "requires": ["door.open"]},
+    "cup": {"roles": ["graspable", "container"]},
+    "faucet": {"roles": ["water_source", "operable"], "station": "basin"},
+    "basin": {},
+    "table": {"roles": ["support"]},
+    "floor": {"roles": ["support"]},
+    "entry": {}
+  },
+  "parameters": ["shelf.top_y", "shelf.depth", "cup.rest_z", "door.hinge_side", "handle.position", "counter.depth", "aisle.width"]
+}

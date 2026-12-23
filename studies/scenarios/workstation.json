@@ -1,0 +1,36 @@
+{
+  "schema": "human-sim.experiment.v1",
+  "id": "workstation-look-and-type",
+  "mode": "synthetic_study",
+  "units": "si",
+  "seed": 230127,
+  "scene": "registry://workstation/desk",
+  "roundtrip": "ifc",
+  "bindings": ["desk", "monitor", "keyboard", "floor"],
+  "additional_bindings": ["entry"],
+  "population": {"generator": "gnm-v4-body", "identities": 1000, "pair_across_designs": true, "weighting": "uniform", "holdout_seed": 9084},
+  "policies": [
+    {"id": "standing", "strategies": ["step", "turn", "lean", "switch_hand"]},
+    {"id": "seated", "device": "registry://devices/powered-chair", "strategies": ["roll", "turn", "lean", "switch_hand"], "transfer": false}
+  ],
+  "diagnostics": ["fixed_stance_wrist", "point_visibility", "return_path"],
+  "initial": ["actor.at_entry"],
+  "actions": [
+    {"id": "reach_desk", "op": "approach", "target": "desk", "after": []},
+    {"id": "read", "op": "look", "target": "monitor", "after": ["reach_desk"]},
+    {"id": "type", "op": "use", "target": "keyboard", "after": ["reach_desk"]},
+    {"id": "return", "op": "navigate", "target": "entry", "after": ["read", "type"]}
+  ],
+  "goals": ["monitor.seen", "keyboard.used", "actor.at_entry"],
+  "invariants": ["allowed_contacts_only", "support_valid", "within_capacity"],
+  "designs": [
+    {"id": "base", "edits_m": []},
+    {"id": "lower_desk", "edits_m": [["desk.height", -0.1]]},
+    {"id": "closer_monitor", "edits_m": [["monitor.distance", -0.1]]}
+  ],
+  "edit_semantics": "delta_from_base",
+  "search": {"variables": ["desk.height", "monitor.distance"], "constraints": ["valid_assembly", "fixed_structure", "within_budget"], "primary": "verified_task_mass", "secondary": ["effort", "time", "cost", "worst_group_loss"]},
+  "requires_registry": ["scene", "device", "capabilities", "contact_materials", "task_tolerances", "initial_poses", "cost_model", "edit_bounds", "solver_budgets", "validation_domains"],
+  "if_missing": "report_unresolved",
+  "outputs": ["trial_ledger", "witnesses", "paired_transitions", "pareto_set", "review_patch", "validation_report"]
+}
