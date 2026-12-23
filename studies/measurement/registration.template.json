@@ -9,7 +9,7 @@
   "instruments": null,
   "reference_measurements": null,
   "sample_size_basis": null,
-  "group_variables": null,
+  "group_levels": null,
   "error_budgets": null,
   "validated_domain": null,
   "participant_splits": null,

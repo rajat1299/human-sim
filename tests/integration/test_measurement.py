@@ -7,10 +7,15 @@ import json
 import pytest
 
 from studies.measurement import evaluate as ev
+from studies.measurement import ingest
 from studies.measurement.ingest import delete_participant, import_export
 from studies.measurement.records import METRICS, Registration
 
 FRAME = "x_right_y_up_z_toward_user"
+
+
+def budget(metric, max_value, min_participants=2):
+    return {"metric": metric, "max_value": max_value, "min_participants": min_participants}
 
 
 def registration(source="synthetic_fixture", **changes):
@@ -22,12 +27,13 @@ def registration(source="synthetic_fixture", **changes):
         "instruments": [{"id": "mocap", "kind": "motion_capture", "model": "fixture",
                          "calibration_ref": "fixture"}],
         "reference_measurements": ["fixture"], "sample_size_basis": "fixture",
-        "group_variables": ["band"],
-        "error_budgets": [{"metric": "false_feasible_rate", "max_value": 0.5, "min_participants": 2},
-                          {"metric": "endpoint_error_m", "max_value": 0.001, "min_participants": 2}],
+        "group_levels": {"band": ["x", "y"]},
+        "error_budgets": [budget("false_feasible_rate", 0.7), budget("abstention_rate", 0.7),
+                          budget("false_infeasible_rate", 0.5), budget("endpoint_error_m", 0.001),
+                          budget("brier_score", 0.9)],
         "validated_domain": {"tasks": ["retrieve"], "layouts": ["a"], "policies": ["standing"],
                              "stature_m": [1.0, 2.2]},
-        "participant_splits": {"p001": "locked", "p002": "locked", "p003": "train"},
+        "participant_splits": {**{f"p{i:03}": "locked" for i in range(1, 13)}, "p099": "train"},
         "layout_splits": {"a": "locked", "b": "train"},
     }
     return {**record, **changes}
@@ -41,13 +47,19 @@ class Study:
         self.registration = tmp_path / "registration.json"
         self.registration.write_text(json.dumps(registration(**kwargs)))
         self.consents = tmp_path / "consents.json"
-        self.consent({p: {"consented": True, "withdrawn": False} for p in ("p001", "p002", "p003")})
+        self.consent({p: {"consented": True, "withdrawn": False}
+                      for p in registration()["participant_splits"]})
+
+    def lock(self):
+        if not (self.ledger / "registration.lock").exists():
+            ev.register(self.registration, self.ledger)
 
     def consent(self, records):
         self.consents.write_text(json.dumps(records))
 
     def add(self, trial_id, participant="p001", design="base", outcome="completed",
             layout="a", csv="time_ms,X,Y,Z\n1000,0,1000,0\n2000,100,1000,0\n", **changes):
+        self.lock()
         export = self.root / f"export-{trial_id}"
         export.mkdir()
         (export / "mocap.csv").write_text(csv)
@@ -56,6 +68,7 @@ class Study:
             "layout_id": layout, "design_id": design, "task_id": "retrieve",
             "policy_id": "standing", "groups": {"band": "x"}, "stature_m": 1.7,
             "outcome": outcome, "strategy": None if outcome == "refused" else "step",
+            "stance": None if outcome == "refused" else "facing",
             "endpoint_m": [0.1, 1.0, 0.0],
             "streams": [{"instrument": "mocap", "file": "mocap.csv", "sync_event": 1000,
                          "time": ["time_ms", "ms"],
@@ -63,7 +76,7 @@ class Study:
             **changes,
         }
         (export / "session.json").write_text(json.dumps(session))
-        return import_export(export, self.registration, self.consents, self.data)
+        return import_export(export, self.registration, self.consents, self.data, self.ledger)
 
     def predict(self, verdicts, model="linked_arm"):
         path = self.root / f"{model}.json"
@@ -77,7 +90,8 @@ class Study:
         return path
 
     def run(self, *predictions):
-        return ev.evaluate(self.registration, self.data, self.ledger, predictions)
+        self.lock()
+        return ev.evaluate(self.registration, self.data, self.ledger, self.consents, predictions)
 
 
 def test_import_converts_units_and_synchronizes(tmp_path):
@@ -87,6 +101,11 @@ def test_import_converts_units_and_synchronizes(tmp_path):
     assert stream["columns"]["wrist_x"] == [0.0, 0.1]
     assert stream["columns"]["wrist_y"] == [1.0, 1.0]
     assert len(stream["sha256"]) == 64
+
+
+def mapping(columns):
+    return {"streams": [{"instrument": "mocap", "file": "mocap.csv", "sync_event": 0,
+                         "time": ["time_ms", "ms"], "columns": columns}]}
 
 
 @pytest.mark.parametrize("change, message", [
@@ -99,6 +118,10 @@ def test_import_converts_units_and_synchronizes(tmp_path):
     ({"outcome": "refused", "strategy": "step"}, "strategy"),
     ({"streams": [{"instrument": "mocap", "file": "../registration.json"}]}, "escapes"),
     ({"streams": [{"instrument": "phone", "file": "mocap.csv"}]}, "unregistered instrument"),
+    ({"groups": {"band": "Jane Doe"}}, "prespecified"),
+    ({"evidence_source": "measured"}, "cannot set"),
+    (mapping({"X": ["wrist_x", "deg"], "Y": ["wrist_y", "mm"], "Z": ["wrist_z", "mm"]}), "not a length unit"),
+    (mapping({"X": ["wrist_x", "mm"]}), "x, y and z"),
 ])
 def test_import_rejects_bad_exports(tmp_path, change, message):
     change = dict(change)
@@ -123,10 +146,11 @@ def test_import_refuses_duplicate_trial_and_git_tree(tmp_path):
     study.add("t1")
     export = study.root / "export-t1"
     with pytest.raises(ValueError, match="duplicate"):
-        import_export(export, study.registration, study.consents, study.data)
+        import_export(export, study.registration, study.consents, study.data, study.ledger)
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     with pytest.raises(ValueError, match="git"):
-        import_export(export, study.registration, study.consents, tmp_path / "repo" / "data")
+        import_export(export, study.registration, study.consents, tmp_path / "repo" / "data",
+                      study.ledger)
 
 
 def test_template_does_not_validate_while_blank():
@@ -142,8 +166,7 @@ def test_locked_evaluation_numbers(tmp_path):
             ("t3", "p002", "base", "failed"), ("t4", "p002", "lower", "completed"),
             ("t5", "p002", "other", "refused")]:
         study.add(trial_id, participant, design, outcome)
-    study.add("train", "p003", layout="b")  # not locked, so it never enters the report
-    ev.register(study.registration, study.ledger)
+    study.add("train", "p099", layout="b")  # not locked, so it never enters the report
     # t1 false feasible, t3 correct, t4 has no prediction
     report = study.run(study.predict({"t1": "pass", "t2": "pass", "t3": "fail", "t5": "pass"}))
 
@@ -155,38 +178,83 @@ def test_locked_evaluation_numbers(tmp_path):
     assert set(metrics) == set(METRICS)
     assert model["missing_predictions"] == 1
     assert metrics["false_feasible_rate"]["value"] == 0.5  # the refusal is not counted
+    assert metrics["false_infeasible_rate"]["scorable"] == 2
+    assert metrics["false_infeasible_rate"]["scored"] == 1  # t4 had no prediction
     assert metrics["false_infeasible_rate"]["value"] == 0
     assert metrics["abstention_rate"]["value"] == pytest.approx(0.2)
     assert metrics["endpoint_error_m"]["value"] == pytest.approx(0.03)
     assert metrics["trajectory_error_m"]["value"] == pytest.approx(0.02)
-    assert metrics["force_residual_n"] == {"value": None, "status": "missing"}
+    assert metrics["force_residual_n"] == {"value": None, "scored": 0, "scorable": 0,
+                                          "status": "missing"}
     assert metrics["strategy_log_loss"]["value"] == pytest.approx(0.6931, abs=1e-4)
     assert metrics["design_ranking_discordance"]["value"] == 1  # p001 tied, t4 unpredicted
     assert model["mismatches_to_explain"]["contradicted_verdicts"] == ["t1"]
     assert all(m["status"] in ("missing", "not_eligible_synthetic_fixture") for m in metrics.values())
-    assert "band=x" in model["groups"]
+    assert model["groups_not_assessed"] == ["band=x", "band=y"]  # too few people to report
 
     again = study.run()
     assert again["locked_run_number"] == 2 and again["warnings"]
 
 
+def measured(tmp_path, people=2, **registration_changes):
+    """Labelled measured only to reach the eligibility gate. Still fixture numbers."""
+    study = Study(tmp_path, source="measured", **registration_changes)
+    ids = [f"t{i}" for i in range(1, people + 1)]
+    for number, trial_id in enumerate(ids, 1):
+        study.add(trial_id, f"p{number:03}", outcome="failed")
+    return study, ids
+
+
+def linked_arm(study, verdicts):
+    return study.run(study.predict(verdicts))["models"]["linked_arm"]
+
+
 def test_eligibility_uses_interval_and_budget(tmp_path):
-    study = Study(tmp_path, source="measured")  # labelled measured only to reach the gate
-    study.add("t1", "p001", outcome="failed")
-    study.add("t2", "p002", outcome="failed")
-    ev.register(study.registration, study.ledger)
-    metrics = study.run(study.predict({"t1": "fail", "t2": "fail"}))["models"]["linked_arm"]["metrics"]
+    study, ids = measured(tmp_path)
+    metrics = linked_arm(study, dict.fromkeys(ids, "fail"))["metrics"]
     assert metrics["false_feasible_rate"]["status"] == "eligible"
+    # no errors among two people is not certainty: upper bound is about 0.66
+    assert metrics["false_feasible_rate"]["interval_95"][1] == pytest.approx(0.6576, abs=1e-3)
     assert metrics["endpoint_error_m"]["status"] == "outside_error_budget"
-    assert metrics["abstention_rate"]["status"] == "no_predeclared_budget"
+    assert metrics["strategy_log_loss"]["status"] == "no_predeclared_budget"
+
+
+def test_abstaining_or_skipping_never_earns_eligibility(tmp_path):
+    study, ids = measured(tmp_path, people=4)
+    metrics = linked_arm(study, {"t1": "fail", "t2": "unknown", "t3": "unknown"})["metrics"]
+    assert metrics["false_feasible_rate"]["value"] == 0
+    assert metrics["false_feasible_rate"]["status"] != "eligible"
+    assert metrics["abstention_rate"]["value"] == 0.75
+    assert metrics["brier_score"]["status"] == "incomplete_coverage"
+
+
+def test_false_rate_needs_abstention_within_budget(tmp_path):
+    study, ids = measured(tmp_path, people=12)
+    verdicts = {**dict.fromkeys(ids, "fail"), **dict.fromkeys(ids[:9], "unknown")}
+    metrics = linked_arm(study, verdicts)["metrics"]
+    assert metrics["abstention_rate"]["status"] == "outside_error_budget"
+    assert metrics["false_feasible_rate"]["status"] != "eligible"
+    with pytest.raises(ValueError, match="abstention budget"):
+        Registration.model_validate_json(json.dumps(registration(
+            error_budgets=[budget("false_feasible_rate", 0.5)])))
+
+
+def test_failing_group_blocks_eligibility(tmp_path):
+    study = Study(tmp_path, source="measured",
+                  error_budgets=[budget("abstention_rate", 0.99), budget("false_feasible_rate", 0.6)])
+    for i in range(1, 13):
+        study.add(f"t{i}", f"p{i:03}", outcome="failed", groups={"band": "x" if i > 5 else "y"})
+    verdicts = {f"t{i}": "pass" if i <= 3 else "fail" for i in range(1, 13)}
+    metric = linked_arm(study, verdicts)["metrics"]["false_feasible_rate"]
+    assert metric["status"] == "group_outside_error_budget"
+    assert metric["failing_groups"] == ["band=y"]
 
 
 def test_lock_and_input_refusals(tmp_path):
     study = Study(tmp_path)
-    study.add("t1")
     with pytest.raises(ValueError, match="register"):
-        study.run()
-    ev.register(study.registration, study.ledger)
+        ev.evaluate(study.registration, study.data, study.ledger, study.consents, [])
+    study.add("t1")
     with pytest.raises(FileExistsError):
         ev.register(study.registration, study.ledger)
     with pytest.raises(ValueError, match="outside the locked split"):
@@ -196,24 +264,69 @@ def test_lock_and_input_refusals(tmp_path):
         study.run()
 
 
-def test_no_data_reports_missing(tmp_path):
+@pytest.mark.parametrize("tamper", ["drop", "edit", "add"])
+def test_tampered_data_is_refused(tmp_path, tamper):
     study = Study(tmp_path)
-    ev.register(study.registration, study.ledger)
-    report = study.run()
+    path = study.add("t1", outcome="failed")
+    if tamper == "drop":
+        path.unlink()
+    elif tamper == "edit":
+        path.write_text(path.read_text().replace('"failed"', '"completed"'))
+    else:
+        path.with_name("p002__t9.json").write_text(path.read_text())
+    with pytest.raises(ValueError, match="ledger"):
+        study.run()
+
+
+def test_synthetic_data_cannot_be_relabelled_measured(tmp_path):
+    study = Study(tmp_path)
+    study.add("t1")
+    study.registration.write_text(json.dumps(registration("measured")))
+    study.ledger = tmp_path / "second-ledger"
+    study.lock()
+    (study.ledger / "data.jsonl").write_text((tmp_path / "ledger" / "data.jsonl").read_text())
+    with pytest.raises(ValueError, match="different registration"):
+        study.run()
+
+
+def test_no_data_reports_missing(tmp_path):
+    report = Study(tmp_path).run()
     assert report["trials"]["locked"] == 0 and "missing" in report["warnings"][0]
     assert all(m == {"status": "missing"} for m in report["models"].values())
 
 
-def test_withdrawal_removes_trials_and_reports(tmp_path):
+def test_withdrawal_blocks_evaluation_until_deleted(tmp_path):
     study = Study(tmp_path)
     study.add("t1", "p001")
     study.add("t2", "p002")
-    ev.register(study.registration, study.ledger)
     study.run()
-    assert delete_participant(study.data, "p001") == 1
+    study.consent({"p001": {"consented": True, "withdrawn": True},
+                   "p002": {"consented": True, "withdrawn": False}})
+    with pytest.raises(ValueError, match="consent"):
+        study.run()
+    assert delete_participant(study.data, study.ledger, "p001") == 1
     assert not (study.data / "reports").exists()
     assert [p.name for p in study.data.glob("trials/*")] == ["p002__t2.json"]
+    assert any("deleted" in w for w in study.run()["warnings"])
+    with pytest.raises(ValueError, match="nothing to delete"):
+        delete_participant(study.data, study.ledger, "p001")
 
 
 def test_sample_size():
     assert ev.participants_needed(pilot_sd=0.02, half_width=0.01) == 16
+
+
+def test_command_line_register_import_run_delete(tmp_path, capsys):
+    study = Study(tmp_path)
+    reg, ledger, data = map(str, (study.registration, study.ledger, study.data))
+    ev.main(["register", reg, ledger])
+    study.add("t1")  # writes the export folder; delete that copy to import via the CLI
+    delete = ["delete", data, ledger, "p001"]
+    ingest.main(delete)
+    ingest.main(["import", str(tmp_path / "export-t1"), "--registration", reg,
+                 "--consents", str(study.consents), "--out", data, "--ledger", ledger])
+    capsys.readouterr()
+    ev.main(["run", reg, data, ledger, str(study.consents), str(study.predict({"t1": "pass"}))])
+    assert json.loads(capsys.readouterr().out)["trials"]["locked"] == 1
+    ingest.main(delete)
+    assert "removed 1 trials" in capsys.readouterr().out

@@ -1,10 +1,11 @@
 """Locked evaluation: compare four models on identical held-out trials.
 
     python -m studies.measurement.evaluate register REGISTRATION LEDGER_DIR   # before fitting
-    python -m studies.measurement.evaluate run REGISTRATION DATA_DIR LEDGER_DIR PREDICTIONS.json...
+    python -m studies.measurement.evaluate run REGISTRATION DATA_DIR LEDGER_DIR CONSENTS PREDICTIONS.json...
 
-The ledger records every look at the locked split. It cannot stop someone deleting
-it, so keep it under version control or other append-only storage.
+The ledger records the registration, every import and deletion, and every look at
+the locked split. It cannot stop someone deleting it and starting again from the
+raw exports, so keep it under version control or other append-only storage.
 """
 import argparse
 import json
@@ -14,12 +15,16 @@ from pathlib import Path
 
 import numpy as np
 
-from .ingest import digest
+from .ingest import check_consent, check_lock, digest
 from .records import METRICS, MODELS, MeasuredTrial, Prediction, Registration
 
 BOOTSTRAP_DRAWS = 2000
 BOOTSTRAP_SEED = 230126
 MIN_PROBABILITY = 1e-12  # floor for log loss; zero-probability observations are counted
+MIN_GROUP_PARTICIPANTS = 5  # smaller groups are not reported, to limit re-identification
+FALSE_RATES = ("false_feasible_rate", "false_infeasible_rate")
+# Metrics in [0, 1], where a bootstrap over all-zero errors would claim certainty.
+BOUNDED = (*FALSE_RATES, "abstention_rate", "brier_score", "design_ranking_discordance")
 
 
 def participants_needed(pilot_sd, half_width, z=1.96):
@@ -62,32 +67,34 @@ def observed_series(trial, names):
 
 
 def score(trial, prediction):
-    """Per-trial terms: metric -> value, absent when the trial cannot inform the metric."""
+    """metric -> error term for one trial.
+
+    A metric is absent when the observation cannot inform it, and None when it could
+    but the model gave nothing usable.
+    """
     verdict = prediction.verdict if prediction else "error"  # missing stays in the denominator
-    row = {"abstention_rate": float(verdict in ("unknown", "error"))}
+    decided = verdict in ("pass", "fail")
+    row = {"abstention_rate": float(not decided)}
     # Not completing is not proof of impossibility, so refusals and abandonments
     # are never counted against a "pass".
     if trial.outcome == "failed":
-        row["false_feasible_rate"] = float(verdict == "pass")
+        row["false_feasible_rate"] = float(verdict == "pass") if decided else None
     if trial.outcome == "completed":
-        row["false_infeasible_rate"] = float(verdict == "fail")
-    if prediction is None:
-        return row
-    if prediction.endpoint_m and trial.endpoint_m:
-        row["endpoint_error_m"] = math.dist(prediction.endpoint_m, trial.endpoint_m)
-    for metric, series, names in (
-            ("trajectory_error_m", prediction.wrist_m, ("wrist_x", "wrist_y", "wrist_z")),
-            ("force_residual_n", prediction.force_n, ("force_x", "force_y", "force_z"))):
-        t, columns = observed_series(trial, names)
+        row["false_infeasible_rate"] = float(verdict == "fail") if decided else None
+    if trial.endpoint_m:
+        row["endpoint_error_m"] = (math.dist(prediction.endpoint_m, trial.endpoint_m)
+                                   if prediction and prediction.endpoint_m else None)
+    for metric, field, prefix in (("trajectory_error_m", "wrist_m", "wrist"),
+                                  ("force_residual_n", "force_n", "force")):
+        t, columns = observed_series(trial, [f"{prefix}_{axis}" for axis in "xyz"])
         if t:
-            error = series_error(series, t, columns)
-            if error is not None:
-                row[metric] = error
-    if prediction.strategy_probs is not None:
-        chosen = "refuse" if trial.outcome == "refused" else trial.strategy
-        row["strategy_log_loss"] = -math.log(max(prediction.strategy_probs.get(chosen, 0), MIN_PROBABILITY))
-    if prediction.p_completion is not None:
-        row["brier_score"] = (prediction.p_completion - (trial.outcome == "completed")) ** 2
+            row[metric] = series_error(getattr(prediction, field, None), t, columns)
+    probs = prediction.strategy_probs if prediction else None
+    chosen = "refuse" if trial.outcome == "refused" else trial.strategy
+    row["strategy_log_loss"] = (None if probs is None
+                                else -math.log(max(probs.get(chosen, 0), MIN_PROBABILITY)))
+    p = prediction.p_completion if prediction else None
+    row["brier_score"] = None if p is None else (p - (trial.outcome == "completed")) ** 2
     return row
 
 
@@ -156,34 +163,47 @@ def interval(participants, statistic):
     return [float(x) for x in np.percentile(draws, [2.5, 97.5])]
 
 
+def wilson_upper(rate, n, z=1.96):
+    """Upper 95% bound treating each participant as one observation (conservative)."""
+    centre = rate + z * z / (2 * n)
+    spread = z * math.sqrt(rate * (1 - rate) / n + z * z / (4 * n * n))
+    return (centre + spread) / (1 + z * z / n)
+
+
 def summarize(trials, predictions):
     rows = [(t.participant_id, score(t, predictions.get(t.trial_id))) for t in trials]
     pairs = ranking_terms(trials, predictions)
     result = {}
     for metric in METRICS:
         if metric == "design_ranking_discordance":
-            people = sorted({p for shared, _, _ in pairs for p in shared})
-            value = discordance(pairs, dict.fromkeys(people, 1))
-            count = len(pairs)
-            statistic = lambda w: discordance(pairs, w)
+            # only participants in observably different pairs inform the ranking
+            informative = [pair for pair in pairs
+                           if discordance([pair], dict.fromkeys(pair[0], 1)) is not None]
+            people = sorted({p for shared, _, _ in informative for p in shared})
+            scored = scorable = len(informative)
+            value = discordance(informative, dict.fromkeys(people, 1))
+            statistic = lambda w: discordance(informative, w)
         else:
             by_person = {}
             for person, row in rows:
-                if metric in row:
+                if row.get(metric) is not None:
                     by_person.setdefault(person, []).append(row[metric])
             people = sorted(by_person)
-            count = sum(map(len, by_person.values()))
+            scorable = sum(metric in row for _, row in rows)
+            scored = sum(map(len, by_person.values()))
 
             def statistic(w, by_person=by_person):
                 n = sum(w.get(p, 0) * len(v) for p, v in by_person.items())
                 return sum(w.get(p, 0) * sum(v) for p, v in by_person.items()) / n if n else None
 
             value = statistic(dict.fromkeys(people, 1))
+        result[metric] = {"value": value, "scored": scored, "scorable": scorable}
         if value is None:
-            result[metric] = {"value": None, "status": "missing"}
-        else:
-            result[metric] = {"value": value, "n": count, "participants": len(people),
-                              "interval_95": interval(people, statistic)}
+            continue
+        bounds = interval(people, statistic)
+        if bounds and metric in BOUNDED:
+            bounds[1] = max(bounds[1], wilson_upper(value, len(people)))
+        result[metric] |= {"participants": len(people), "interval_95": bounds}
     return result
 
 
@@ -195,10 +215,23 @@ def eligibility(registration, metric, summary):
         return "not_eligible_synthetic_fixture"
     if budget is None:
         return "no_predeclared_budget"
+    # Skipped trials would make models incomparable. For the false rates, skipping is
+    # abstention, which has its own required budget (see judge).
+    if metric not in FALSE_RATES and summary["scored"] < summary["scorable"]:
+        return "incomplete_coverage"
     if summary["participants"] < budget.min_participants or summary["interval_95"] is None:
         return "insufficient_sample"
     # Judge the unfavourable end of the interval, not the point estimate.
     return "eligible" if summary["interval_95"][1] <= budget.max_value else "outside_error_budget"
+
+
+def judge(registration, metrics):
+    for metric, summary in metrics.items():
+        summary["status"] = eligibility(registration, metric, summary)
+    for metric in FALSE_RATES:
+        if metrics[metric]["status"] == "eligible" and metrics["abstention_rate"]["status"] != "eligible":
+            metrics[metric]["status"] = "abstention_not_within_budget"
+    return metrics
 
 
 def in_domain(domain, trial):
@@ -207,10 +240,34 @@ def in_domain(domain, trial):
             and trial.policy_id in domain.policies and low <= trial.stature_m <= high)
 
 
-def load_trials(registration, data):
+def reconcile(data, ledger):
+    """The imported files must be exactly what the ledger says, unchanged.
+
+    Returns the number of trials that were deliberately deleted.
+    """
+    expected, deleted = {}, 0
+    log = Path(ledger) / "data.jsonl"
+    for line in log.read_text().splitlines() if log.exists() else []:
+        entry = json.loads(line)
+        if entry["op"] == "import":
+            expected[entry["trial_id"]] = entry["sha256"]
+        else:
+            expected.pop(entry["trial_id"], None)
+            deleted += 1
+    present = {p.stem.split("__", 1)[-1]: digest(p) for p in Path(data).glob("trials/*.json")}
+    if present != expected:
+        differing = sorted(k for k in present.keys() | expected.keys() if present.get(k) != expected.get(k))
+        raise ValueError(f"data does not match the import ledger: {differing}")
+    return deleted
+
+
+def load_trials(registration, registration_sha256, data):
     trials = []
     for path in sorted(Path(data).glob("trials/*.json")):
         trial = MeasuredTrial.model_validate_json(path.read_text())
+        if (trial.registration_sha256, trial.evidence_source) != (
+                registration_sha256, registration.evidence_source):
+            raise ValueError(f"imported under a different registration: {path.name}")
         split = registration.participant_splits.get(trial.participant_id)
         if split is None or split != registration.layout_splits.get(trial.layout_id):
             raise ValueError(f"split leakage or unregistered record: {path.name}")
@@ -220,9 +277,9 @@ def load_trials(registration, data):
 
 
 def load_predictions(paths, trial_ids):
-    by_model, files = {}, {}
+    by_model, files = {}, []
     for path in paths:
-        files[Path(path).name] = digest(path)
+        files.append([str(path), digest(path)])
         for raw in json.loads(Path(path).read_text()):
             prediction = Prediction.model_validate_json(json.dumps(raw))
             if prediction.trial_id not in trial_ids:
@@ -237,33 +294,40 @@ def load_predictions(paths, trial_ids):
     return by_model, files
 
 
-def evaluate(registration_path, data, ledger, prediction_paths):
-    registration = Registration.model_validate_json(Path(registration_path).read_text())
+def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
+    registration, lock = check_lock(registration_path, ledger)
     ledger = Path(ledger)
-    lock = ledger / "registration.lock"
-    if not lock.exists():
-        raise ValueError("register before evaluating")
-    if json.loads(lock.read_text())["sha256"] != digest(registration_path):
-        raise ValueError("registration changed after it was locked")
-
-    loaded = load_trials(registration, data)
+    deleted = reconcile(data, ledger)
+    loaded = load_trials(registration, lock["sha256"], data)
     trials = [t for t, _ in loaded]
+    for participant in sorted({t.participant_id for t in trials}):
+        check_consent(consents_path, participant)  # withdrawn: delete before evaluating
     by_model, prediction_files = load_predictions(prediction_paths, {t.trial_id for t in trials})
 
     log = ledger / "evaluations.jsonl"
     run = 1 + (len(log.read_text().splitlines()) if log.exists() else 0)
-    entry = {"run": run, "at": _now(), "registration_sha256": digest(registration_path),
-             "data_sha256": [digest(p) for _, p in loaded], "predictions": prediction_files}
+    data_digests = [digest(p) for _, p in loaded]
+    entry = {"run": run, "at": _now(), "registration_sha256": lock["sha256"],
+             "data_sha256": data_digests, "predictions": prediction_files}
     with open(log, "a") as f:  # logged before any result is computed or shown
         f.write(json.dumps(entry) + "\n")
 
     domain = [t for t in trials if in_domain(registration.validated_domain, t)]
+    warnings = []
+    if run > 1:
+        warnings.append(f"locked split has been evaluated {run} times; results are no longer unseen")
+    if deleted:
+        warnings.append(f"{deleted} imported trials were deleted before this run")
+    if not trials:
+        warnings.append("no locked trials: physical validity evidence is missing")
     report = {
         "registration": registration.id,
+        "registration_sha256": lock["sha256"],
+        "registered_at": lock["registered_at"],
+        "data_sha256": data_digests,
         "evidence_source": registration.evidence_source,
         "locked_run_number": run,
-        "warnings": ([] if run == 1 else
-                     [f"locked split has been evaluated {run} times; results are no longer unseen"]),
+        "warnings": warnings,
         "trials": {"locked": len(trials), "in_validated_domain": len(domain),
                    "outside_validated_domain": len(trials) - len(domain),
                    "participants": len({t.participant_id for t in trials}),
@@ -271,21 +335,26 @@ def evaluate(registration_path, data, ledger, prediction_paths):
                                 for o in ("completed", "failed", "abandoned", "refused")}},
         "models": {},
     }
-    if not trials:
-        report["warnings"].append("no locked trials: physical validity evidence is missing")
     for model in MODELS:
         if model not in by_model:
             report["models"][model] = {"status": "missing"}
             continue
         predictions = by_model[model]
-        metrics = summarize(domain, predictions)
-        for metric, summary in metrics.items():
-            summary["status"] = eligibility(registration, metric, summary)
+        metrics = judge(registration, summarize(domain, predictions))
         groups = {}
-        for variable in registration.group_variables:
-            for level in sorted({t.groups[variable] for t in domain}):
+        for variable, levels in registration.group_levels.items():
+            for level in levels:
                 members = [t for t in domain if t.groups[variable] == level]
-                groups[f"{variable}={level}"] = summarize(members, predictions)
+                groups[f"{variable}={level}"] = (
+                    {"status": "suppressed_small_group"}
+                    if len({t.participant_id for t in members}) < MIN_GROUP_PARTICIPANTS
+                    else {"status": "reported",
+                          "metrics": judge(registration, summarize(members, predictions))})
+        for metric, summary in metrics.items():
+            failing = [name for name, group in groups.items()
+                       if group.get("metrics", {}).get(metric, {}).get("status") == "outside_error_budget"]
+            if summary["status"] == "eligible" and failing:
+                summary |= {"status": "group_outside_error_budget", "failing_groups": failing}
         contradictions = [t.trial_id for t in trials
                           if (p := predictions.get(t.trial_id))
                           and (p.verdict, t.outcome) in (("pass", "failed"), ("fail", "completed"))]
@@ -298,6 +367,7 @@ def evaluate(registration_path, data, ledger, prediction_paths):
             "missing_predictions": sum(t.trial_id not in predictions for t in trials),
             "metrics": metrics,
             "groups": groups,
+            "groups_not_assessed": [n for n, g in groups.items() if g["status"] != "reported"],
             "mismatches_to_explain": {
                 "contradicted_verdicts": contradictions,
                 "largest_trajectory_error": max(measured, key=errors.get) if measured else None},
@@ -322,12 +392,13 @@ def main(argv=None):
     run.add_argument("registration")
     run.add_argument("data")
     run.add_argument("ledger")
+    run.add_argument("consents")
     run.add_argument("predictions", nargs="*")
     args = parser.parse_args(argv)
     if args.command == "register":
         print(json.dumps(register(args.registration, args.ledger)))
     else:
-        print(json.dumps(evaluate(args.registration, args.data, args.ledger, args.predictions), indent=2))
+        print(json.dumps(evaluate(args.registration, args.data, args.ledger, args.consents, args.predictions), indent=2))
 
 
 if __name__ == "__main__":

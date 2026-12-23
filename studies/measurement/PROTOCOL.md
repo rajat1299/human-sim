@@ -9,7 +9,8 @@ with the authority to do so. This document is not an ethics approval.
 1. Obtain review by an appropriate ethics body. Record its reference in `ethics_review_ref`.
 2. Fill in `registration.template.json`. It does not validate while any field is `null`.
    Fix the target population, tasks, stopping rules, instruments, reference measurements,
-   group variables, error budgets (with a minimum participant count per metric), the
+   group variables and their allowed values, error budgets (with a minimum participant
+   count per metric; a false-rate budget also needs an abstention budget), the
    validated domain and the split of participants **and** layouts into train, tune, locked.
 3. Justify the sample size from pilot variance, desired precision and subgroup coverage
    (`evaluate.participants_needed` gives the normal-approximation count). Pilot
@@ -26,20 +27,21 @@ with the authority to do so. This document is not an ethics approval.
   shareable results. The importer refuses to write into a git working tree.
 - Participants may stop at any time without giving a reason.
 - Withdrawal: set `withdrawn: true`, run
-  `python -m studies.measurement.ingest delete DATA p001` (removes imported trials and all
-  reports), then delete that person's raw captures, backups and any logs or caches that
+  `python -m studies.measurement.ingest delete DATA ledger/ p001` (removes imported trials
+  and all reports, and records the deletion by trial id and hash), then delete that person's raw captures, backups and any logs or caches that
   hold them. The importer cannot reach those. Re-run the evaluation.
 
 ## Rig and instruments
 
 - Adjustable kitchen rig: shelf height and depth, counter depth, door hinge side, handle
-  position, aisle width. Measure each configuration independently and give it a layout id.
+  position, aisle width. A `layout_id` names a base environment and is what the splits
+  separate. A `design_id` names one edit of it (a shelf height, a hinge side). Design
+  ranking only compares designs within one layout. Measure each configuration independently.
 - Motion capture or calibrated cameras, force plates, handle load cells, object tracking.
-  Record a calibration reference per instrument per session. A session with a failed
-  calibration check is excluded and the exclusion is reported.
+  Record a calibration reference per instrument. A session with a failed calibration
+  check is excluded and the exclusion is reported.
 - One shared sync event visible to every stream. Each stream records its own clock time
-  of that event (`sync_event`). Clock drift over a trial is not corrected by the importer:
-  measure it and reject trials where it exceeds the registered limit.
+  of that event (`sync_event`). The importer does not correct or check clock drift.
 - Canonical frame: x right, y up, z toward the observer, origin on the floor. Export in
   this frame and declare it. The importer does not transform frames.
 
@@ -49,6 +51,9 @@ Randomise the order of layouts per participant. Record every attempt, including 
 fail, are abandoned or are refused, with chosen strategy, stance, duration and reported
 effort (scale fixed in the stopping rules). Do not coach toward a strategy. Stop for pain,
 loss of balance, or any registered stopping rule.
+
+**Not recorded by the tools.** Per-session calibration results, excluded sessions, clock
+drift and its limit have no field here. Keep them in the study log and report them by hand.
 
 ## Export format (one folder per trial)
 
@@ -60,7 +65,7 @@ loss of balance, or any registered stopping rule.
   "trial_id": "t0001", "participant_id": "p001", "layout_id": "layout-a",
   "design_id": "base", "task_id": "kitchen-retrieve-fill-serve", "policy_id": "standing",
   "groups": {"stature_band": "..."}, "stature_m": 1.7,
-  "outcome": "completed", "strategy": "step", "duration_s": 12.5,
+  "outcome": "completed", "strategy": "step", "stance": "facing", "duration_s": 12.5,
   "reported_effort": 3, "endpoint_m": [0, 1.2, 0.3],
   "streams": [
     {"instrument": "mocap", "file": "mocap.csv", "sync_event": 1500,
@@ -70,27 +75,36 @@ loss of balance, or any registered stopping rule.
 }
 ```
 
-`endpoint_m` is in metres. Evaluation reads columns named `wrist_x/y/z` and
-`force_x/y/z`. Camera streams are hashed and not copied. Vendor formats (C3D, force plate
+`endpoint_m` is in metres. Column names are `wrist_x/y/z` (length), `force_x/y/z` (N),
+`torque_x/y/z` (Nm) or `angle_x/y/z`; evaluation reads wrist and force. Camera streams are hashed and not copied. Vendor formats (C3D, force plate
 binaries) have no adapter yet; export to CSV.
 
     python -m studies.measurement.ingest import EXPORT --registration registration.json \
-        --consents consents.json --out /secure/outside-the-repo/data
+        --consents consents.json --out /secure/outside-the-repo/data --ledger ledger/
 
 ## Locked evaluation
 
 Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
 `full_dynamics`) are JSON lists of `records.Prediction`, made for every locked trial.
 
-    python -m studies.measurement.evaluate run registration.json DATA ledger/ *.predictions.json
+    python -m studies.measurement.evaluate run registration.json DATA ledger/ consents.json \
+        *.predictions.json
 
-- A missing prediction counts as an error and stays in the denominator.
+- A missing prediction counts as an error in the abstention rate.
 - False feasible: predicted pass, participant attempted and failed. Refusals and
   abandonments are excluded because not completing does not prove impossibility; they
   count in strategy log loss and calibration.
 - False infeasible: predicted fail, participant completed.
-- Intervals are bootstrap over participants. A metric is eligible only if the data is
-  measured, it has a predeclared budget, enough participants, and the upper end of the
-  interval is inside the budget. Trials outside the validated domain do not count.
-- Every run is logged; a second look at the locked split is flagged in the report.
+- Both false rates are over trials the model decided (pass or fail). They are eligible only
+  if the abstention rate is also eligible.
+- Every other metric is eligible only if the model covered every trial that could inform it,
+  so eligible values of different models are over identical trials.
+- Intervals are bootstrap over participants. For metrics between 0 and 1 the upper end is
+  at least the Wilson bound with one observation per participant.
+- A metric is eligible only if the data is measured, it has a predeclared budget, enough
+  participants, the upper end of the interval is inside the budget, and no reported group
+  is outside it. Trials outside the validated domain do not count. Groups under five
+  participants are suppressed and listed as not assessed.
+- The data must match the import ledger. Every run is logged; a second look at the locked
+  split is flagged in the report.
 - Explaining the listed mismatches is a human task. The tool only finds them.

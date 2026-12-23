@@ -1,5 +1,5 @@
 """Records for measured trials. Local to measurement: Codex owns the shared contracts."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
@@ -20,6 +20,7 @@ Metric = Literal["false_feasible_rate", "false_infeasible_rate", "abstention_rat
 PARTICIPANT = r"^p[0-9]{3,}$"
 # Used in output file names, so no separators or dots.
 SAFE_ID = r"^[A-Za-z0-9_-]+$"
+Label = Annotated[str, Field(pattern=SAFE_ID)]  # never free text: these reach reports
 
 
 class Instrument(Record):
@@ -54,7 +55,7 @@ class Registration(Record):
     instruments: tuple[Instrument, ...] = Field(min_length=1)
     reference_measurements: Names = Field(min_length=1)
     sample_size_basis: Name
-    group_variables: Names
+    group_levels: dict[Label, tuple[Label, ...]]  # prespecified groups and their only values
     error_budgets: tuple[Budget, ...] = Field(min_length=1)
     validated_domain: Domain
     participant_splits: dict[str, Split]
@@ -63,7 +64,9 @@ class Registration(Record):
     @model_validator(mode="after")
     def consistent(self):
         unique(i.id for i in self.instruments)
-        unique(b.metric for b in self.error_budgets)
+        budgeted = unique(b.metric for b in self.error_budgets)
+        if budgeted & {"false_feasible_rate", "false_infeasible_rate"} and "abstention_rate" not in budgeted:
+            raise ValueError("false rates need an abstention budget, or abstaining would hide errors")
         low, high = self.validated_domain.stature_m
         if low >= high:
             raise ValueError("empty stature range")
@@ -78,6 +81,8 @@ class Stream(Record):
 
 
 class MeasuredTrial(Record):
+    registration_sha256: Name  # both stamped by the importer
+    evidence_source: Literal["measured", "synthetic_fixture"]
     trial_id: str = Field(pattern=SAFE_ID)
     participant_id: str = Field(pattern=PARTICIPANT)
     layout_id: Name
@@ -88,6 +93,7 @@ class MeasuredTrial(Record):
     stature_m: PositiveFloat
     outcome: Literal["completed", "failed", "abandoned", "refused"]
     strategy: Name | None = None
+    stance: Name | None = None
     duration_s: NonNegativeFloat | None = None
     reported_effort: float | None = None
     endpoint_m: Vec3 | None = None
@@ -95,8 +101,9 @@ class MeasuredTrial(Record):
 
     @model_validator(mode="after")
     def refusal_has_no_strategy(self):
-        if (self.outcome == "refused") != (self.strategy is None):
-            raise ValueError("strategy must be recorded for every attempt and omitted for a refusal")
+        refused = self.outcome == "refused"
+        if refused != (self.strategy is None) or refused != (self.stance is None):
+            raise ValueError("strategy and stance are recorded for every attempt, omitted for a refusal")
         unique(s.instrument for s in self.streams)
         return self
 

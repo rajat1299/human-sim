@@ -62,7 +62,9 @@ def test_cli_validate_rejects_malformed_variants(tmp_path, key, value):
     assert good.returncode == 0, "a validator that rejects everything proves nothing: " + good.stderr
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({**json.loads(EXPERIMENT.read_text()), key: value}))
-    assert hs("validate", str(bad), cwd=tmp_path).returncode != 0
+    result = hs("validate", str(bad), cwd=tmp_path)
+    assert result.returncode != 0
+    assert "Traceback" not in result.stderr, "a crash is not a rejection"
 
 
 ENGINE = ("world", "tasks", "engine.motion", "engine.physics", "engine.verify", "runtime", "cli.main")
