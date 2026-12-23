@@ -1,0 +1,30 @@
+[
+  {
+    "schema": "human-sim.scene.v1", "units": "si", "source_frame": "x_right_y_up_z_toward_user",
+    "scale": 1, "origin_shift": [0,0,0], "inverse": {"translation":[0,0,0],"rotation":[0,0,0,1]},
+    "nodes": [
+      {"id":"frame","parent":null,"local":{"translation":[0,0,0],"rotation":[0,0,0,1]},"render":[],"collision":[],"material":null,"roles":["support"],"provenance":"analytic","uncertainty_m":0,"parameters":{},"dependencies":[]},
+      {"id":"door","parent":"frame","local":{"translation":[0,1,0],"rotation":[0,0,0,1]},"render":[],"collision":[],"material":null,"roles":["panel"],"provenance":"analytic","uncertainty_m":0,"parameters":{},"dependencies":["frame"]}
+    ],
+    "joints":[{"schema":"human-sim.joint.v1","id":"hinge","parent":"frame","child":"door","pivot":[0,1,0],"axis":[0,1,0],"limits":[0,1.57],"initial":0,"damping":null,"friction":null,"drive":null,"latch":null,"contact_sites":{}}]
+  },
+  {
+    "schema":"human-sim.human.v1","id":"actor","coefficients":[0],"skeleton":"example-rig","surface":"example-mesh","frames":{},"landmarks":{"eye":[0,1.6,0]},"masses":null,"inertia":null,"envelopes":null,"strength_curves":null,"device":null,"strategies":["turn"],"provenance":{"eye":"analytic"}
+  },
+  {
+    "schema":"human-sim.task.v1","id":"observe","actors":["actor"],"initial":["door.closed"],"goals":["door.visible"],"predecessors":{"look":[]},"alternatives":[],"allowed_contacts":[],"loads":{},"observations":["door"],"tolerances":{},"timeout_s":2,"scoring":"all"
+  },
+  {
+    "schema":"human-sim.trial.v1","trial_key":"example","scene":"frame-scene","task":"observe","humans":["actor"],"policy":"fixed","uncertainty_draw":{},"seeds":{"sample":1},"solver_config":{"budget":2},"validation_scope":"analytic","asset_hashes":{}
+  },
+  {
+    "schema":"human-sim.trajectory.v1","trial_key":"example","samples":[{"t":0,"roots":{"actor":{"translation":[0,0,1],"rotation":[0,0,0,1]}}}]
+  },
+  {
+    "schema":"human-sim.outcome.v1","trial_key":"example","status":"unknown","attempts":[],"witness":null,"certificate":null,"reasons":["missing_geometry"],"checks":[{"schema":"human-sim.check.v1","predicate":"door.visible","scope":"analytic","interval":[0,0],"measured":null,"threshold":null,"units":"fraction","margin":null,"involved_ids":["door"],"evidence":null,"status":"unknown","reason":"missing_geometry"}],"elapsed_s":0,"resources":{},"validation":null
+  },
+  {
+    "schema":"human-sim.patch.v1","base_digest":"example-base","edits":{"door.width":0.5},"impacted_ids":["door"],"constraints":["clearance"],"paired_outcomes":[],"evidence":[],"reverse_edits":{"door.width":0.6},"reimport_digest":null
+  },
+  {"schema":"human-sim.event.v1","run_id":"example","offset":0,"kind":"created","payload":{"trial_key":"example"}}
+]
