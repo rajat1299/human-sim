@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>human-sim studio</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<a class="skip" href="#inspector">Skip to the evidence inspector</a>
+<header id="header"></header>
+<main>
+  <nav id="selectors" aria-label="Design and body"></nav>
+
+  <section id="stage" aria-labelledby="stage-title">
+    <h2 id="stage-title">Scene</h2>
+    <div id="view-controls" class="toolbar"></div>
+    <div class="views">
+      <figure class="main-view">
+        <div id="view3d" class="canvas-host"></div>
+        <figcaption>3D cutaway. Drag to orbit, scroll to zoom. With the view focused: arrows pan, Shift+arrows orbit, + and - zoom.</figcaption>
+      </figure>
+      <figure class="plan-view">
+        <div id="viewplan" class="canvas-host"></div>
+        <figcaption>Plan, seen from above. Same stored geometry.</figcaption>
+      </figure>
+    </div>
+    <ul id="legend" class="legend" aria-label="Scene legend"></ul>
+    <section id="timeline" aria-label="Task timeline"></section>
+  </section>
+
+  <section id="inspector" aria-labelledby="inspector-title" tabindex="-1">
+    <h2 id="inspector-title">Evidence</h2>
+    <div id="inspector-body"></div>
+  </section>
+
+  <section id="compare" aria-labelledby="compare-title">
+    <h2 id="compare-title">Paired comparison</h2>
+    <div id="compare-body"></div>
+  </section>
+
+  <section id="records" aria-labelledby="records-title" hidden>
+    <h2 id="records-title">Records, field by field</h2>
+    <p id="records-stale" class="banner stale" hidden>Your draft has changed. Nothing here describes the draft.</p>
+    <div id="records-body" tabindex="0" role="region" aria-label="Records, every field"></div>
+  </section>
+
+  <section id="more" aria-label="Tables, authoring and exports">
+    <details id="tables"><summary>Scene, rig and forces as tables</summary><div id="tables-body"></div></details>
+    <details id="authoring"><summary>Edit the experiment</summary><div id="authoring-body"></div></details>
+    <details id="exports" open><summary>Export and provenance</summary><div id="exports-body"></div></details>
+  </section>
+</main>
+<p id="announce" class="visually-hidden" aria-live="polite"></p>
+<script type="application/json" id="bundle-data">__BUNDLE__</script>
+<script type="application/json" id="csv-data">__CSV__</script>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

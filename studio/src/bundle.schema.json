@@ -1,0 +1,1837 @@
+{
+  "$defs": {
+    "Action": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "op": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "after": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "via": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "volume_m3": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "target",
+        "after"
+      ],
+      "title": "Action",
+      "type": "object"
+    },
+    "Attempt": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "strategy": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "unknown",
+            "error"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "bones": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "items": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "pattern": "\\S",
+                "type": "string"
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        },
+        "radius": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "frames": {
+          "items": {
+            "$ref": "#/$defs/Frame"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "surface": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mesh"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "checks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "type": "array"
+        },
+        "measures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Stat"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "strategy",
+        "status",
+        "bones",
+        "radius",
+        "frames"
+      ],
+      "title": "Attempt",
+      "type": "object"
+    },
+    "Body": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "groups": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "title": "Groups",
+          "type": "object"
+        },
+        "eye": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "left_eye": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "right_eye": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "shoulder": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "measurements_m": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "default": {},
+          "title": "Measurements M",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "title": "Body",
+      "type": "object"
+    },
+    "Boundary": {
+      "additionalProperties": false,
+      "description": "A stored reach (or similar) limit, drawn as a circle.",
+      "properties": {
+        "center": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "radius": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "normal": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "center",
+        "radius",
+        "normal",
+        "label"
+      ],
+      "title": "Boundary",
+      "type": "object"
+    },
+    "Box": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "role": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Unresolved"
+          },
+          "type": "array"
+        },
+        "marker": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "box",
+          "type": "string"
+        },
+        "min": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "max": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "kind",
+        "min",
+        "max"
+      ],
+      "title": "Box",
+      "type": "object"
+    },
+    "Capsule": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "role": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Unresolved"
+          },
+          "type": "array"
+        },
+        "marker": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "capsule",
+          "type": "string"
+        },
+        "start": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "end": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "radius": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "kind",
+        "start",
+        "end",
+        "radius"
+      ],
+      "title": "Capsule",
+      "type": "object"
+    },
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "reach",
+            "visibility",
+            "clearance",
+            "posture",
+            "dynamics",
+            "manipulation",
+            "task",
+            "input"
+          ],
+          "type": "string"
+        },
+        "predicate": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "unknown",
+            "error"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "measured": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "margin": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "additionalItems": false
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ids": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "evidence": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "lines": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Line"
+          },
+          "type": "array"
+        },
+        "boundary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Boundary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "markers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Marker"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "predicate",
+        "status",
+        "evidence",
+        "source"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "Comparison": {
+      "additionalProperties": false,
+      "properties": {
+        "baseline": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "candidate": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "recommendation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "stats": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Stat"
+          },
+          "type": "array"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "baseline",
+        "candidate"
+      ],
+      "title": "Comparison",
+      "type": "object"
+    },
+    "Experiment": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "human-sim.experiment.v1",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "synthetic_study",
+            "measured_individual",
+            "population_study"
+          ],
+          "type": "string"
+        },
+        "units": {
+          "const": "si",
+          "type": "string"
+        },
+        "seed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scene": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "roundtrip": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "bindings": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "additional_bindings": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "population": {
+          "$ref": "#/$defs/Population"
+        },
+        "policies": {
+          "items": {
+            "$ref": "#/$defs/Policy"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "diagnostics": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "initial": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Action"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "goals": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "invariants": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "designs": {
+          "items": {
+            "$ref": "#/$defs/contracts__inputs__Design"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "edit_semantics": {
+          "const": "delta_from_base",
+          "type": "string"
+        },
+        "search": {
+          "$ref": "#/$defs/Search"
+        },
+        "requires_registry": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "if_missing": {
+          "const": "report_unresolved",
+          "type": "string"
+        },
+        "outputs": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "id",
+        "mode",
+        "units",
+        "seed",
+        "scene",
+        "roundtrip",
+        "bindings",
+        "population",
+        "policies",
+        "diagnostics",
+        "initial",
+        "actions",
+        "goals",
+        "invariants",
+        "designs",
+        "edit_semantics",
+        "search",
+        "requires_registry",
+        "if_missing",
+        "outputs"
+      ],
+      "title": "Experiment",
+      "type": "object"
+    },
+    "Force": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "newtons": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "newtons",
+        "label"
+      ],
+      "title": "Force",
+      "type": "object"
+    },
+    "Frame": {
+      "additionalProperties": false,
+      "properties": {
+        "t": {
+          "type": "number"
+        },
+        "joints": {
+          "additionalProperties": {
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array",
+            "items": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "additionalItems": false
+          },
+          "title": "Joints",
+          "type": "object"
+        },
+        "transforms": {
+          "additionalProperties": {
+            "maxItems": 16,
+            "minItems": 16,
+            "type": "array",
+            "items": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "additionalItems": false
+          },
+          "default": {},
+          "title": "Transforms",
+          "type": "object"
+        },
+        "forces": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Force"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "t",
+        "joints"
+      ],
+      "title": "Frame",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Line": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "end": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "label"
+      ],
+      "title": "Line",
+      "type": "object"
+    },
+    "Linked": {
+      "additionalProperties": false,
+      "description": "A record from another part of the system, whole and unchanged.",
+      "properties": {
+        "title": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "producer": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "computed",
+            "file",
+            "bundle"
+          ],
+          "type": "string"
+        },
+        "carried": {
+          "default": false,
+          "type": "boolean"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "title",
+        "producer",
+        "origin"
+      ],
+      "title": "Linked",
+      "type": "object"
+    },
+    "Marker": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "label"
+      ],
+      "title": "Marker",
+      "type": "object"
+    },
+    "Mesh": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "role": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Unresolved"
+          },
+          "type": "array"
+        },
+        "marker": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "mesh",
+          "type": "string"
+        },
+        "vertices": {
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array",
+            "items": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        },
+        "faces": {
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array",
+            "items": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "kind",
+        "vertices",
+        "faces"
+      ],
+      "title": "Mesh",
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "strategies": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "transfer": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "strategies"
+      ],
+      "title": "Policy",
+      "type": "object"
+    },
+    "Population": {
+      "additionalProperties": false,
+      "properties": {
+        "generator": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "identities": {
+          "exclusiveMinimum": 0,
+          "type": "integer"
+        },
+        "pair_across_designs": {
+          "type": "boolean"
+        },
+        "weighting": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "holdout_seed": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generator",
+        "identities",
+        "pair_across_designs",
+        "weighting",
+        "holdout_seed"
+      ],
+      "title": "Population",
+      "type": "object"
+    },
+    "Run": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "title": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "fixture",
+            "engine"
+          ],
+          "type": "string"
+        },
+        "fixture_label": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "notice": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "verified": {
+          "default": false,
+          "type": "boolean"
+        },
+        "experiment_ran": {
+          "default": false,
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "code_revision": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "inputs_sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Inputs Sha256",
+          "type": "object"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "source",
+        "complete",
+        "code_revision",
+        "inputs_sha256"
+      ],
+      "title": "Run",
+      "type": "object"
+    },
+    "Search": {
+      "additionalProperties": false,
+      "properties": {
+        "variables": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "constraints": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "primary": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "secondary": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "variables",
+        "constraints",
+        "primary",
+        "secondary"
+      ],
+      "title": "Search",
+      "type": "object"
+    },
+    "Sphere": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "role": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Unresolved"
+          },
+          "type": "array"
+        },
+        "marker": {
+          "default": false,
+          "type": "boolean"
+        },
+        "kind": {
+          "const": "sphere",
+          "type": "string"
+        },
+        "center": {
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array",
+          "items": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "additionalItems": false
+        },
+        "radius": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "kind",
+        "center",
+        "radius"
+      ],
+      "title": "Sphere",
+      "type": "object"
+    },
+    "Stat": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "unit": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value",
+        "unit",
+        "source"
+      ],
+      "title": "Stat",
+      "type": "object"
+    },
+    "Trial": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "design": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "body": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "policy": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "pair": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": [
+                "pass",
+                "fail",
+                "unknown",
+                "error"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "validity": {
+          "enum": [
+            "provisional",
+            "validated"
+          ],
+          "type": "string"
+        },
+        "unresolved": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "type": "array"
+        },
+        "attempts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        },
+        "witness": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "key",
+        "design",
+        "body",
+        "policy",
+        "status",
+        "validity",
+        "checks"
+      ],
+      "title": "Trial",
+      "type": "object"
+    },
+    "Unresolved": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reason": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "options": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "reason"
+      ],
+      "title": "Unresolved",
+      "type": "object"
+    },
+    "contracts__inputs__Design": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "edits_m": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "items": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "edits_m"
+      ],
+      "title": "Design",
+      "type": "object"
+    },
+    "reports__bundle__Design": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "label": {
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "edits_m": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "items": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        },
+        "scene": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Box"
+              },
+              {
+                "$ref": "#/$defs/Sphere"
+              },
+              {
+                "$ref": "#/$defs/Capsule"
+              },
+              {
+                "$ref": "#/$defs/Mesh"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "edits_m",
+        "scene"
+      ],
+      "title": "Design",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "human-sim.studio-bundle.v0",
+      "type": "string"
+    },
+    "run": {
+      "$ref": "#/$defs/Run"
+    },
+    "experiment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Experiment"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "designs": {
+      "items": {
+        "$ref": "#/$defs/reports__bundle__Design"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "bodies": {
+      "items": {
+        "$ref": "#/$defs/Body"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "trials": {
+      "items": {
+        "$ref": "#/$defs/Trial"
+      },
+      "type": "array"
+    },
+    "comparisons": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Comparison"
+      },
+      "type": "array"
+    },
+    "search": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "linked": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Linked"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "run",
+    "designs",
+    "bodies",
+    "trials"
+  ],
+  "title": "Bundle",
+  "type": "object"
+}
