@@ -81,12 +81,12 @@ cd tests/browser && npm ci && npm test
 
 ## Artifact digests (SHA-256)
 
-Built in the cloud session, not committed. The report was rebuilt at the current code with PR #2
-merged; the screenshots are from commit d8cf9d0, before the third review.
+Built in the cloud session, not committed. The report was rebuilt at the current code with PR #2, #5 and
+#3 merged, with the six scenarios loaded; the screenshots are from commit d8cf9d0, before the third review.
 
 | Artifact | SHA-256 |
 | --- | --- |
-| kitchen-report.html | `a090a3d87e4367cc249251e0cf78e6d0bd944b734a7fea8a03559610fe52a57d` |
+| kitchen-report.html | `9e538b076140efe27756e28365a8b0839c52dd7cabce27713dc27e1a346b57e9` |
 | studio-door-collision.png | `89adcb2998382774bed9304dcc1facec251d5035d09a3efee947ec6a6453311f` |
 | studio-shelf-lowered.png | `c7c27bbe3500f2c1d8c849cd5a53cf1d783ce95f9973cea529c7111aa005b2c3` |
 
