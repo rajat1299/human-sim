@@ -1,0 +1,19 @@
+{
+  "name": "human-sim-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "types": "cd .. && uv run python -m reports schema > studio/src/bundle.schema.json && cd studio && json2ts -i src/bundle.schema.json -o src/bundle.d.ts",
+    "check": "tsc --noEmit",
+    "build": "esbuild src/main.ts --bundle --minify --format=iife --target=es2022 --outfile=dist/studio.js --log-level=warning"
+  },
+  "dependencies": {
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.188.0",
+    "esbuild": "0.28.2",
+    "json-schema-to-typescript": "16.0.0",
+    "typescript": "7.1.2"
+  }
+}
