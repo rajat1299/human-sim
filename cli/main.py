@@ -69,6 +69,8 @@ def execute(args):
     if args.cmd == "trial":
         from runtime.trial import recheck, run_trial, write
         if args.check:
+            if args.stance or (args.design, args.policy) != ("base", "standing"):
+                raise ValueError("--check reads design, policy and stance from the outcome")
             return recheck(source, json.loads(args.check.read_bytes()))
         outcome = run_trial(source, design=args.design, policy=args.policy,
                             stances=tuple(args.stance or ["step"]))

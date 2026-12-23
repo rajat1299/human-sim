@@ -6,6 +6,8 @@ this body must stay `unknown`.
 
 Actor frame: +x is the person's right, +y up, -z forward (yaw 0 faces -z).
 """
+from itertools import combinations
+
 from contracts import Human, Transform
 from contracts.provenance import canonical_digest
 
@@ -61,12 +63,24 @@ def shapes(apertures):
     return out
 
 
+def _neighbours():
+    """Links that share a joint or a socket, so their capsules always overlap."""
+    out = {("torso", "head"), ("torso", "l_leg"), ("torso", "r_leg"), ("l_leg", "r_leg"),
+           ("l_leg", "l_foot"), ("r_leg", "r_foot")}
+    for p in ("r", "l"):
+        hand = (f"{p}_palm", f"{p}_thumb", f"{p}_finger")
+        out |= {(f"{p}_upper", f"{p}_fore")}
+        out |= {(f"{p}_fore", part) for part in hand}
+        out |= {(hand[0], hand[1]), (hand[0], hand[2]), (hand[1], hand[2])}
+    return out
+
+
 def self_pairs():
-    """Link pairs that must not intersect. Neighbours on the chain are excluded."""
-    core = ("torso", "head", "l_leg", "r_leg")
-    hands = {p: (f"{p}_fore", f"{p}_palm", f"{p}_thumb", f"{p}_finger") for p in ("r", "l")}
-    pairs = [(a, b) for p in hands for a in hands[p] for b in core]
-    return pairs + [(a, b) for a in hands["r"] for b in hands["l"]]
+    """Every link pair that must not intersect: all of them but the true neighbours."""
+    links = [link for link, *_ in shapes(dict.fromkeys(GRIPS, 0.05))]
+    apart = _neighbours()
+    return [(a, b) for a, b in combinations(links, 2)
+            if (a, b) not in apart and (b, a) not in apart]
 
 
 def human(grip_force_n=None):

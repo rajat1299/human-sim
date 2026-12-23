@@ -1,0 +1,10 @@
+{
+  "schema": "human-sim.task-spec.v1",
+  "id": "take-aisle-parcel",
+  "initial": ["parcel.on_shelf_west", "actor.at_end_west"],
+  "goals": ["actor.holding_parcel"],
+  "steps": [
+    {"id": "go", "op": "approach", "target": "parcel"},
+    {"id": "take", "op": "grasp_and_remove", "target": "parcel", "after": ["go"]}
+  ]
+}

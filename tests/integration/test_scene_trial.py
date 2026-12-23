@@ -88,7 +88,7 @@ def test_recorded_checks_reproduce_without_the_planner(kitchen, tmp_path):
     forged = copy.deepcopy(kitchen)
     forged["attempts"][-1]["checks"][0]["reason"] = "looks_fine"
     forged["checks"] = []
-    with pytest.raises(ValueError, match="do not reproduce"):
+    with pytest.raises(ValueError, match="does not reproduce"):
         recheck(KITCHEN, forged)
     with pytest.raises(ValueError, match="different inputs"):
         recheck(GUARD, kitchen)
@@ -161,3 +161,51 @@ def test_a_carried_cup_cannot_leave_the_hand(walked):
     samples[-1]["objects"] = copy.deepcopy(samples[-2]["objects"])
     samples[-1]["joints"]["actor/r_grip"] = [0.09]
     assert verdict(walked, samples)["object_motion"] == ("fail", "left_the_hand")
+
+
+def test_recheck_rejects_edited_records(kitchen):
+    def relabelled(o):
+        o["attempts"][0]["strategy"] = "step/l"
+
+    def dropped(o):
+        o["attempts"], o["checks"] = [], []
+
+    def reason(o):
+        o["reasons"].remove("synthetic_body")
+
+    def effort(o):
+        o["resources"] = {"cpu_s": 1.0}
+
+    def setting(o):
+        o["trial"]["solver_config"]["grip_force_n"] = 99.0
+
+    for forge in (relabelled, dropped, reason, effort, setting):
+        forged = copy.deepcopy(kitchen)
+        forge(forged)
+        with pytest.raises(ValueError):
+            recheck(KITCHEN, forged)
+
+
+def test_only_mass_and_friction_may_be_supplied():
+    with pytest.raises(ValueError, match="only"):
+        prepare(KITCHEN, facts={"cabinet.width": 2.0})
+
+
+def test_scene_parts_cannot_be_carried_off_and_an_object_still_inside_is_not_taken(walked):
+    samples = copy.deepcopy(walked[2]["samples"])
+    carried = next(i for i, s in enumerate(samples) if s["objects"])
+    assert verdict(walked, samples[:carried + 3])["step:take"][0] != "pass"
+    moved = copy.deepcopy(samples[0])
+    moved["t"] = 1.0
+    moved["objects"] = {"table": {"translation": [0.0, 1.0, 0.0], "rotation": [0, 0, 0, 1]}}
+    assert verdict(walked, [samples[0], moved])["object_motion"] == ("fail", "not_a_loose_object")
+
+
+def test_jaws_have_a_speed_limit_and_every_non_neighbour_pair_is_swept(walked):
+    first = walked[2]["samples"][0]
+    snapped = copy.deepcopy(first)
+    snapped["t"] = 0.01
+    snapped["joints"]["actor/r_grip"] = [first["joints"]["actor/r_grip"][0] + 0.05]
+    assert verdict(walked, [first, snapped])["speed"] == ("fail", "grip_speed")
+    pairs = {frozenset(p) for p in reduced.self_pairs()}
+    assert {frozenset(("l_upper", "r_upper")), frozenset(("l_foot", "r_foot"))} <= pairs

@@ -1,9 +1,12 @@
 """Verify a reduced-body trajectory against primary scene geometry, without the planner.
 
-The pose chain is recomputed here from the human record, motion is taken as linear between
-samples, and every capsule is swept continuously. Step completion is derived from the
-geometry; the trajectory cannot claim it. Covers geometry and kinematics only: no balance,
-gait, forces (beyond a two-pad friction bound on a held object), or gaze direction.
+The pose chain is recomputed here from the human record and motion is taken as linear
+between samples. Body capsules and carried objects are swept continuously against the
+scene and each other (chain neighbours excepted), and a moving door against the scene.
+Step completion is derived from the geometry; the trajectory cannot claim it.
+
+Geometry and kinematics only: no balance, gait, forces (beyond a two-pad friction bound on
+a held object) or gaze direction. "Within reach" is a distance, not a path.
 """
 from math import atan2, cos, dist, sin
 
@@ -12,16 +15,21 @@ import numpy as np
 from engine.humans import reduced as body
 from world import geometry as g
 from world.frames import mat
-from world.scene import UNCERTAIN, colliders, first_blocker, site, subtree, world_transforms
+from world.scene import (UNCERTAIN, _enclosures, colliders, first_blocker, site, subtree,
+                         sweep_joint, world_transforms)
 
 # Declared check settings. Authored, not measured.
 OPEN_MIN_RAD = 1.4  # a door counts as open from here
-HOLD_TOLERANCE_M = 0.012  # grip centre to handle while the door moves
+HOLD_TOLERANCE_M = 0.012  # drift of the grip on the handle between samples
+CENTRED_M = 0.002  # object centre off the mid-plane between the pads
+APERTURE_PLAY_M = 0.0015  # pads this much wider than the object still count as on it
 JAW_TOLERANCE = 0.09  # |cos| between jaw and object axis
-MAX_ROOT_M_S, MAX_JOINT_RAD_S = 1.0, 1.6
+MAX_ROOT_M_S, MAX_JOINT_RAD_S, MAX_GRIP_M_S = 1.0, 1.6, 0.2
 FINGER_CONTACT_M = 0.004  # finger pads may overlap a held surface by this much
 FLOOR_CONTACT_M = 0.003
-PRESENTED_M = 0.15  # grip centre to object centre: the hand is there
+PRESENTED_M = 0.03  # grip centre to object surface: the hand is there
+RESTING_M = 0.001  # what an object may keep touching as it is lifted
+VISIBLE_FRACTION = 0.5  # of the sight lines to an observed object
 GRAVITY = 9.81
 HAND_PARTS = ("palm", "thumb", "finger")
 
@@ -57,6 +65,9 @@ def _levers():
         out[frame, "yaw"] = length
     out["root", "yaw"] = 0.0
     return out
+
+
+_RANK = {"pass": 1, "unknown": 2, "fail": 3}
 
 
 LEVERS = _levers()
@@ -183,56 +194,81 @@ class _Run:
         self.poses, self.angles = zip(*(_read(s, ids, self.scene_joints) for s in samples))
         self.objects = [s.get("objects") or {} for s in samples]
         self.record = record
-        self.problems = {}  # predicate -> (status, reason, ids, time, measured, threshold, units)
-        self._colliders = colliders(cs)
+        self.found = {}  # predicate -> (status, reason, ids, time, measured, threshold, units)
+        # moving parts are swept from angle zero, whatever the scene starts them at
+        self._colliders = colliders(cs, {name: 0.0 for name in self.scene_joints})
+        self._zero = world_transforms(cs, {name: 0.0 for name in self.scene_joints})
         self._transforms = world_transforms(cs)
         self.held = self._holds()  # node -> (first sample, hand, relative)
 
-    def flag(self, predicate, status, reason, ids, index, measured=None, threshold=None,
+    def note(self, predicate, status, reason, ids, index, measured=None, threshold=None,
              units="boolean"):
-        current = self.problems.get(predicate)
-        if current is None or (current[0] == "unknown" and status == "fail"):
-            self.problems[predicate] = (status, reason, list(ids), self.times[index], measured,
-                                        threshold, units)
+        """Keep the worst thing seen for each predicate, and the first of that rank."""
+        current = self.found.get(predicate)
+        if current is None or _RANK[status] > _RANK[current[0]]:
+            self.found[predicate] = (status, reason, list(ids), self.times[index], measured,
+                                     threshold, units)
 
     def grip(self, pose, hand):
         r, p = _chain(pose)[f"{hand}_wdev"]
         return p + r @ (0, -body.GRIP_M, 0), r
 
     def target(self, node, angles):
-        """(grip point, axis, width, half height, centre) from the node's own geometry."""
+        """(centre, axis, width, half height, jaw axis, depth) from the node's own geometry."""
         transforms = world_transforms(self.cs, angles)
         parts = [self.cs.assets[n] for n in self.cs.node(node).collision]
         main = next((p for p in parts if p.kind == "cylinder"), None) or \
             max(parts, key=lambda p: np.prod(p.size or (0, 0, 0)))
         matrix = transforms[node] @ mat(main.transform)
         if main.kind == "cylinder":
-            width, height, jaw = 2 * main.radius, main.height, None
+            width, height, jaw, depth = 2 * main.radius, main.height, None, 0.0
         else:
             flat = 0 if main.size[0] <= main.size[2] else 2
             width, height, jaw = main.size[flat], main.size[1], matrix[:3, flat]
-        return matrix[:3, 3], matrix[:3, 1], width, height / 2, jaw
+            depth = main.size[2 - flat]
+        return matrix[:3, 3], matrix[:3, 1], width, height / 2, jaw, depth
 
-    def holds(self, index, node, hand):
-        """Is `hand` closed around `node` at this sample? (ok, reason, measured, limit)."""
-        pose = self.poses[index]
-        centre, axis, width, half, jaw = self.target(node, self.angles[index])
+    def too_wide_every_way(self, node):
+        """True only when no two opposite sides of any part fit between the pads."""
+        def spans(shape):
+            if shape.kind == "box":
+                return shape.size
+            if shape.kind == "cylinder":
+                return (2 * shape.radius, shape.height)
+            return (0.0,)  # a mesh: nothing is proven
+        return all(min(spans(self.cs.assets[n])) > body.MAX_APERTURE_M
+                   for n in self.cs.node(node).collision)
+
+    def holds(self, pose, angles, node, hand):
+        """Are the pads of `hand` on two opposite sides of `node`? (ok, reason, measured, limit)."""
+        centre, axis, width, half, jaw, depth = self.target(node, angles)
         point, r = self.grip(pose, hand)
-        offset = point - centre
-        along = float(offset @ axis)
-        radial = float(np.linalg.norm(offset - along * axis))
+        offset = centre - point
+        ahead = -r[:, 1] - axis * (-r[:, 1] @ axis)
+        ahead /= np.linalg.norm(ahead) or 1.0
+        along, sideways, forward = offset @ axis, offset @ r[:, 0], offset @ ahead
         aperture = pose[f"{hand}_grip"]
         if width > body.MAX_APERTURE_M:
             return False, "object_wider_than_hand", width, body.MAX_APERTURE_M
-        if radial > HOLD_TOLERANCE_M:
-            return False, "grip_off_object", radial, HOLD_TOLERANCE_M
+        if abs(sideways) > CENTRED_M:
+            return False, "grip_off_centre", abs(sideways), CENTRED_M
+        # the finger pads end 12 mm past the grip centre
+        if not -(depth / 2 + 0.01) <= forward <= depth / 2 + 0.012:
+            return False, "grip_off_object", abs(forward), depth / 2 + 0.012
         if abs(along) > half - body.FINGER_RADIUS_M:
             return False, "grip_past_object_end", abs(along), half - body.FINGER_RADIUS_M
         if abs(r[:, 0] @ axis) > JAW_TOLERANCE or (jaw is not None and abs(r[:, 0] @ jaw) < 0.995):
-            return False, "jaw_not_across_object", float(abs(r[:, 0] @ axis)), JAW_TOLERANCE
-        if not width - 0.001 <= aperture <= width + 0.004:
+            return False, "jaw_not_across_object", abs(r[:, 0] @ axis), JAW_TOLERANCE
+        if not width - 0.001 <= aperture <= width + APERTURE_PLAY_M:
             return False, "pads_not_on_object", aperture, width
-        return True, "held", radial, HOLD_TOLERANCE_M
+        return True, "held", abs(sideways), CENTRED_M
+
+    def movable(self, node):
+        """Only a loose thing the task picks up may leave its place."""
+        entry = self.cs.node(node)
+        return ("graspable" in entry.roles and "rests" in entry.roles
+                and all(j.child != node for j in self.cs.scene.joints)
+                and any(s.op == "grasp_and_remove" and s.target == node for s in self.task.steps))
 
     def _holds(self):
         """Every object the trajectory moves must be picked up first and then stay rigid."""
@@ -242,115 +278,136 @@ class _Run:
                 raise ValueError("a moved object vanished from the record")
             for node, transform in objects.items():
                 matrix = _matrix(transform)
+                pose = self.poses[index]
                 if node not in held:
-                    before = self._transforms[node]
-                    if not np.allclose(matrix, before, atol=1e-6):
-                        self.flag("object_motion", "fail", "moved_before_grasp", [node], index)
+                    if not self.movable(node):
+                        self.note("object_motion", "fail", "not_a_loose_object", [node], index)
+                    if not np.allclose(matrix, self._transforms[node], atol=1e-6):
+                        self.note("object_motion", "fail", "moved_before_grasp", [node], index)
                     hand = min(("r", "l"), key=lambda h: dist(
-                        self.grip(self.poses[index], h)[0], self.target(node, self.angles[index])[0]))
-                    ok, reason, measured, limit = self.holds(index, node, hand)
-                    if not ok:
-                        self.flag("grasp_geometry", "fail", reason, [node], index, measured, limit, "m")
-                    relative = np.linalg.inv(_homogeneous(_chain(self.poses[index])[f"{hand}_wdev"])) @ matrix
+                        self.grip(pose, h)[0], self.target(node, self.angles[index])[0]))
+                    ok, reason, measured, limit = self.holds(pose, self.angles[index], node, hand)
+                    self.note("grasp_geometry", "pass" if ok else "fail", reason, [node], index,
+                              float(measured), float(limit), "m")
+                    relative = np.linalg.inv(_homogeneous(_chain(pose)[f"{hand}_wdev"])) @ matrix
                     held[node] = (index, hand, relative)
                 else:
-                    _, hand, relative = held[node]
-                    expected = _homogeneous(_chain(self.poses[index])[f"{hand}_wdev"]) @ relative
-                    closed = abs(self.poses[index][f"{hand}_grip"]
-                                 - self.poses[held[node][0]][f"{hand}_grip"]) < 1e-9
+                    first, hand, relative = held[node]
+                    expected = _homogeneous(_chain(pose)[f"{hand}_wdev"]) @ relative
+                    closed = abs(pose[f"{hand}_grip"] - self.poses[first][f"{hand}_grip"]) < 1e-9
                     if not np.allclose(matrix, expected, atol=1e-6) or not closed:
-                        self.flag("object_motion", "fail", "left_the_hand", [node], index)
+                        self.note("object_motion", "fail", "left_the_hand", [node], index)
         return held
 
     def limits(self):
-        envelopes = self.record.envelopes
         for i, pose in enumerate(self.poses):
-            for name, (low, high) in envelopes.items():
+            for name, (low, high) in self.record.envelopes.items():
                 if not low - 1e-9 <= pose[name] <= high + 1e-9:
-                    self.flag("joint_limits", "fail", "outside_envelope", [name], i, pose[name],
+                    self.note("joint_limits", "fail", "outside_envelope", [name], i, pose[name],
                               low if pose[name] < low else high, "rad")
             for name in body.GRIPS:
                 if not -1e-9 <= pose[name] <= body.MAX_APERTURE_M + 1e-9:
-                    self.flag("joint_limits", "fail", "aperture", [name], i, pose[name],
+                    self.note("joint_limits", "fail", "aperture", [name], i, pose[name],
                               body.MAX_APERTURE_M, "m")
             for name, joint in self.scene_joints.items():
                 if not joint.limits[0] - 1e-9 <= self.angles[i][name] <= joint.limits[1] + 1e-9:
-                    self.flag("joint_limits", "fail", "scene_joint", [name], i)
+                    self.note("joint_limits", "fail", "scene_joint", [name], i)
         for i in range(1, len(self.poses)):
             a, b = self.poses[i - 1], self.poses[i]
             dt = self.times[i] - self.times[i - 1]
-            walk = np.hypot(b["x"] - a["x"], b["z"] - a["z"]) / dt
-            turn = max(abs((b[n] - a[n] + np.pi) % (2 * np.pi) - np.pi)
-                       for n in (*body.JOINT_NAMES, "yaw")) / dt
-            if walk > MAX_ROOT_M_S + 1e-9:
-                self.flag("speed", "fail", "root_speed", ["actor"], i, float(walk), MAX_ROOT_M_S, "m/s")
-            if turn > MAX_JOINT_RAD_S + 1e-9:
-                self.flag("speed", "fail", "joint_speed", ["actor"], i, float(turn),
-                          MAX_JOINT_RAD_S, "rad/s")
+            rates = (
+                ("root_speed", np.hypot(b["x"] - a["x"], b["z"] - a["z"]), MAX_ROOT_M_S, "m/s"),
+                # yaw may take the short way round; a limited joint cannot
+                ("joint_speed", max(
+                    abs((b["yaw"] - a["yaw"] + np.pi) % (2 * np.pi) - np.pi),
+                    *(abs(b[n] - a[n]) for n in body.JOINT_NAMES),
+                    *(abs(self.angles[i][n] - self.angles[i - 1][n]) for n in self.scene_joints),
+                    0.0), MAX_JOINT_RAD_S, "rad/s"),
+                ("grip_speed", max(abs(b[n] - a[n]) for n in body.GRIPS), MAX_GRIP_M_S, "m/s"))
+            for reason, travel, limit, units in rates:
+                if travel / dt > limit + 1e-9:
+                    self.note("speed", "fail", reason, ["actor"], i, float(travel / dt), limit, units)
 
     def start(self):
+        """The scene is as compiled and the actor stands where the task says."""
         if self.objects[0] or any(self.angles[0][n] != j.initial for n, j in self.scene_joints.items()):
-            self.flag("initial_state", "fail", "scene_already_changed", ["scene"], 0)
+            self.note("initial_state", "fail", "scene_already_changed", ["scene"], 0)
+        actors = {a.id for a in self.task.actors}
         for fact in self.task.initial:
             subject, _, predicate = fact.partition(".")
-            if predicate.startswith("at_") and subject in self.task_actors():
+            if predicate.startswith("at_") and subject in actors:
                 place = predicate[3:]
-                pose = self.cs.sites.get(place, {}).get("pose")
-                if pose is None:
+                if "pose" not in self.cs.sites.get(place, {}):
+                    self.note("initial_state", "unknown", "place_has_no_pose", [place], 0)
                     continue
                 at = site(self.cs, f"{place}.pose")
                 off = float(np.hypot(self.poses[0]["x"] - at[0], self.poses[0]["z"] - at[2]))
                 if off > 0.05:
-                    self.flag("initial_state", "fail", "not_at_entry", [place], 0, off, 0.05, "m")
+                    self.note("initial_state", "fail", "not_at_entry", [place], 0, off, 0.05, "m")
 
-    def task_actors(self):
-        return {a.id for a in self.task.actors}
+    def handle_of(self, node):
+        return next((s.via for s in self.task.steps if s.target == node and s.via),
+                    self.cs.node(node).parameters.get("task.handle"))
 
     def door_motion(self):
-        """A scene joint moves only while a hand holds its handle."""
+        """A scene joint moves only while a hand holds its handle, at one place on it."""
         for i in range(1, len(self.poses)):
             for name, joint in self.scene_joints.items():
                 if abs(self.angles[i][name] - self.angles[i - 1][name]) < 1e-12:
                     continue
-                handle = next((s.via for s in self.task.steps if s.target == joint.child and s.via),
-                              self.cs.node(joint.child).parameters.get("task.handle"))
+                handle = self.handle_of(joint.child)
                 if handle is None:
-                    self.flag("door_motion", "fail", "no_handle", [name], i)
+                    self.note("door_motion", "fail", "no_handle", [name], i)
                     continue
                 middle = {k: (self.poses[i - 1][k] + v) / 2 for k, v in self.poses[i].items()}
                 angle = {**self.angles[i], name: (self.angles[i - 1][name] + self.angles[i][name]) / 2}
-                checks = ((self.poses[i - 1], self.angles[i - 1]), (middle, angle),
-                          (self.poses[i], self.angles[i]))
+                moments = ((self.poses[i - 1], self.angles[i - 1]), (middle, angle),
+                           (self.poses[i], self.angles[i]))
+                drift = np.inf
                 for hand in ("r", "l"):
-                    far = max(dist(self.grip(p, hand)[0], site(self.cs, f"{handle}.grip", q))
-                              for p, q in checks)
-                    if far <= HOLD_TOLERANCE_M and \
-                            all(self.holds(k, handle, hand)[0] for k in (i - 1, i)):
+                    local = [(np.linalg.inv(world_transforms(self.cs, q)[handle])
+                              @ (*self.grip(p, hand)[0], 1))[:3] for p, q in moments]
+                    slid = max(dist(local[0], x) for x in local[1:])
+                    if slid <= HOLD_TOLERANCE_M and all(
+                            self.holds(p, q, handle, hand)[0] for p, q in (moments[0], moments[2])):
                         break
+                    drift = min(drift, slid)
                 else:
-                    self.flag("door_motion", "fail", "moved_without_a_grip", [name, handle], i,
-                              float(far), HOLD_TOLERANCE_M, "m")
+                    self.note("door_motion", "fail", "moved_without_a_grip", [name, handle], i,
+                              float(drift), HOLD_TOLERANCE_M, "m")
 
     def gripped(self, i):
-        """Nodes each hand's pads may touch during the interval ending at sample i."""
+        """(link, node) pairs where finger pads may rest during the interval ending at i."""
         out = set()
-        for hand in ("r", "l"):
-            for node in {s.via or s.target for s in self.task.steps} | {s.target for s in self.task.steps}:
-                if not self.cs.node(node).collision or "graspable" not in self.cs.node(node).roles:
-                    continue
-                for k in (i - 1, i):
-                    point = self.grip(self.poses[k], hand)[0]
-                    centre, axis, width, half, _ = self.target(node, self.angles[k])
-                    offset = point - centre
-                    along = offset @ axis
-                    if np.linalg.norm(offset - along * axis) <= HOLD_TOLERANCE_M and abs(along) <= half:
+        nodes = {s.via or s.target for s in self.task.steps} | {s.target for s in self.task.steps}
+        for node in nodes:
+            if "graspable" not in self.cs.node(node).roles:
+                continue
+            for k in (i - 1, i):
+                shapes = [c.shape for c in colliders(self.cs, self.angles[k], nodes={node})]
+                for hand in ("r", "l"):
+                    point = g.sphere(self.grip(self.poses[k], hand)[0], 0)
+                    if any(g.distance(point, s) <= HOLD_TOLERANCE_M for s in shapes):
                         out |= {(f"{hand}_{part}", node) for part in HAND_PARTS}
         return out
 
+    def _sweep(self, motion, other, depth, predicate, ids, i):
+        result = g.sweep(motion, other, 0.0, () if depth is None else (g.Window(0, 1, depth),))
+        if result.status != "clear":
+            self.note(predicate, "fail" if result.status == "hit" else "unknown", result.reason,
+                      ids, i, result.clearance, 0.0, "m")
+
     def sweeps(self):
-        moving_nodes = {j.id: subtree(self.cs, j.child) for j in self.cs.scene.joints}
-        carried_by = {n: joint for joint, nodes in moving_nodes.items() for n in nodes}
+        carried_by = {n: j.id for j in self.cs.scene.joints for n in subtree(self.cs, j.child)}
+        floors = {n.id for n in self.cs.scene.nodes if "floor" in n.roles}
         boxes = [c.shape.aabb() for c in self._colliders]
+        open_surfaces = [c for c in self._colliders if not c.solid]
+        parts = {node: subtree(self.cs, node) for node in self.held}
+        # what each held object already touches where it lies
+        resting = {node: {o.node for o in self._colliders if o.node not in parts[node]
+                          and any(g.distance(c.shape, o.shape) <= RESTING_M
+                                  for c in self._colliders if c.node in parts[node])}
+                   for node in self.held}
         hinges = {}
         for joint in self.cs.scene.joints:
             parent = self._transforms[joint.parent]
@@ -360,16 +417,20 @@ class _Run:
         for i in range(1, count) if count > 1 else [0]:
             before = max(i - 1, 0)
             interval = _Interval(self.poses[before], self.poses[i])
-            motions = interval.links()
+            links = interval.links()
             held = {node: h for node, h in self.held.items() if h[0] <= before}
+            carried = {}  # motion name -> (held node, hand, motion)
             for node, (_, hand, relative) in held.items():
-                inverse = np.linalg.inv(self._transforms[node])
-                for n, c in enumerate(x for x in self._colliders if x.node == node):
-                    motions[f"held:{node}:{n}"] = interval.carried(
-                        f"{hand}_wdev", c.shape.moved(inverse), relative)
+                inverse = np.linalg.inv(self._zero[node])
+                for n, c in enumerate(x for x in self._colliders if x.node in parts[node]):
+                    carried[f"{node}:{n}"] = (node, hand, interval.carried(
+                        f"{hand}_wdev", c.shape.moved(inverse), relative))
+            gone = set().union(*(parts[node] for node in held)) if held else set()
             allowed = self.gripped(i) if i else set()
+            moving = [(link, None, m) for link, m in links.items()]
+            moving += [(node, node, m) for node, _, m in carried.values()]
             for c, box in zip(self._colliders, boxes):
-                if c.node in held:
+                if c.node in gone:
                     continue
                 joint = carried_by.get(c.node)
                 if joint is None:
@@ -384,35 +445,53 @@ class _Run:
                     else:
                         other = g.slide(c.shape, axis, q0, q1)
                     box = other.swept_aabb()
-                for link, motion in motions.items():
+                for name, object_of, motion in moving:
                     if not _overlap(motion, *box):
                         continue
                     depth = None
-                    if (link, c.node) in allowed:
-                        depth = FINGER_CONTACT_M
-                    elif c.node == "floor" and link.endswith(("leg", "foot")):
-                        depth = FLOOR_CONTACT_M
-                    elif link.startswith("held:"):
-                        node = link.split(":")[1]
-                        if c.node == self.cs.node(node).parent:
-                            depth = 0.001  # still resting where it was
-                    result = g.sweep(motion, other, 0.0,
-                                     () if depth is None else (g.Window(0, 1, depth),))
-                    if result.status != "clear":
-                        name = link.split(":")[1] if link.startswith("held:") else link
-                        self.flag("collision", "fail" if result.status == "hit" else "unknown",
-                                  result.reason, [name, c.node], i, result.clearance, 0.0, "m")
-            core = ("torso", "head", "l_leg", "r_leg")
-            carried = [(name, link) for name in motions if name.startswith("held:") for link in core]
-            for a, b in body.self_pairs() + carried:
-                if not _overlap(motions[a], *motions[b].swept_aabb()):
-                    continue
-                result = g.sweep(motions[a], motions[b])
-                if result.status != "clear":
-                    self.flag("self_collision", "fail" if result.status == "hit" else "unknown",
-                              result.reason, [a, b], i, result.clearance, 0.0, "m")
+                    if object_of is None:
+                        if (name, c.node) in allowed:
+                            depth = FINGER_CONTACT_M
+                        elif c.node in floors and name.endswith(("leg", "foot")):
+                            depth = FLOOR_CONTACT_M
+                    elif c.node in resting[object_of]:
+                        depth = RESTING_M
+                    self._sweep(motion, other, depth, "collision", [name, c.node], i)
+            if open_surfaces:  # a proxy wholly inside a shell crosses none of its triangles
+                for name, object_of, motion in moving:
+                    for node_id, _, state in _enclosures(
+                            self.cs, self.angles[i], motion.at(0).points.mean(0),
+                            motion.swept_aabb(), open_surfaces):
+                        if node_id not in gone:
+                            self.note("collision", "fail" if state == "inside" else "unknown",
+                                      "enclosed", [name, node_id], i)
+            pairs = [(a, links[a], b, links[b]) for a, b in body.self_pairs()]
+            for name, (node, hand, motion) in carried.items():
+                pads = {f"{hand}_{part}" for part in HAND_PARTS}
+                pairs += [(node, motion, link, m) for link, m in links.items() if link not in pads]
+                pairs += [(node, motion, other, m) for key, (other, _, m) in carried.items()
+                          if other != node and key > name]
+            for a, first, b, second in pairs:
+                if _overlap(first, *second.swept_aabb()):
+                    self._sweep(first, second, None, "self_collision", [a, b], i)
         for element in self.cs.missing_elements:
-            self.flag("collision", "unknown", "element_not_converted", [element], 0)
+            self.note("collision", "unknown", "element_not_converted", [element], 0)
+        self.swings(set().union(*parts.values()) if parts else set())
+
+    def swings(self, carried_away):
+        """The moving part itself, over the range it covered, against the scene."""
+        rest = {name: j.initial for name, j in self.scene_joints.items()}
+        for name in self.scene_joints:
+            values = [a[name] for a in self.angles]
+            if min(values) == max(values):
+                continue
+            _, found = sweep_joint(self.cs, name, min(values), max(values), q=rest)
+            for _, contact in found:
+                if contact.node not in carried_away:
+                    self.note("collision",
+                              "fail" if contact.result.status == "hit" else "unknown",
+                              contact.result.reason or "swing", [name, contact.node],
+                              len(self.times) - 1)
 
     # steps
 
@@ -423,8 +502,35 @@ class _Run:
         return any(g.distance(g.sphere(frames[f"{h}_flex"][1], 0), s) <= body.ARM_REACH_M
                    for h in ("r", "l") for s in shapes)
 
+    def mounted_in(self, node):
+        """The support of `node` and what that is built into."""
+        nodes = {n.id: n for n in self.cs.scene.nodes}
+        out = set()
+        while (node := nodes[node].parent) is not None:
+            out.add(node)
+        return out
+
+    def removed(self, node):
+        """(grasp sample, first sample clear of the volume it was kept in) or None."""
+        start, hand, relative = self.held[node]
+        inverse = np.linalg.inv(self._zero[node])
+        own = [c.shape.moved(inverse) for c in self._colliders if c.node in subtree(self.cs, node)]
+        kept = [c.shape.aabb() for c in self._colliders if c.node in self.mounted_in(node)]
+        low = np.min([b[0] for b in kept], axis=0) if kept else None
+        high = np.max([b[1] for b in kept], axis=0) if kept else None
+        rest = self._transforms[node][:3, 3]
+        for i in range(start, len(self.poses)):
+            matrix = _homogeneous(_chain(self.poses[i])[f"{hand}_wdev"]) @ relative
+            if dist(matrix[:3, 3], rest) < 0.02:
+                continue
+            boxes = [s.moved(matrix).aabb() for s in own]
+            if not kept or all(
+                    ((a > high + 0.002) | (b < low - 0.002)).any() for a, b in boxes):
+                return start, i
+        return None
+
     def happened(self, step, after):
-        """(start sample, done sample) of a step, or the reason the motion does not do it.
+        """(start sample, done sample, how) of a step, or the reason the motion does not do it.
 
         Walking steps only count from `after`, the sample at which the steps before them are done.
         """
@@ -436,11 +542,11 @@ class _Run:
                 at = site(self.cs, f"{node}.pose")
                 for i, pose in enumerate(self.poses[after:], after):
                     if np.hypot(pose["x"] - at[0], pose["z"] - at[2]) <= 0.1:
-                        return i, i
+                        return i, i, "at_pose"
                 return "not_reached"
             for i in range(after, len(self.poses)):
                 if self.reaches(i, node, self.angles[i]):
-                    return i, i
+                    return i, i, "within_arm_length"
             return "not_reached"
         if step.op == "open":
             joint = next((n for n, j in self.scene_joints.items() if j.child == step.target), None)
@@ -450,26 +556,18 @@ class _Run:
             done = next((i for i, v in enumerate(values) if v >= OPEN_MIN_RAD), None)
             if done is None:
                 return "not_opened"
-            start = next(i for i, v in enumerate(values) if v != values[0])
-            return start - 1, done
+            start = next((i for i, v in enumerate(values) if v != values[0]), done)
+            return max(start - 1, 0), done, "open"
         if step.op == "grasp_and_remove":
             node = step.target
+            if self.too_wide_every_way(node):
+                return "object_wider_than_hand"  # no two opposite sides fit between the pads
             if self.target(node, self.angles[0])[2] > body.MAX_APERTURE_M:
-                return "object_wider_than_hand"  # no motion of this hand can close on it
+                return "only_a_vertical_grip_could_fit_and_none_is_modelled"
             if node not in self.held:
                 return "never_grasped"
-            start, hand, relative = self.held[node]
-            support = self.cs.node(node).parent
-            under = [c.shape for c in self._colliders if c.node == support]
-            own = [c.shape.moved(np.linalg.inv(self._transforms[node]))
-                   for c in self._colliders if c.node == node]
-            rest = self._transforms[node][:3, 3]
-            for i in range(start, len(self.poses)):
-                matrix = _homogeneous(_chain(self.poses[i])[f"{hand}_wdev"]) @ relative
-                apart = min(g.distance(s.moved(matrix), u) for s in own for u in under)
-                if apart > 0.002 and np.hypot(*(matrix[:3, 3] - rest)[[0, 2]]) >= 0.1:
-                    return start, i
-            return "not_removed"
+            found = self.removed(node)
+            return (*found, "removed") if found else "not_removed"
         return "op_not_implemented"
 
     def steps(self):
@@ -489,7 +587,7 @@ class _Run:
                     out.append(self.presented(step))
                 out.append((name, status, result, 0))
                 continue
-            start, done = result
+            start, done, how = result
             late = [d for d in step.after if times[d] > start]
             # walking up to something is part of the reach that ends the approach
             if step.op in ("open", "grasp_and_remove"):
@@ -499,16 +597,18 @@ class _Run:
                 continue
             times[step.id] = done
             if step.op == "grasp_and_remove":
-                self.grasp_checks(step, start)
-            out.append((name, "pass", "done", done))
+                self.grasp_checks(step, self.held[step.target][0])
+            out.append((name, "pass", how, done))
         return out
 
     def presented(self, step):
         """For a grip that cannot exist: did the hand get to the object all the same?"""
         for i, pose in enumerate(self.poses):
-            centre = self.target(step.target, self.angles[i])[0]
-            if any(dist(self.grip(pose, h)[0], centre) <= PRESENTED_M for h in ("r", "l")):
-                return (f"hand_at:{step.id}", "pass", "hand_reaches_object", i)
+            shapes = [c.shape for c in colliders(self.cs, self.angles[i], nodes={step.target})]
+            for hand in ("r", "l"):
+                point = g.sphere(self.grip(pose, hand)[0], 0)
+                if any(g.distance(point, s) <= PRESENTED_M for s in shapes):
+                    return (f"hand_at:{step.id}", "pass", "hand_reaches_object", i)
         return (f"hand_at:{step.id}", "unknown", "not_reached", 0)
 
     def grasp_checks(self, step, index):
@@ -519,23 +619,58 @@ class _Run:
                                             ("friction", params.get("friction")),
                                             ("grip_force_n", force)) if value is None]
         if missing:
-            self.flag("grasp_force", "unknown", "missing_" + "_".join(missing), [node], index)
+            self.note("grasp_force", "unknown", "missing_" + "_".join(missing), [node], index)
         else:
             need = params["mass_kg"] * GRAVITY / (2 * params["friction"]) if params["friction"] else np.inf
             have = force[0][1]
-            self.problems.setdefault("grasp_force", (
-                "pass" if need <= have else "fail", "two_pad_friction_bound", [node],
-                self.times[index], float(min(need, 1e9)), float(have), "N"))
+            self.note("grasp_force", "pass" if need <= have else "fail", "two_pad_friction_bound",
+                      [node], index, float(min(need, 1e9)), float(have), "N")
         if node in step.observe:
-            pose = self.poses[index]
-            r, p = _chain(pose)[body.EYE[0]]
-            eye = p + r @ body.EYE[1]
-            blocker = first_blocker(self.cs, eye, self.target(node, self.angles[index])[0],
-                                    q=self.angles[index], ignore={node})
+            self.sight(node, index)
+
+    def sight(self, node, index):
+        """Lines from the eye to the middle, ends and sides of the object."""
+        pose, angles = self.poses[index], self.angles[index]
+        r, p = _chain(pose)[body.EYE[0]]
+        eye = p + r @ body.EYE[1]
+        centre, axis, width, half, _, _ = self.target(node, angles)
+        side = np.cross(axis, centre - eye)
+        side /= np.linalg.norm(side) or 1.0
+        points = [centre] + [centre + v for v in (axis * half * 0.9, -axis * half * 0.9,
+                                                  side * width * 0.45, -side * width * 0.45)]
+        seen, blockers = 0, []
+        for point in points:
+            blocker = first_blocker(self.cs, eye, point, q=angles, ignore={node})
             if blocker == UNCERTAIN:
-                self.flag("visibility", "unknown", "scene_incomplete", [node], index)
-            elif blocker is not None:
-                self.flag("visibility", "fail", "occluded", [node, blocker], index)
+                self.note("visibility", "unknown", "scene_incomplete", [node], index)
+                return
+            seen += blocker is None
+            blockers += [blocker] if blocker else []
+        fraction = seen / len(points)
+        status = "pass" if fraction >= VISIBLE_FRACTION else "fail" if not seen else "unknown"
+        self.note("visibility", status,
+                  {"pass": "in_view", "fail": "occluded", "unknown": "partly_occluded"}[status],
+                  [node, *sorted(set(blockers))], index, fraction, VISIBLE_FRACTION, "1")
+
+    def goals(self):
+        """Do the task's goals hold at the end? Anything not shown is named."""
+        pose, angles = self.poses[-1], self.angles[-1]
+        unmet = []
+        for goal in self.task.goals:
+            subject, _, predicate = goal.partition(".")
+            joint = next((n for n, j in self.scene_joints.items() if j.child == subject), None)
+            if predicate == "open" and joint and angles[joint] >= OPEN_MIN_RAD:
+                continue
+            if predicate == "closed" and joint and abs(angles[joint]) <= 0.01:
+                continue
+            if predicate.startswith("holding_") and predicate[8:] in self.held:
+                continue
+            if predicate.startswith("at_") and "pose" in self.cs.sites.get(predicate[3:], {}):
+                at = site(self.cs, f"{predicate[3:]}.pose")
+                if np.hypot(pose["x"] - at[0], pose["z"] - at[2]) <= 0.1:
+                    continue
+            unmet.append(goal)
+        return unmet
 
 
 def _check(predicate, status, reason, ids, t, measured=None, threshold=None, units="boolean"):
@@ -554,22 +689,25 @@ def verify(record, cs, task, trajectory):
         run.door_motion()
         run.sweeps()
         steps = run.steps()
+        unmet = run.goals()
     except (ValueError, KeyError, TypeError, IndexError, StopIteration, ArithmeticError) as exc:
         return {"status": "error", "checks": [_check("record", "error", str(exc) or type(exc).__name__,
                                                      ["actor"], 0)]}
     checks = []
     end = run.times[-1]
+    still = len(run.times) == 1
     for name in ("initial_state", "joint_limits", "speed", "collision", "self_collision",
-                 "door_motion", "object_motion", "grasp_geometry", "grasp_force", "visibility"):
-        found = run.problems.get(name)
-        if found:
-            checks.append(_check(name, *found))
-        elif name not in ("grasp_geometry", "grasp_force", "visibility"):
-            checks.append(_check(name, "pass", "verified", ["actor"], end))
-        elif run.held and name != "grasp_force":
-            checks.append(_check(name, "pass", "verified", sorted(run.held), end))
+                 "door_motion", "object_motion"):
+        found = run.found.get(name)
+        checks.append(_check(name, *found) if found else
+                      _check(name, "pass", "nothing_moved" if still else "verified", ["actor"], end))
+    # these exist only where something was computed
+    checks += [_check(name, *run.found[name])
+               for name in ("grasp_geometry", "grasp_force", "visibility") if name in run.found]
     for predicate, status, reason, index in steps:
         checks.append(_check(predicate, status, reason, ["actor"], run.times[index]))
+    checks.append(_check("goals", "unknown", "not_shown:" + ",".join(unmet), ["actor"], end) if unmet
+                  else _check("goals", "pass", "hold_at_the_end", ["actor"], end))
     for invariant in task.invariants:
         if invariant != "allowed_contacts_only":  # that one is the two collision checks
             checks.append(_check(invariant, "unknown", "invariant_not_checked", ["actor"], end))

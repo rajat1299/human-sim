@@ -161,19 +161,22 @@ def check_second_task_no_code_change():
     found = statuses(outcome["attempts"][-1])
     assert found["step:go"] == found["step:open"] == "pass"
     assert found["collision"] == found["self_collision"] == found["door_motion"] == "pass"
+    assert found["goals"] == "pass"
     assert outcome["status"] == "unknown", "a synthetic body decides nothing"
     assert recheck(task, outcome)["integrity"] == "valid"
 
 
 def check_reachable_wrist_impossible_grip():
-    """The loading part is 100 mm across; the hand opens to 90 mm. Synthetic hand, real scene."""
+    """The aisle parcel is over 90 mm every way, the most the synthetic hand opens. The hand
+    gets to it without a collision, and no grip exists."""
     from runtime.trial import run_trial
 
-    outcome = run_trial(ROOT / "studies/scenarios/workstation_loading.json")
-    for attempt in outcome["attempts"]:
-        found = statuses(attempt)
-        assert found["hand_at:take"] == "pass" and found["step:take"] == "fail"
-        assert found["collision"] == "pass"
+    outcome = run_trial(ROOT / "studies/scenarios/aisle_parcel.json")
+    assert len(outcome["attempts"]) == 2, "both hands are tried"
+    best = statuses(outcome["attempts"][0])
+    assert best["hand_at:take"] == "pass" and best["step:take"] == "fail"
+    assert best["collision"] == best["self_collision"] == "pass"
+    assert best.get("grasp_geometry") is None, "nothing was ever held"
     assert outcome["status"] != "pass" and outcome["witness"] is None
 
 

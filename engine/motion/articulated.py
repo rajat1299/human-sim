@@ -12,7 +12,7 @@ import numpy as np
 from engine.humans import reduced as body
 from world import geometry as g
 from world.frames import apply, axis_angle, pose
-from world.scene import colliders, site, world_transforms
+from world.scene import colliders, site, subtree, world_transforms
 
 N_ROOT = 3  # x, z, yaw
 INDEX = {name: N_ROOT + i for i, name in enumerate((*body.JOINT_NAMES, *body.GRIPS))}
@@ -23,7 +23,7 @@ REST[[INDEX["r_abd"], INDEX["l_abd"]]] = 0.12
 REST[[INDEX["r_grip"], INDEX["l_grip"]]] = 0.05
 MARGIN = 0.004  # planner clearance, so the continuous check has room to bound motion
 OPEN_APERTURE = 0.07
-WALK_M_S, JOINT_RAD_S = 0.8, 1.2  # authored nominal speeds, not capabilities
+WALK_M_S, JOINT_RAD_S, GRIP_M_S = 0.8, 1.2, 0.15  # authored nominal speeds, not capabilities
 OPEN_ANGLE = 1.6
 ARM = ("flex", "abd", "rot", "elbow", "pron", "wflex", "wdev")
 HANDS = ("r", "l")
@@ -58,6 +58,7 @@ class World:
 
     def __init__(self, cs):
         self.cs = cs
+        self.floors = {n.id for n in cs.scene.nodes if "floor" in n.roles}
         self._moving = {}
 
     def joint_of(self, node):
@@ -79,7 +80,8 @@ class Scene:
 
     def __init__(self, world, angles, touch=(), held=None):
         self.angles, self.touch, self.held = dict(angles), set(touch), held
-        skip = (held[0],) if held else ()
+        skip = subtree(world.cs, held[0]) if held else ()
+        self.floors = world.floors
         self.items = [(c.node, c.shape, c.shape.aabb()) for c in world.colliders(angles, skip)]
 
     def hits(self, q, margin=MARGIN, first=True):
@@ -94,7 +96,7 @@ class Scene:
             box = shape.aabb()
             for node, other, bounds in self.items:
                 kind = link.split(":")[0]
-                if node == "floor" and kind.endswith(("leg", "foot")):
+                if node in self.floors and kind.endswith(("leg", "foot")):
                     continue
                 if (kind, node) in self.touch or not _near(box, bounds, margin):
                     continue
@@ -251,7 +253,15 @@ class Target:
 
 def walk(scene_world, angles, start, goal, radius=0.27, step=0.1):
     """Floor path for a standing footprint, as a list of (x, z). None when there is none."""
-    items = [(c.shape, c.shape.aabb()) for c in scene_world.colliders(angles) if c.node != "floor"]
+    every = scene_world.colliders(angles)
+    items = [(c.shape, c.shape.aabb()) for c in every if c.node not in scene_world.floors]
+    # search the floor there is, or around the two points when the scene has none
+    ground = [c.shape.aabb() for c in every if c.node in scene_world.floors]
+    if ground:
+        low = np.min([b[0] for b in ground], axis=0)[[0, 2]]
+        high = np.max([b[1] for b in ground], axis=0)[[0, 2]]
+    else:
+        low, high = np.minimum(start, goal) - 3, np.maximum(start, goal) + 3
     cache = {}
 
     def free(p):
@@ -290,7 +300,8 @@ def walk(scene_world, angles, start, goal, radius=0.27, step=0.1):
             for dz in (-1, 0, 1):
                 nxt = (node[0] + dx, node[1] + dz)
                 p = (round(nxt[0] * step, 3), round(nxt[1] * step, 3))
-                if abs(p[0]) > 3 or not -0.5 <= p[1] <= 3 or not (dx or dz) or not free(p):
+                if not (dx or dz) or (p < low - step).any() or (p > high + step).any() \
+                        or not free(p):
                     continue
                 new = cost[node] + hypot(dx, dz) * step
                 if new < cost.get(nxt, 1e9):
@@ -541,22 +552,25 @@ def _hold(plan, target, hand, rng, stance_of_grip=None):
 
 
 def _present(plan, target, hand, rng):
-    """Walk to the object and stop with the open hand just short of it."""
-    hint = -_face_normal(plan.cs, target.node, plan.angles)
-    hint = np.array((hint[0], 0.0, hint[1]))
-    for stance in _stances(target.point, -hint[[0, 2]], hand):
+    """Walk to an object the hand cannot span and put the open hand against its near face."""
+    normal = _face_normal(plan.cs, target.node, plan.angles)
+    hint = -np.array((normal[0], 0.0, normal[1]))
+    corners = np.vstack([c.shape.points for c in plan.world.colliders(plan.angles)
+                         if c.node == target.node])
+    # the finger pads reach 22 mm past the grip centre: stop just short of the face
+    goal = target.point - hint * (float(np.max((corners - target.point) @ -hint))
+                                  + 0.022 + MARGIN + 0.002)
+    for stance in _stances(goal, normal, hand):
         for seed in seeds(hand, stance, rng):
             seed[INDEX[f"{hand}_grip"]] = body.MAX_APERTURE_M
-            q, ok = solve(seed, hand, target.point - hint * 0.12, None, hint, free_root=False,
-                          iterations=40)
-            near = np.linalg.norm(frames(q)[f"{hand}_flex"][:3, 3] - target.point)
-            if not ok or near > body.ARM_REACH_M - 0.02 or plan.scene().hits(q):
+            q, ok = solve(seed, hand, goal, None, hint, free_root=False, iterations=40)
+            if not ok or plan.scene().hits(q):
                 continue
             saved = len(plan.states)
             try:
                 plan.move(plan.tucked(plan.q, hand))
                 plan.walk_to(plan.tucked(q, hand))
-                plan.move(q)
+                plan.move(q, via=(plan.tucked(plan.q, hand),))
                 return
             except Failed:
                 del plan.states[saved:]
@@ -614,7 +628,7 @@ def open_door(plan, step, hand, fixed_stance, rng):
     plan.move(plan.tucked(plan.q, hand))
 
 
-def grasp(plan, step, hand, rng, lift=0.03, withdraw=0.18):
+def grasp(plan, step, hand, rng, lift=0.03, withdraw=0.24):
     target = Target(plan.cs, step.target, plan.angles)
     if target.width > body.MAX_APERTURE_M - 0.002:
         # still walk up and put the hand in front of it: reach and grip are separate facts
@@ -624,7 +638,7 @@ def grasp(plan, step, hand, rng, lift=0.03, withdraw=0.18):
     support = plan.cs.node(step.target).parent
     held_matrix = world_transforms(plan.cs, plan.angles)[step.target]
     shapes = [c.shape.moved(np.linalg.inv(held_matrix))
-              for c in plan.world.colliders(plan.angles) if c.node == step.target]
+              for c in plan.world.colliders(plan.angles) if c.node in subtree(plan.cs, step.target)]
     relative = np.linalg.inv(frames(plan.q)[f"{hand}_wdev"]) @ held_matrix
     plan.held = (step.target, hand, relative, shapes)
     plan.states[-1]["held"] = plan.held
@@ -645,6 +659,13 @@ def attempt(cs, task, start_xz, hand, fixed_stance, seed=0):
     """
     rng = np.random.default_rng(seed)
     plan = Plan(cs, start_xz, rng)
+    # the task says where the actor starts, not which way it faces: take a clear one
+    for yaw in (0.0, pi / 2, -pi / 2, pi):
+        plan.states[0]["q"][2] = yaw
+        if not plan.scene().hits(plan.q):
+            break
+    else:
+        plan.states[0]["q"][2] = 0.0
     steps = {s.id: s for s in task.steps}
     order = list(task.witness_order)
     completed, failed, unsupported = [], None, []
@@ -688,7 +709,9 @@ def trajectory(cs, states, trial_key):
         q = state["q"]
         if last is not None:
             turn = [abs(state["angles"][k] - last["angles"][k]) for k in state["angles"]]
+            grips = [INDEX[name] for name in body.GRIPS]
             t += float(max(0.02, np.hypot(*(q[:2] - last["q"][:2])) / WALK_M_S,
+                           np.abs(q[grips] - last["q"][grips]).max() / GRIP_M_S,
                            np.abs(q[2:N_ROOT + len(body.JOINT_NAMES)]
                                   - last["q"][2:N_ROOT + len(body.JOINT_NAMES)]).max() / JOINT_RAD_S,
                            max(turn, default=0) / JOINT_RAD_S))

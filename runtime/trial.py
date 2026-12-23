@@ -11,7 +11,7 @@ from contracts import Outcome, Trajectory
 from contracts.provenance import canonical_digest, evidence_digest, make_trial
 from engine.humans import reduced
 from engine.verify.articulated import verify
-from studies.scenarios.load import load
+from studies.scenarios.load import REGISTRY, Registry, _check_measurements, load
 from tasks import compile_task
 from world.scene import site
 
@@ -19,6 +19,9 @@ from .execution import revision
 
 SCOPE = "kinematic_reduced_body_v1"
 FACT = "fact:"  # solver_config keys for supplied synthetic scene facts
+MEASURED = ("mass_kg", "friction")  # the only facts a caller may supply; geometry is the design's
+# what a re-check cannot establish from a record and its inputs
+NOT_REVERIFIED = ("why the planner stopped", "that the motions came from the planner")
 
 
 def prepare(source, design="base", facts=None):
@@ -37,11 +40,16 @@ def prepare(source, design="base", facts=None):
         raise ValueError("this task declares no designs")
     task = scenario.task
     if facts:
+        for name, value in facts.items():
+            if name.rpartition(".")[2] not in MEASURED or type(value) not in (int, float):
+                raise ValueError(f"only {MEASURED} may be supplied, not {name}={value!r}")
         # measured facts are scene overrides; rebuild with them on top of the design
-        reference = scenario.spec.scene if hasattr(scenario.spec, "scene") else scene.name
-        if not str(reference).startswith("registry://"):
-            raise ValueError("facts need a study that names its scene")
-        scene = world.compile_scene(reference, {**edits, **facts})
+        book = Registry.model_validate_json(REGISTRY.read_text())
+        reference = getattr(scenario.spec, "scene", None) \
+            or book.scenarios[scenario.spec.id]["scene"]
+        entry = book.entries[reference]
+        scene = world.compile_scene(entry.world, {**entry.overrides, **edits, **facts})
+        _check_measurements(scenario.spec.id, scene)
     if facts or scenario.designs:
         task = compile_task(scenario.spec, scene.scene, scene_digest=scene.digest)
     return scenario, scene, task, edits
@@ -56,23 +64,89 @@ def _entry(scene, task):
     raise ValueError("the task does not say where the actor starts")
 
 
-def _reasons(record, task, checks):
-    """Why this can never read `pass`, whatever the geometry showed."""
-    out = ["synthetic_body", "capabilities_unsourced", "dynamics_not_checked",
-           "balance_and_gait_not_modelled"]
-    if record.strength_curves:
-        out.append("synthetic_grip_force")
-    out += [f"{c['predicate']}:{c['reason']}" for c in checks if c["status"] != "pass"]
-    return list(dict.fromkeys(out))
+class _Trial:
+    """Everything about a trial that follows from its inputs alone."""
+
+    def __init__(self, source, design, policy, stances, facts, grip_force_n, seed):
+        scenario, self.scene, self.task, edits = prepare(source, design, facts)
+        spec = scenario.spec
+        policies = {p.id: p for p in getattr(spec, "policies", ())}
+        if policy not in (policies or ("standing",)):
+            raise ValueError(f"unknown policy {policy}")
+        chosen = policies.get(policy)
+        if not stances or set(stances) - {"step", "fixed"}:
+            raise ValueError("stances are 'step' and 'fixed'")
+        record = self.record = reduced.human(grip_force_n)
+        self.facts = dict(facts or {})
+        settings = {"planner": "articulated-v1", "stances": ",".join(stances),
+                    **{FACT + k: v for k, v in self.facts.items()}}
+        if grip_force_n is not None:
+            settings["grip_force_n"] = float(grip_force_n)
+        self.trial = make_trial(
+            input_digest=canonical_digest(spec.model_dump(mode="json", by_alias=True)),
+            scene=self.scene.name, scene_revision=self.scene.digest,
+            base_scene_revision=scenario.scene.digest, design=design, edits=edits, task=spec.id,
+            humans=[record.id], policy=policy, cohort="fixture", draw=0, weight=1.0,
+            cluster=record.id, groups=[f"policy={policy}"], nuisance=None, uncertainty_draw={},
+            seeds={"planner": seed}, fidelity="synthetic_reduced_body", validation_scope=SCOPE,
+            solver_config={**settings, "producer": canonical_digest(revision())},
+            asset_hashes={"scene": self.scene.digest, "task": self.task.digest(),
+                          "humans": {record.id: reduced.digest(record)}})
+        self.unsupported = []
+        if len(self.task.actors) != 1:
+            self.unsupported.append("multiple_actors_not_implemented")
+        if chosen and chosen.device:
+            self.unsupported.append("mobility_device_not_implemented")
+        hands = ("r", "l") if not chosen or "switch_hand" in chosen.strategies else ("r",)
+        self.strategies = [] if self.unsupported else \
+            [(stance, hand) for stance in stances for hand in hands]
+
+    def attempt(self, stance, hand, trajectory, planner_reasons):
+        """Verify one motion and wrap it as a contracts attempt."""
+        report = verify(self.record, self.scene, self.task, trajectory)
+        strategy = f"{stance}/{hand}"
+        key = evidence_digest(self.trial.trial_key, canonical_digest([strategy, trajectory]))
+        checks = [dict(schema="human-sim.check.v1", scope=SCOPE, **check, evidence=key)
+                  for check in report["checks"]]
+        return dict(id=key, strategy=strategy, status=report["status"], reasons=planner_reasons,
+                    trajectory=trajectory, checks=checks)
+
+    def outcome(self, attempts):
+        """The record these attempts support. Always `unknown`: the body is synthetic."""
+        best = max(attempts, key=_score, default=None)
+        reasons = ["synthetic_body", "capabilities_unsourced", "dynamics_not_checked",
+                   "balance_and_gait_not_modelled"]
+        reasons += [f"synthetic_fact:{name}" for name in sorted(self.facts)]
+        if self.record.strength_curves:
+            reasons.append("synthetic_grip_force")
+        if best:
+            reasons += [f"{c['predicate']}:{c['reason']}" for c in best["checks"]
+                        if c["status"] != "pass"] + best["reasons"]
+        data = {"schema": "human-sim.outcome.v1", "trial_key": self.trial.trial_key,
+                "trial": self.trial.model_dump(mode="json", by_alias=True), "status": "unknown",
+                "attempts": attempts, "witness": None, "certificate": None,
+                "reasons": list(dict.fromkeys(reasons + self.unsupported)),
+                "checks": best["checks"] if best else [], "elapsed_s": None, "resources": {},
+                "validation": None}
+        return _record(data)
 
 
-def _attempt_id(trial_key, strategy, trajectory):
-    return evidence_digest(trial_key, canonical_digest([strategy, trajectory]))
+def _record(data):
+    """An outcome in the one form that is written and compared."""
+    return Outcome.model_validate_json(json.dumps(data, allow_nan=False)).model_dump(
+        mode="json", by_alias=True)
 
 
-def _checks(attempt_id, found):
-    return [dict(schema="human-sim.check.v1", scope=SCOPE, **check, evidence=attempt_id)
-            for check in found]
+def _score(attempt):
+    """Most verified steps first, then nothing failed. Ties keep the earlier attempt."""
+    done = sum(c["status"] == "pass" and c["predicate"].startswith("step:")
+               for c in attempt["checks"])
+    return done, not any(c["status"] == "fail" for c in attempt["checks"])
+
+
+def _finished(attempt):
+    """Nothing failed and the planner got as far as it can: no further attempt is made."""
+    return not attempt["reasons"] and _score(attempt)[1]
 
 
 def run_trial(source, *, design="base", policy="standing", stances=("step",), facts=None,
@@ -85,111 +159,71 @@ def run_trial(source, *, design="base", policy="standing", stances=("step",), fa
     """
     from engine.motion import articulated as planner
 
-    scenario, scene, task, edits = prepare(source, design, facts)
-    spec = scenario.spec
-    policies = {p.id: p for p in getattr(spec, "policies", ())}
-    if policies and policy not in policies:
-        raise ValueError(f"unknown policy {policy}")
-    chosen = policies.get(policy)
-    record = reduced.human(grip_force_n)
-    settings = {"planner": "articulated-v1", "stances": ",".join(stances),
-                **{FACT + k: v for k, v in (facts or {}).items()}}
-    if grip_force_n is not None:
-        settings["grip_force_n"] = float(grip_force_n)
-    base = scenario.scene.digest
-    trial = make_trial(
-        input_digest=canonical_digest(spec.model_dump(mode="json", by_alias=True)),
-        scene=scene.name, scene_revision=scene.digest, base_scene_revision=base,
-        design=design, edits=edits, task=spec.id, humans=[record.id], policy=policy,
-        cohort="fixture", draw=0, weight=1.0, cluster=record.id, groups=[f"policy={policy}"],
-        nuisance=None, uncertainty_draw={}, seeds={"planner": seed},
-        fidelity="synthetic_reduced_body", validation_scope=SCOPE,
-        solver_config={**settings, "producer": canonical_digest(revision())},
-        asset_hashes={"scene": scene.digest, "task": task.digest(),
-                      "humans": {record.id: reduced.digest(record)}})
+    run = _Trial(source, design, policy, tuple(dict.fromkeys(stances)), facts, grip_force_n, seed)
+    attempts = []
+    for stance, hand in run.strategies:
+        plan = planner.attempt(run.scene, run.task, _entry(run.scene, run.task), hand,
+                               stance == "fixed", seed)
+        trajectory = Trajectory.model_validate_json(json.dumps(planner.trajectory(
+            run.scene, plan["states"], run.trial.trial_key))).model_dump(mode="json", by_alias=True)
+        failed = plan["failed"]
+        attempts.append(run.attempt(stance, hand, trajectory,
+                                    [f"planner:{failed[0]}:{failed[1]}"] if failed else []))
+        if _finished(attempts[-1]):
+            break
+    return run.outcome(attempts)
 
-    unsupported = []
-    if len(task.actors) != 1:
-        unsupported.append("multiple_actors_not_implemented")
-    if chosen and chosen.device:
-        unsupported.append("mobility_device_not_implemented")
-    attempts, best, best_score = [], None, None
-    hands = ("r", "l") if not chosen or "switch_hand" in chosen.strategies else ("r",)
-    for stance in () if unsupported else stances:
-        for hand in hands:
-            plan = planner.attempt(scene, task, _entry(scene, task), hand, stance == "fixed", seed)
-            trajectory = Trajectory.model_validate_json(json.dumps(planner.trajectory(
-                scene, plan["states"], trial.trial_key))).model_dump(mode="json", by_alias=True)
-            report = verify(record, scene, task, trajectory)
-            failed = plan["failed"]
-            reasons = [f"planner:{failed[0]}:{failed[1]}"] if failed else []
-            strategy = f"{stance}/{hand}"
-            key = _attempt_id(trial.trial_key, strategy, trajectory)
-            attempts.append(dict(id=key, strategy=strategy, status=report["status"],
-                                 reasons=reasons, trajectory=trajectory,
-                                 checks=_checks(key, report["checks"])))
-            done = sum(c["status"] == "pass" and c["predicate"].startswith("step:")
-                       for c in report["checks"])
-            score = (not any(c["status"] == "fail" for c in report["checks"]), done)
-            if best_score is None or score > best_score:
-                best, best_score = (report, attempts[-1]), score
-            if score[0] and not failed:
-                break
-        else:
-            continue
-        break
 
-    found = best[0]["checks"] if best else []
-    reasons = _reasons(record, task, found) + unsupported
-    if best:
-        reasons += best[1]["reasons"]
-    data = {"schema": "human-sim.outcome.v1", "trial_key": trial.trial_key,
-            "trial": trial.model_dump(mode="json"), "status": "unknown", "attempts": attempts,
-            "witness": None, "certificate": None, "reasons": reasons,
-            "checks": best[1]["checks"] if best else [], "elapsed_s": None, "resources": {},
-            "validation": None}
-    return Outcome.model_validate_json(json.dumps(data, allow_nan=False)).model_dump(mode="json")
+def _strategy_shown(stance, hand, trajectory, scene):
+    """Does the motion contradict its label? The hand that opened or closed must include the
+    named one, and a fixed stance keeps its root while a scene joint moves."""
+    samples = trajectory["samples"]
+    used = {h for h in ("r", "l")
+            if len({s["joints"][f"actor/{h}_grip"][0] for s in samples}) > 1}
+    if used and hand not in used:
+        return False
+    joints = [j.id for j in scene.scene.joints]
+    return stance != "fixed" or all(
+        a["roots"] == b["roots"] for a, b in zip(samples, samples[1:])
+        if any(a["joints"].get(j) != b["joints"].get(j) for j in joints))
 
 
 def recheck(source, outcome):
-    """Re-verify every recorded trajectory. The planner is not imported.
+    """Rebuild the record from the inputs and its recorded motions. The planner is not imported.
 
-    Raises when the record was made from other inputs or its checks do not reproduce.
+    Raises when the inputs differ or anything but the motions and the planner's reasons
+    for stopping does not come out the same.
     """
-    outcome = Outcome.model_validate_json(json.dumps(outcome))
-    trial = outcome.trial
-    config = trial.solver_config
+    given = _record(outcome)
+    trial = given["trial"]
+    config = trial["solver_config"]
     facts = {k[len(FACT):]: v for k, v in config.items() if k.startswith(FACT)}
-    scenario, scene, task, edits = prepare(source, trial.design, facts)
-    record = reduced.human(config.get("grip_force_n"))
-    if (trial.input_digest != canonical_digest(scenario.spec.model_dump(mode="json", by_alias=True))
-            or trial.scene_revision != scene.digest or trial.edits != edits
-            or trial.base_scene_revision != scenario.scene.digest
-            or trial.asset_hashes.task != task.digest()
-            or trial.asset_hashes.humans != {record.id: reduced.digest(record)}):
-        raise ValueError("outcome was made from different inputs")
-    if config.get("producer") != canonical_digest(revision()):
-        raise ValueError("producer revision mismatch")
-    if outcome.status != "unknown" or outcome.validation is not None:
-        raise ValueError("a synthetic-body trial cannot be decisive")
-    recorded = []
-    for attempt in outcome.attempts:
-        trajectory = attempt.trajectory.model_dump(mode="json", by_alias=True)
-        report = verify(record, scene, task, trajectory)
-        key = _attempt_id(trial.trial_key, attempt.strategy, trajectory)
-        if attempt.id != key:
-            raise ValueError(f"attempt {attempt.strategy} is not the recorded motion")
-        expected = _checks(key, report["checks"])
-        given = [c.model_dump(mode="json", by_alias=True) for c in attempt.checks]
-        if attempt.status != report["status"] or \
-                json.dumps(given, sort_keys=True) != json.dumps(
-                    json.loads(json.dumps(expected)), sort_keys=True):
-            raise ValueError(f"checks do not reproduce for {attempt.strategy}")
-        recorded.append(given)
-    if outcome.checks and [c.model_dump(mode="json", by_alias=True) for c in outcome.checks] \
-            not in recorded:
-        raise ValueError("outcome checks belong to no attempt")
-    return {"integrity": "valid", "scope": SCOPE, "attempts": len(outcome.attempts)}
+    run = _Trial(source, trial["design"], trial["policy"],
+                 tuple(str(config.get("stances", "")).split(",")), facts,
+                 config.get("grip_force_n"), trial["seeds"].get("planner", 0))
+    if trial != _record(run.outcome([]))["trial"]:
+        raise ValueError("the trial was made from different inputs or code")
+    attempts = []
+    for attempt in given["attempts"]:
+        if len(attempts) >= len(run.strategies) or (attempts and _finished(attempts[-1])):
+            raise ValueError("more attempts than the trial makes")
+        stance, hand = run.strategies[len(attempts)]
+        if attempt["trajectory"] is None:
+            raise ValueError(f"attempt {attempt['strategy']} records no motion")
+        if any(not r.startswith("planner:") for r in attempt["reasons"]):
+            raise ValueError("unsupported attempt reason")
+        attempts.append(run.attempt(stance, hand, attempt["trajectory"], attempt["reasons"]))
+        if not _strategy_shown(stance, hand, attempt["trajectory"], run.scene):
+            raise ValueError(f"the motion is not a {stance}/{hand} attempt")
+    if len(attempts) < len(run.strategies) and not (attempts and _finished(attempts[-1])):
+        raise ValueError("attempts are missing")
+    expected = run.outcome(attempts)
+    wrong = sorted(k for k in expected if json.dumps(expected[k], sort_keys=True)
+                   != json.dumps(given.get(k), sort_keys=True))
+    if wrong:
+        raise ValueError(f"the record does not reproduce: {wrong}")
+    return {"integrity": "valid", "scope": SCOPE, "attempts": len(attempts),
+            "not_reverified": list(NOT_REVERIFIED)}
 
 
 def write(outcome, path):
