@@ -120,3 +120,66 @@ def test_service_and_project_isolation(tmp_path):
         http.headers["Authorization"] = "Bearer b"
         assert http.get(f"/runs/{run}").status_code == 404
         assert http.get("/witnesses/" + rows[0]["witness_id"]).status_code == 404
+
+
+@pytest.mark.parametrize("field,bogus", [
+    ("scope", "observed_humans"), ("validation", "validated"),
+    ("pair", "other"), ("policy", "other"), ("schema", "human-sim.fixture.v99"),
+])
+def test_rehashed_diagnostic_cannot_change_scope_or_identity(tmp_path, field, bogus):
+    from runtime.store import digest
+    data = evaluate(read())
+    if field == "schema":
+        data["input"][field] = bogus
+        data["source"] = digest(data["input"])
+    elif field in {"pair", "policy"}:
+        for row in data["outcomes"]:
+            row[field] = bogus
+    else:
+        data[field] = bogus
+    save(tmp_path, serialize(data))
+    with pytest.raises(ValueError):
+        verify(tmp_path)
+
+
+@pytest.mark.parametrize("field,bogus", [("fixed", "false"), ("radius_m", -1)])
+def test_rehashed_invalid_exclusion(tmp_path, field, bogus):
+    from runtime.store import digest
+    data = scenario("fixed")
+    data["input"]["actors"][0][field] = bogus
+    data["source"] = data["outcomes"][0]["pair"] = digest(data["input"])
+    save(tmp_path, serialize(data))
+    with pytest.raises(ValueError):
+        verify(tmp_path)
+
+
+def test_rehashed_attempt_check_rejected(tmp_path):
+    data = scenario("blocked")
+    data["outcomes"][0]["evidence"]["attempts"][0]["check"]["violations"] = []
+    save(tmp_path, serialize(data))
+    with pytest.raises(ValueError):
+        verify(tmp_path)
+
+
+def test_unpaired_study_cannot_claim_paired_transitions():
+    from runtime.execution import optimize
+    raw = read("experiment")
+    raw["population"].update(pair_across_designs=False, identities=1)
+    study = evaluate(raw)
+    assert len({row["pair"] for row in study["outcomes"]}) == len(study["outcomes"])
+    with pytest.raises(ValueError, match="paired cohorts"):
+        compare(study, study)
+    assert "paired" not in optimize(study)["optimization"]
+
+
+@pytest.mark.parametrize("field,bogus", [
+    ("unresolved", []), ("reason", "observed"), ("feasible_mass_bounds", [1, 1]),
+])
+def test_rehashed_registry_claim_rejected(tmp_path, field, bogus):
+    raw = read("experiment")
+    raw["population"]["identities"] = 1
+    result = evaluate(raw)
+    result[field] = bogus
+    save(tmp_path, result)
+    with pytest.raises(ValueError):
+        verify(tmp_path)

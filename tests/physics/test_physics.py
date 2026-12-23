@@ -86,3 +86,26 @@ def test_rest_reduces_modeled_fatigue():
                   dict(source="synthetic", fatigue_per_s=.1, recovery_per_s=.2))
     a, b, c = out["fatigue"]
     assert a < b and c < b and out["comfort"] is None
+
+
+def test_filter_actuator_requires_all_activation_samples():
+    mj = pytest.importorskip("mujoco")
+    model = mj.MjModel.from_xml_string("""
+    <mujoco>
+      <worldbody><body>
+        <joint type="slide" axis="1 0 0" name="x"/>
+        <geom type="sphere" size=".1" mass="2"/>
+      </body></worldbody>
+      <actuator><general joint="x" dyntype="filter" dynprm=".1"/></actuator>
+    </mujoco>""")
+    samples = [dict(t=t, qpos=[0], qvel=[0], ctrl=[0], act=[0]) for t in (0, .1, .2)]
+    assert replay(model, samples)["status"] == "pass"
+    samples[1]["act"] = [.1]
+    result = replay(model, samples)
+    assert result["status"] == "fail"
+    assert result["fine"]["peak_activation_error"] == pytest.approx(.1)
+    samples[1]["act"] = [0]
+    samples[-1]["act"] = [float("nan")]
+    assert replay(model, samples)["status"] == "error"
+    del samples[-1]["act"]
+    assert replay(model, samples)["status"] == "error"

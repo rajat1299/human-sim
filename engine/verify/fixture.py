@@ -1,6 +1,7 @@
 """Check fixed-shoulder witnesses using link geometry, without invoking IK."""
-from math import acos, degrees, dist, isfinite, radians
+from math import acos, degrees, dist, radians
 
+from .domain import finite_number, vector
 from .geometry import first_hit, lerp, segment_box
 
 
@@ -37,8 +38,8 @@ def sight(s):
 
 def check_pose(s, elbow, wrist):
     shoulder = s["shoulder"]
-    if not all(isfinite(x) for x in [*wrist, *elbow]):
-        raise ValueError("nonfinite pose")
+    vector(wrist)
+    vector(elbow)
     upper, lower = dist(shoulder, elbow), dist(elbow, wrist)
     if (abs(upper - s["a"]) > 1e-9 or abs(lower - s["b"]) > 1e-9
             or dist(wrist, s["wrist"]) > s["tolerance"] + 1e-12
@@ -65,26 +66,47 @@ def check_pose(s, elbow, wrist):
                 nearest_axis_point_m=nearest, clearance_margin_m=gap - s["clearance"])
 
 
+def _same(actual, expected):
+    if isinstance(expected, list):
+        return (isinstance(actual, list) and len(actual) == len(expected)
+                and all(_same(x, y) for x, y in zip(actual, expected)))
+    if isinstance(expected, dict):
+        return (isinstance(actual, dict) and actual.keys() == expected.keys()
+                and all(_same(actual[k], v) for k, v in expected.items()))
+    if type(expected) in (float, int):
+        return finite_number(actual) and actual == expected
+    return actual == expected
+
+
 def verify_fixture(raw, result):
     """Recompute recorded endpoint witnesses, exclusions and visibility."""
     issues = []
+    if not isinstance(result, dict):
+        return {"status": "fail", "violations": ["invalid_result"]}
     if set(result) != {v["id"] for v in raw["variants"]}:
         issues.append("variant_ids")
     for variant in raw["variants"]:
         key = variant["id"]
         s, row = scene(raw, variant), result.get(key, {})
-        margin = s["a"] + s["b"] - dist(s["shoulder"], s["wrist"])
+        if not isinstance(row, dict):
+            issues.append(f"{key}.invalid_row")
+            continue
+        distance = dist(s["shoulder"], s["wrist"])
+        margin = s["a"] + s["b"] - distance
         expected = dict(**sight(s), outer_margin_mm=round(margin * 1000, 4))
-        if any(row.get(k) != value for k, value in expected.items()):
+        expected.update(shoulder_m=s["shoulder"], target_m=s["wrist"], distance_m=distance,
+                        arm_length_m=s["a"] + s["b"], scope="fixed_planar_endpoint")
+        if any(k not in row or not _same(row[k], value) for k, value in expected.items()):
             issues.append(f"{key}.geometry")
         if row.get("reach") == "pass":
             try:
                 pose = check_pose(s, row["witness"]["elbow_m"], row["witness"]["wrist_m"])
                 elbow = [round(x * 1000, 4) for x in pose["elbow_m"]]
-                if (pose != row["witness"] or pose["status"] != "pass"
-                        or row["witness_elbow_mm"] != elbow or row["flexion_deg"] != pose["flexion_deg"]):
+                if (not _same(row["witness"], pose) or pose["status"] != "pass"
+                        or not _same(row["witness_elbow_mm"], elbow)
+                        or not _same(row["flexion_deg"], pose["flexion_deg"])):
                     issues.append(f"{key}.pose")
-            except (KeyError, TypeError, ValueError, IndexError):
+            except (KeyError, TypeError, ValueError, IndexError, ArithmeticError):
                 issues.append(f"{key}.pose")
         elif row.get("reach") == "fail":
             inner = abs(s["a"] - s["b"]) - dist(s["shoulder"], s["wrist"])

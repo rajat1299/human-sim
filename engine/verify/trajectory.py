@@ -6,7 +6,7 @@ This checker makes no claim about gait, balance, forces or skin surfaces.
 from itertools import combinations
 from math import cos, dist, hypot, isfinite, sin
 
-from .domain import validate_trial
+from .domain import finite_number, validate_trial, vector
 from .geometry import lerp, segment_box
 
 EPS = 1e-9
@@ -63,19 +63,23 @@ def _validate(trial, trajectory):
     if trajectory["schema"] != "human-sim.trajectory.v1" or trajectory["trial_key"] != trial["id"]:
         raise ValueError("trajectory identity")
     samples = trajectory["samples"]
+    if not isinstance(samples, list):
+        raise ValueError("invalid samples")
     ids = {a["id"] for a in trial["actors"]}
     if (not ids or len(ids) != len(trial["actors"]) or len(samples) < 2
             or samples[0]["t"] != 0 or samples[-1]["t"] > trial["deadline_s"]):
         raise ValueError("invalid actors or time range")
     for sample in samples:
-        if set(sample["roots"]) != ids or set(sample["controls"]) != ids or not isfinite(sample["t"]):
+        if (not isinstance(sample["roots"], dict) or not isinstance(sample["controls"], dict)
+                or set(sample["roots"]) != ids or set(sample["controls"]) != ids
+                or not finite_number(sample["t"])):
             raise ValueError("incomplete sample")
         for name, root in sample["roots"].items():
+            vector(root["rotation"], 4)
             if root["rotation"] != [0, 0, 0, 1]:
                 raise ValueError("unsupported orientation")
             for v in (root["translation"], sample["controls"][name]):
-                if len(v) != 3 or not all(isfinite(x) for x in v):
-                    raise ValueError("invalid vector")
+                vector(v)
     if any(v != ZERO for v in samples[-1]["controls"].values()):
         raise ValueError("missing terminal stop")
 

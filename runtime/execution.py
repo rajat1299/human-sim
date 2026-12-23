@@ -13,6 +13,7 @@ from contracts import Experiment, Fixture, Outcome
 from .store import digest, encode, publish
 
 SCHEMA = "human-sim.run.v1"
+FIXTURE_SCOPE = "fixed_stance_wrist_and_point_visibility"
 STATES = ("pass", "fail", "unknown", "error")
 
 
@@ -80,7 +81,7 @@ def evaluate(raw):
               "validation": "unvalidated"}
     if isinstance(model, Fixture):
         from engine.motion.diagnostic import evaluate_fixture
-        result["scope"] = "fixed_stance_wrist_and_point_visibility"
+        result["scope"] = FIXTURE_SCOPE
         for name, evidence in evaluate_fixture(raw).items():
             status = "pass" if evidence["reach"] == evidence["sight"] == "pass" else (
                 "fail" if "fail" in (evidence["reach"], evidence["sight"]) else "unknown")
@@ -94,13 +95,18 @@ def evaluate(raw):
             for policy in model.policies:
                 pair = digest([task, model.seed, identity, policy.id])
                 for design in model.designs:
-                    rows.append({"design": design.id, "pair": pair, "identity": identity,
+                    trial_pair = pair if model.population.pair_across_designs else digest([pair, design.id])
+                    rows.append({"design": design.id, "pair": trial_pair, "identity": identity,
                                  "policy": policy.id, "status": "unknown",
                                  "reason": "registry_unavailable"})
     return serialize(result)
 
 
 def fixed_exclusion(trial):
+    from engine.verify.domain import validate_trial
+    validate_trial(trial)
+    if any(type(actor.get("fixed", False)) is not bool for actor in trial["actors"]):
+        raise ValueError("fixed must be boolean")
     for actor in trial["actors"]:
         margin = actor.get("goal_radius_m", 0) - dist(actor["start"], actor["goal"])
         if actor.get("fixed") and margin < -1e-9:
@@ -150,40 +156,87 @@ def replay(path):
     return result
 
 
+def verify_motion(trial, row):
+    from engine.verify import verify as check
+
+    certificate = fixed_exclusion(trial)
+    if row["pair"] != digest(trial) or row["design"] != trial["id"]:
+        raise ValueError("motion identity mismatch")
+    evidence = row["evidence"]
+    if certificate != evidence["certificate"]:
+        raise ValueError("invalid exclusion")
+    attempts = evidence["attempts"]
+    if len(attempts) > trial.get("budget", 64) or (certificate and attempts):
+        raise ValueError("invalid attempt count")
+    passes = []
+    for attempt in attempts:
+        trajectory = attempt["trajectory"]
+        end = trajectory["samples"][-1]["t"]
+        if end > trial["deadline_s"]:
+            report = {"status": "fail", "violations": [{"reason": "deadline"}]}
+        else:
+            report = check(trial, trajectory)
+        if (report["status"] == "error" or report != attempt["check"]
+                or end != attempt["duration_s"]):
+            raise ValueError("attempt evidence mismatch")
+        if report["status"] == "pass":
+            passes.append(trajectory)
+    motion = evidence["trajectory"]
+    if motion is None:
+        if passes or evidence["verification"] is not None:
+            raise ValueError("unreported witness")
+        if row["status"] != ("fail" if certificate else "unknown"):
+            raise ValueError("missing witness")
+        reasons = {certificate["reason"]} if certificate else {"no_verified_route", "budget_exhausted"}
+        if row["reason"] not in reasons:
+            raise ValueError("unsupported outcome reason")
+    else:
+        report = check(trial, motion)
+        if (certificate or motion not in passes or report != evidence["verification"]
+                or report["status"] != "pass" or row["status"] != "pass" or row["reason"] != "pass"):
+            raise ValueError("witness rejected")
+
+
 def verify(path):
     result = replay(path)
     rows = result["outcomes"]
+    scope = result["scope"]
+    if result.get("validation") != "unvalidated":
+        raise ValueError("unsupported validation claim")
     if any(r.get("outcome") != record(result, r) for r in rows):
         raise ValueError("outcome mismatch")
-    if result["scope"] == "synthetic_motion":
-        from engine.verify import verify as check
+    if scope == "synthetic_motion":
         row, = rows
-        motion = row["evidence"]["trajectory"]
-        if motion is None:
-            certificate = fixed_exclusion(result["input"])
-            if certificate != row["evidence"]["certificate"]:
-                raise ValueError("invalid exclusion")
-            if row["status"] != ("fail" if certificate else "unknown"):
-                raise ValueError("missing witness")
-        else:
-            report = check(result["input"], motion)
-            if report != row["evidence"]["verification"] or report["status"] != "pass" or row["status"] != "pass":
-                raise ValueError("witness rejected")
-    elif result["scope"] == "full_task":
+        verify_motion(result["input"], row)
+    elif scope == "full_task":
+        if not isinstance(validate(result["input"]), Experiment):
+            raise ValueError("expected an experiment")
         expected = evaluate(result["input"])
-        if rows != expected["outcomes"]:
+        if any(result.get(k) != v for k, v in expected.items()):
             raise ValueError("ledger mismatch")
-    else:
+    elif scope == FIXTURE_SCOPE:
         from engine.verify.fixture import verify_fixture
+        model = validate(result["input"])
+        if not isinstance(model, Fixture):
+            raise ValueError("expected a diagnostic fixture")
+        pair = digest([model.body.model_dump(), model.policy.model_dump()])
+        if [r["design"] for r in rows] != [variant.id for variant in model.variants]:
+            raise ValueError("fixture variant mismatch")
+        if any(r["pair"] != pair or r["policy"] != model.policy.id for r in rows):
+            raise ValueError("fixture identity mismatch")
         evidence = {r["design"]: r["evidence"] for r in rows}
         report = verify_fixture(result["input"], evidence)
-        if report["status"] != "pass" or len(rows) != len(evidence):
+        if report["status"] != "pass":
             raise ValueError(f"fixture rejected: {report['violations']}")
         for row in rows:
             checks = [row["evidence"][k] for k in ("reach", "sight")]
             status = "fail" if "fail" in checks else "unknown" if "unknown" in checks else "pass"
             if row["status"] != status:
                 raise ValueError("diagnostic status mismatch")
+    else:
+        raise ValueError("unsupported verification scope")
+    if "optimization" in result and result["optimization"] != optimize(result)["optimization"]:
+        raise ValueError("unsupported optimization claim")
     return {"integrity": "valid", "scope": result["scope"],
             "verified_witnesses": sum(r["status"] == "pass" for r in rows),
             "counts": dict(Counter(r["status"] for r in rows))}
@@ -192,6 +245,9 @@ def verify(path):
 def compare(a, b):
     if a["scope"] != b["scope"]:
         raise ValueError("scope mismatch")
+    if a["scope"] == "full_task" and any(
+            not run["input"]["population"]["pair_across_designs"] for run in (a, b)):
+        raise ValueError("paired comparison requires paired cohorts")
     base = a["outcomes"][0]["design"]
     before = {r["pair"]: r for r in a["outcomes"] if r["design"] == base}
     reports = {}
@@ -214,6 +270,9 @@ def compare(a, b):
 
 
 def optimize(result):
+    if result["scope"] == "full_task" and not result["input"]["population"]["pair_across_designs"]:
+        return {**result, "optimization": {"status": "unknown", "pareto_set": [],
+                "reason": "paired optimization requires paired cohorts"}}
     return {**result, "optimization": {"status": "unknown", "pareto_set": [],
             "reason": "missing validated task outcomes, costs and edit constraints",
             "paired": compare(result, result)}}

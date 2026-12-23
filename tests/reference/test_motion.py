@@ -106,3 +106,68 @@ def test_boundary_and_budget():
     assert verify(cases["fixed"], trajectory)["status"] == "fail"
     trajectory["samples"][1]["t"] = 0
     assert verify(cases["fixed"], trajectory)["status"] == "error"
+
+
+@pytest.mark.parametrize("field", ["rotation", "translation", "controls", "t"])
+def test_boolean_is_not_a_recorded_number(field):
+    trial = scenarios()["step"]
+    track = plan(trial)["trajectory"]
+    sample = track["samples"][0]
+    if field == "t":
+        sample["t"] = False
+    elif field == "controls":
+        sample["controls"]["shoulder"][0] = True
+    else:
+        sample["roots"]["shoulder"][field][0] = False
+    assert verify(trial, track)["status"] == "error"
+
+
+@pytest.mark.parametrize("bad", [
+    {"id": 1}, {"id": " "}, {"fixed": "false"}, {"fixed": 1}, {"speed_m_s": False},
+    {"radius_m": -.01}, {"goal": [1, 2]}, {"start": [0, False, 0]},
+    {"parts": [{"id": 0, "offset_m": [0, 0, 0], "radius_m": .1}]},
+    {"parts": [{"id": "shoe", "offset_m": [0, 0, 0], "radius_m": .1}] * 2},
+])
+def test_invalid_actor_cannot_generate_exclusion(bad):
+    trial = scenarios()["fixed"]
+    trial["actors"][0].update(bad)
+    assert plan(trial)["status"] == "error"
+
+
+@pytest.mark.parametrize("angle", ["initial_rad", "omega_rad_s"])
+def test_door_rejects_boolean_angle(angle):
+    trial = scenarios()["door"]
+    trial["doors"][0][angle] = True
+    assert plan(trial)["status"] == "error"
+
+
+@pytest.mark.parametrize("key,value", [
+    ("distance_m", .01), ("arm_length_m", .2), ("target_m", [False, 1.75, .2]),
+    ("shoulder_m", [0, 1., 1.]), ("scope", "whole_body"),
+])
+def test_reject_false_geometry(key, value):
+    raw = kitchen()
+    result = evaluate_fixture(raw)
+    result["lower"][key] = value
+    assert verify_fixture(raw, result)["status"] == "fail"
+
+
+@pytest.mark.parametrize("point", [[0], [0, 0, 0, 0], [False, 1., .5], None])
+def test_reject_malformed_witness(point):
+    raw = kitchen()
+    result = evaluate_fixture(raw)
+    result["lower"]["witness"]["elbow_m"] = point
+    assert verify_fixture(raw, result)["status"] == "fail"
+
+
+def test_inner_exclusion_and_outer_tangency():
+    raw = kitchen()
+    raw["wrist"] = [0, 1450, 699]
+    result = evaluate_fixture(raw)
+    assert result["base"]["reason"] == "inside_inner_bound"
+    assert verify_fixture(raw, result)["status"] == "pass"
+    raw["wrist"] = [0, 2100, 700]
+    result = evaluate_fixture(raw)
+    assert result["base"]["reach"] == "pass"
+    assert result["base"]["outer_margin_mm"] == 0.
+    assert verify_fixture(raw, result)["status"] == "pass"
