@@ -696,6 +696,23 @@
             "$ref": "#/$defs/Stat"
           },
           "type": "array"
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "enum": [
+                "regression",
+                "unresolved",
+                "no_regression",
+                "error"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -703,6 +720,54 @@
         "candidate"
       ],
       "title": "Comparison",
+      "type": "object"
+    },
+    "DesignSearch": {
+      "additionalProperties": false,
+      "description": "What a design search recorded. The studio neither runs nor confirms it.",
+      "properties": {
+        "decision": {
+          "enum": [
+            "recommend",
+            "tradeoffs",
+            "abstain"
+          ],
+          "type": "string"
+        },
+        "recommended": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/Proposal"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "recommended",
+        "reasons",
+        "scope",
+        "candidates"
+      ],
+      "title": "DesignSearch",
       "type": "object"
     },
     "Experiment": {
@@ -1245,6 +1310,74 @@
       "title": "Population",
       "type": "object"
     },
+    "Proposal": {
+      "additionalProperties": false,
+      "description": "One candidate edit in a design search record.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "edits": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array",
+            "items": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            ],
+            "additionalItems": false
+          },
+          "type": "array"
+        },
+        "constraints": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Constraints",
+          "type": "object"
+        },
+        "change_lower": {
+          "type": "number"
+        },
+        "change_upper": {
+          "type": "number"
+        },
+        "lost": {
+          "type": "number"
+        },
+        "on_front": {
+          "type": "boolean"
+        },
+        "confirmed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "edits",
+        "constraints",
+        "change_lower",
+        "change_upper",
+        "lost",
+        "on_front",
+        "confirmed"
+      ],
+      "title": "Proposal",
+      "type": "object"
+    },
     "Run": {
       "additionalProperties": false,
       "properties": {
@@ -1718,6 +1851,17 @@
         "$ref": "#/$defs/Comparison"
       },
       "type": "array"
+    },
+    "search": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DesignSearch"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     }
   },
   "required": [

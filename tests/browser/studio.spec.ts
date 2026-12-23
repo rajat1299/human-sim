@@ -411,6 +411,16 @@ test.describe("invented test data", () => {
     await expect(page.locator("#recommendation")).toHaveText("Claimed by this run, not confirmed: Lower is certified safe.");
   });
 
+  test("shows a design search record as an unconfirmed claim from another file", async ({ page }) => {
+    const record = page.locator("#search");
+    await expect(record).toContainText("FROM A SEPARATE FILE");
+    await expect(record).toContainText("abstain, no edit is recommended");
+    await expect(record).toContainText("-0.250 to +0.500");
+    await expect(record).toContainText("valid assembly: unknown");
+    await page.getByRole("combobox", { name: "Candidate" }).selectOption("lower");
+    await expect(page.locator("#verdict")).toContainText("Claimed by this run, not confirmed: Paired verdict on task outcomes");
+  });
+
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {
     await page.getByLabel("Table of").selectOption("reach");
     await expect(page.locator("#matrix-validated caption")).toContainText("2 of 4 saved bodies");

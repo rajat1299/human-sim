@@ -109,7 +109,14 @@ def invented_bundle() -> Bundle:
         ],
         "bodies": bodies,
         "trials": trials,
-        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe."}],
+        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe.", "verdict": "regression"}],
+        "search": {
+            "decision": "abstain", "recommended": None, "scope": "invented record for testing",
+            "reasons": ["no held-out detailed confirmation was available"],
+            "candidates": [{"id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]],
+                            "constraints": {"valid_assembly": "unknown"}, "change_lower": -0.25,
+                            "change_upper": 0.5, "lost": 0.25, "on_front": False, "confirmed": False}],
+        },
     }))
 
 

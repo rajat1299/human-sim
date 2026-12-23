@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from api.client import Client
 from api.main import create_app
 from reports import export, runs
-from reports.bundle import Bundle
+from reports.bundle import Bundle, DesignSearch
 from reports.schema import studio_schema
 from reports.serve import server, validate_experiment
 from runtime.execution import evaluate, save, scenario, serialize, verify
@@ -212,7 +212,7 @@ def test_service_runs_are_read_back_through_the_api(tmp_path):
         assert len(bundle.trials) == 3 * 2 * 3
         assert {t.status for t in bundle.trials} == {"unknown"}
         assert not bundle.run.complete and "No solver ran" in bundle.run.notice
-        bounds = [s.value for s in bundle.comparisons[0].stats]
+        bounds = [s.value for s in bundle.comparisons[0].stats if s.source == "runtime.execution.compare"]
         assert bounds == [-1, 1]  # all unknown: nothing about the change is established
         kitchen = json.loads((DOCS / "kitchen.json").read_text())
         shown = runs.from_service(client, kitchen)
@@ -363,3 +363,28 @@ def test_generated_typescript_is_current(tmp_path):
 @installed
 def test_studio_type_checks():
     subprocess.run(["npx", "tsc", "--noEmit"], check=True, cwd=STUDIO)
+
+
+def test_a_design_record_cannot_recommend_what_it_does_not_support():
+    best = {"id": "a", "edits": [["shelf.top_y", -0.1]], "constraints": {"fixed_structure": "pass"},
+            "comparison": {"change": {"lower": 0.5, "upper": 0.5, "lost": 0.0}}, "on_front": True}
+    found = {"decision": "recommend", "recommended": "a", "reasons": [], "scope": "s",
+             "confirmed": ["a"], "candidates": [best]}
+
+    def read(**change):
+        record = runs.search_record({**found, **change})
+        return DesignSearch.model_validate_json(json.dumps(record))
+
+    assert read().recommended == "a"
+    for change in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain"),
+                   dict(candidates=[{**best, "constraints": {"fixed_structure": "unknown"}}])):
+        with pytest.raises(ValidationError):
+            read(**change)
+
+
+def test_paired_analysis_from_the_design_branch_is_shown():
+    pytest.importorskip("studies.analysis")
+    lower = next(c for c in runs.diagnostic().comparisons if c.candidate == "lower")
+    assert lower.verdict == "no_regression"
+    values = {(s.source, s.label): s.value for s in lower.stats}
+    assert values[("studies.analysis.compare", "Proved fail became verified pass")] == 1.0

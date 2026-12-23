@@ -144,8 +144,10 @@ def _comparisons(result):
         return [{"baseline": base, "candidate": d, "recommendation": f"Not comparable: {error}."}
                 for d in designs[1:]]
     reason = optimize(result)["optimization"]["reason"]
+    paired = _paired_analysis(result)
     return [{
         "baseline": base, "candidate": design,
+        "verdict": paired[design]["verdict"] if design in paired else None,
         "recommendation": f"No recommendation: the optimizer abstains ({reason}).",
         "stats": [{
             "label": f"Conservative change in verified feasible fraction, {end} bound "
@@ -153,8 +155,50 @@ def _comparisons(result):
             "value": value,
             "unit": f"as a fraction from -1 to 1, over {report[design]['n']} paired trials",
             "source": "runtime.execution.compare",
-        } for end, value in zip(("lower", "upper"), report[design]["delta_bounds"])],
+        } for end, value in zip(("lower", "upper"), report[design]["delta_bounds"])]
+        + (_analysis_stats(paired[design]) if design in paired else []),
     } for design in designs[1:]]
+
+
+def _paired_analysis(result):
+    """{design: comparison with the first design} from studies.analysis, where it is installed."""
+    try:
+        from studies.analysis import compare, ledgers_from_run
+    except ImportError:  # the design branch is not merged
+        return {}
+    try:
+        base, *others = ledgers_from_run(result).values()
+        return {other.design: compare(base, other) for other in others}
+    except ValueError:  # runs it cannot pair; the runtime's bounds are still shown
+        return {}
+
+
+def _analysis_stats(found):
+    change = found["change"]
+    mass = f"share of {change['trials']} paired trials, from 0 to 1"
+    rows = [("Verified pass became proved fail", change["lost"], mass),
+            ("Verified pass became unknown or error", change["possibly_lost"], mass),
+            ("Proved fail became verified pass", change["gained"], mass),
+            ("Worst group, conservative change, lower bound",
+             min(group["lower"] for group in found["groups"].values()), "from -1 to 1")]
+    for end, interval in (found["sampling_interval"] or {}).items():
+        rows += [(f"Sampling interval of the {end} bound, {side} end", value,
+                  "cluster bootstrap, 95%; not solver uncertainty")
+                 for side, value in zip(("low", "high"), interval)]
+    return [{"label": label, "value": value, "unit": unit, "source": "studies.analysis.compare"}
+            for label, value, unit in rows]
+
+
+def search_record(found: dict) -> dict:
+    """The parts of a design.optimize result that the studio shows."""
+    return {**{k: found[k] for k in ("decision", "recommended", "reasons", "scope")},
+            "candidates": [{
+                "id": c["id"], "edits": c["edits"], "constraints": c["constraints"],
+                "change_lower": c["comparison"]["change"]["lower"],
+                "change_upper": c["comparison"]["change"]["upper"],
+                "lost": c["comparison"]["change"]["lost"],
+                "on_front": c["on_front"], "confirmed": c["id"] in found["confirmed"],
+            } for c in found["candidates"]]}
 
 
 # --- Fixed-stance diagnostic -------------------------------------------------

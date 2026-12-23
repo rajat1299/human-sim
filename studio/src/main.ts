@@ -502,6 +502,7 @@ function renderCompare(): void {
       ["Check", "Now pass (was not)", "No longer pass", "Unchanged", "Either side unknown or error", "Not assessed"], summary, { id: "summary-table", className: "heat" }),
     h("p", { className: "muted" }, "The last two columns can include bodies already counted to their left."),
     h("p", { className: "muted" }, "Counts are of saved synthetic bodies under this model. They are not a share of customers or users."),
+    stored?.verdict ? h("p", { id: "verdict" }, attributed(`Paired verdict on task outcomes over the saved bodies: ${words(stored.verdict)}. A single check can still get worse; see the table above.`)) : null,
     stored?.stats?.length ? table(bundle.run.verified ? "Stored statistics" : "Claimed statistics, not confirmed", ["Statistic", "Value", "Source"],
       stored.stats.map((s) => [s.label, `${s.value} ${s.unit}`, s.source])) : h("p", { className: "muted" }, "No paired bounds or intervals are stored for this pair."),
     h("p", { id: "recommendation" }, stored?.recommendation ? attributed(stored.recommendation) : "No recommendation is stored. The studio does not compute one."));
@@ -708,6 +709,29 @@ function renderExports(): void {
     (run.notes?.length ?? 0) > 0 && h("ul", {}, run.notes!.map((n) => h("li", {}, n))));
 }
 
+/** A record from a separate file: nothing here ran it or can tie it to the run shown. */
+function renderSearch(): void {
+  const search = bundle.search;
+  if (!search) return;
+  $("search").hidden = false;
+  const name = (id: string) => id || "unedited";
+  const signed = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(3)}`;
+  fill("search-body",
+    h("p", { className: "banner", role: "note" },
+      "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
+    h("p", { id: "search-decision" }, search.decision === "recommend"
+      ? `The record says: recommend ${search.recommended}. The studio has not confirmed it.`
+      : search.decision === "tradeoffs" ? "The record says: trade-offs, no single edit is recommended."
+        : "The record says: abstain, no edit is recommended."),
+    h("ul", {}, search.reasons.map((r) => h("li", {}, r))),
+    table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials.",
+      ["Edit", "Change, lower to upper", "Pass became fail", "Constraints", "On the front", "Confirmed"],
+      search.candidates.map((c) => [name(c.id), `${signed(c.change_lower)} to ${signed(c.change_upper)}`, c.lost.toFixed(3),
+        Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded",
+        c.on_front ? "yes" : "no", c.confirmed ? "recorded as confirmed" : "no"]), { id: "search-table" }),
+    h("p", { className: "muted" }, `Recorded scope: ${search.scope}`));
+}
+
 function render(): void {
   stop(); // a re-render replaces the slider and may change what is selected
   const key = (document.activeElement as HTMLElement | null)?.dataset?.key;
@@ -723,6 +747,7 @@ function render(): void {
   if (key) document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
 }
 
+renderSearch();
 render();
 document.body.dataset.ready = "true";
 if (!offline && state.draft) {

@@ -198,6 +198,43 @@ class Comparison(Record):
     candidate: Name
     recommendation: str | None = None
     stats: tuple[Stat, ...] = ()
+    verdict: Literal["regression", "unresolved", "no_regression", "error"] | None = None
+
+
+class Proposal(Record):
+    """One candidate edit in a design search record."""
+
+    id: str  # the unedited design has an empty id
+    edits: tuple[tuple[Name, float | str], ...]
+    constraints: dict[str, str]
+    change_lower: float
+    change_upper: float
+    lost: float
+    on_front: bool
+    confirmed: bool
+
+
+class DesignSearch(Record):
+    """What a design search recorded. The studio neither runs nor confirms it."""
+
+    decision: Literal["recommend", "tradeoffs", "abstain"]
+    recommended: str | None
+    reasons: tuple[str, ...]
+    scope: str
+    candidates: tuple[Proposal, ...]
+
+    @model_validator(mode="after")
+    def supported(self):
+        _unique("candidate", (c.id for c in self.candidates))
+        if (self.decision == "recommend") != (self.recommended is not None):
+            raise ValueError("a recommendation names a candidate, and only a recommendation does")
+        if self.recommended is not None:
+            best = next((c for c in self.candidates if c.id == self.recommended), None)
+            if (best is None or not best.confirmed or best.change_lower <= 0
+                    or set(best.constraints.values()) - {"pass"}):
+                raise ValueError("the recommended candidate is unconfirmed, unimproved or "
+                                 "has an unmet constraint")
+        return self
 
 
 class Run(Record):
@@ -230,6 +267,7 @@ class Bundle(Record):
     bodies: tuple[Body, ...] = Field(min_length=1)
     trials: tuple[Trial, ...]
     comparisons: tuple[Comparison, ...] = ()
+    search: DesignSearch | None = None
 
     @model_validator(mode="after")
     def references(self):

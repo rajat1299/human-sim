@@ -19,6 +19,7 @@ export interface Bundle {
   bodies: [Body, ...Body[]];
   trials: Trial[];
   comparisons?: Comparison[];
+  search?: DesignSearch | null;
 }
 export interface Run {
   id: string;
@@ -339,4 +340,31 @@ export interface Comparison {
   candidate: string;
   recommendation?: string | null;
   stats?: Stat[];
+  verdict?: ("regression" | "unresolved" | "no_regression" | "error") | null;
+}
+/**
+ * What a design search recorded. The studio neither runs nor confirms it.
+ */
+export interface DesignSearch {
+  decision: "recommend" | "tradeoffs" | "abstain";
+  recommended: string | null;
+  reasons: string[];
+  scope: string;
+  candidates: Proposal[];
+}
+/**
+ * One candidate edit in a design search record.
+ */
+export interface Proposal {
+  id: string;
+  edits: [string, number | string][];
+  constraints: Constraints;
+  change_lower: number;
+  change_upper: number;
+  lost: number;
+  on_front: boolean;
+  confirmed: boolean;
+}
+export interface Constraints {
+  [k: string]: string;
 }

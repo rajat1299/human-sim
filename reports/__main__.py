@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .bundle import Bundle
 from .export import checks_csv, report_html
-from .runs import diagnostic, load
+from .runs import diagnostic, load, search_record
 from .schema import studio_schema
 from .serve import server
 
@@ -23,6 +23,7 @@ def main(argv=None):
     parser.add_argument("source", nargs="?", type=Path, help="`hs run` output directory or bundle file")
     parser.add_argument("--service", help="base URL of the running api")
     parser.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
+    parser.add_argument("--design", type=Path, help="JSON of a design.optimize result to show beside the run")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
 
@@ -36,6 +37,10 @@ def main(argv=None):
         else:  # a file carries its own claims, and nothing here can re-check them
             bundle = Bundle.model_validate_json(args.source.read_bytes())
             bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
+        if args.design:  # validated like any file; shown as that file's claim
+            record = search_record(json.loads(args.design.read_bytes()))
+            bundle = Bundle.model_validate_json(json.dumps(
+                {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
         if args.command == "serve":
             token = os.environ.get("HS_TOKEN")
             if args.service and not token:
