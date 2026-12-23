@@ -554,3 +554,29 @@ def test_an_undeclared_cup_touching_only_a_wall_is_unknown_not_failed(lift):
     cup = ("cup", ("rests",), (), ((0.4, y, 0.001), (0.48, y + 0.1, 0.081)))
     result = boxed(wall, shelf, cup)
     assert result.status == "unknown" and "cup" in result.detail, result
+
+
+def test_shared_scene_contains_geometry_sites_and_parameter_specs():
+    compiled = compile_scene(KITCHEN)
+    scene = compiled.scene
+    restored = type(scene).model_validate_json(scene.model_dump_json())
+    assert restored.assets == compiled.assets
+    assert restored.assets
+    nodes = {node.id: node for node in restored.nodes}
+    assert nodes["cup"].sites["grasp"] == compiled.sites["cup"]["grasp"]
+    shelf = nodes["shelf"]
+    assert shelf.parameter_units["top_y"] == "m"
+    assert shelf.parameter_bounds["top_y"] == compiled.parameter_specs["shelf.top_y"].bounds
+    assert shelf.parameter_increments["top_y"] == compiled.parameter_specs["shelf.top_y"].increment
+    assert nodes["door"].parameter_choices["hinge_side"] == ("left", "right")
+    assert {j.id: j.kind for j in restored.joints} == compiled.joint_kinds
+
+
+def test_shared_joint_preserves_prismatic_motion():
+    builder = Builder("drawer")
+    builder.add("desk", (1, 0, 0))
+    builder.add("drawer", (1, 1, 0), parent="desk")
+    builder.joint("slide", "drawer", (1, 1, 0), (0, 0, 1), (0, 0.3), kind="prismatic")
+    joint = builder.build("fixture").scene.joints[0]
+    assert joint.kind == "prismatic"
+    assert joint.pivot == (0, 1, 0)

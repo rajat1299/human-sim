@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from analysis_fixtures import ledger, study
 
-from contracts.inputs import Experiment, Population
+from contracts.inputs import Experiment
 from contracts.records import Patch
 from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
 from studies.analysis import Study, compare
@@ -15,15 +15,10 @@ ROOT = Path(__file__).parents[2]
 DECLARED = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
 
 
-class Sized(Population):
-    """The requested contract field, which contracts/ does not have yet."""
-
-    holdout_identities: int | None = None
-
-
 def sized(identities, holdout):
-    return DECLARED.model_copy(update={"population": Sized(
-        **{**dict(DECLARED.population), "identities": identities}, holdout_identities=holdout)})
+    population = DECLARED.population.model_copy(update={
+        "identities": identities, "holdout_identities": holdout})
+    return DECLARED.model_copy(update={"population": population})
 
 
 # the supplied experiment declares 1,000 identities; fixtures use 4 per policy
@@ -74,11 +69,12 @@ def candidate(result, design):
     return next(c for c in result["candidates"] if c["id"] == design)
 
 
-def test_recommends_the_dominating_edit_after_holdout_confirmation():
+def test_ranks_the_dominating_fixture_edit_but_withholds_recommendation():
     result = run()
-    assert result["decision"] == "recommend", result["reasons"]
-    assert result["recommended"] == "shelf.top_y=-0.15"
-    best = candidate(result, result["recommended"])
+    assert result["decision"] == "abstain" and result["recommended"] is None
+    assert any("independent verification" in reason for reason in result["reasons"])
+    assert result["best_candidate"] == "shelf.top_y=-0.15"
+    best = candidate(result, result["best_candidate"])
     assert best["comparison"]["change"]["lower"] == 0.75
     assert set(best["confirmations"]) == {"nominal", "stance", "friction", "load", "geometry"}
     assert best["objectives"]["effort"] == pytest.approx(-15)
@@ -179,7 +175,7 @@ def test_admissible_screen_skips_work_and_is_audited():
         return [t.key for t in SEARCH.trials] if dict(edits).get("door.hinge_side") == "right" else []
 
     result = run(evaluate=counted, screen=screen)
-    assert result["screen_valid"] and result["recommended"] == "shelf.top_y=-0.15"
+    assert result["screen_valid"] and result["best_candidate"] == "shelf.top_y=-0.15"
     assert len(result["screened_out"]) == 3 and result["screen_audit_sample"] == 1
     assert sum("hinge_side=right" in c for c in calls) == 1
 
@@ -202,7 +198,7 @@ def test_patch_matches_the_shared_contract_and_is_reversible():
     assert patch.edits == {"shelf.top_y": 1.5} and patch.reverse_edits == {"shelf.top_y": 1.65}
     assert patch.impacted_ids == ("cup", "shelf") and patch.reimport_digest is None
     assert "within_budget" in patch.constraints and patch.evidence
-    assert review["status"] == "unapplied" and review["recommended"]
+    assert review["status"] == "unapplied" and not review["recommended"]
     assert review["instructions"] == ["shelf: change by -0.15 m (shelf.top_y)"]
 
     hinge = export_patch(result, "door.hinge_side=right", SPACE)
@@ -241,7 +237,7 @@ def test_a_design_outside_declared_bounds_is_shown_but_never_recommended():
                       holdout=HOLDOUT, confirm=confirm, replicates=50)
     outside = candidate(result, "shelf.top_y=-0.15")  # the declared design "lower"
     assert not outside["within_space"] and outside["confirmations"] == {}
-    assert result["recommended"] != "shelf.top_y=-0.15"
+    assert result["best_candidate"] != "shelf.top_y=-0.15"
 
 
 def test_a_finalist_limit_cannot_hide_a_tradeoff():
@@ -267,8 +263,9 @@ def test_a_gain_that_harms_a_group_is_not_recommended():
         return ledger(s, statuses, design, variant=variant)
 
     def attempt(**options):
-        return optimize(EXPERIMENT, SPACE, search, lopsided, check=passing_checks, cost_model=FLAT,
-                        holdout=holdout, confirm=lopsided, replicates=50, **options)
+        experiment = EXPERIMENT.model_copy(update={"search": EXPERIMENT.search.model_copy(update=options)})
+        return optimize(experiment, SPACE, search, lopsided, check=passing_checks, cost_model=FLAT,
+                        holdout=holdout, confirm=lopsided, replicates=50)
 
     strict = attempt()
     assert strict["decision"] == "abstain" and strict["confirmed"] == []
@@ -328,7 +325,7 @@ def test_an_invalid_assembly_is_rejected_before_simulation():
         return verdict
 
     result = run(evaluate=counted, check=checks)
-    assert result["recommended"] == "shelf.top_y=-0.15"
+    assert result["best_candidate"] == "shelf.top_y=-0.15"
     assert not any("hinge_side=right" in c for c in calls) and len(result["rejected"]) == 4
 
 
@@ -340,7 +337,7 @@ def test_unresolved_constraints_cannot_displace_a_fully_checked_design():
         return verdict
 
     result = run(check=checks)
-    assert result["recommended"] == "shelf.top_y=-0.1"
+    assert result["best_candidate"] == "shelf.top_y=-0.1"
     assert any("shelf.top_y=-0.15" in r for r in result["reasons"])  # and it says what it passed over
 
 
@@ -460,7 +457,7 @@ def test_evidence_that_a_nuisance_cannot_change_is_accepted_and_flagged():
         return evaluate(design, edits, s).model_copy(update={"nuisance": nuisance, **moved})
 
     result = run(confirm=invariant)
-    assert result["recommended"] == "shelf.top_y=-0.15"
+    assert result["best_candidate"] == "shelf.top_y=-0.15"
     assert any("identical to nominal" in r for r in result["reasons"])
 
 
@@ -509,7 +506,7 @@ def test_patch_lists_only_passed_constraints_and_respects_bounds():
     (sized(1000, 4), "too few search bodies"),
     (sized(4, 1000), "too few held-out bodies"),
     (sized(4, None), "population.holdout_identities"),
-    (DECLARED, "population.holdout_identities"),  # today's contract cannot declare one
+    (DECLARED, "population.holdout_identities"),
 ])
 def test_an_undersized_cohort_abstains_but_still_shows_the_tradeoffs(experiment, reason):
     result = optimize(experiment, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,

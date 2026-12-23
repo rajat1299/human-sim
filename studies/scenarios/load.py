@@ -75,7 +75,9 @@ class Scenario:
     scene: world.CompiledScene | None
     task: CompiledTask | None  # None when the scene itself is missing
     requirements: dict  # key -> {"status", "ref", "note"}
-    tolerances: dict  # name_unit -> value, from the registry
+    tolerances: dict
+    tolerance_units: dict[str, str]
+    designs: dict[str, world.CompiledScene]
     unchecked_assembly: dict  # design id, or "(scene)" -> checks world/ could not decide
     assembly_warnings: dict  # same keys -> assumed limits missed that no listed constraint needs
 
@@ -88,6 +90,7 @@ class Scenario:
         search = getattr(self.spec, "search", None)
         try:
             return to_record(self.task, tolerances=values, timeout_s=timeout,
+                             tolerance_units=self.tolerance_units,
                              scoring=search.primary if search else "all_goals")
         except ValueError as error:  # TaskError, or contracts rejecting a value
             raise ScenarioError(f"{self.spec.id}: {error}") from None
@@ -164,8 +167,14 @@ def load(path, registry=REGISTRY) -> Scenario:
         raise ScenarioError(f"{path}: not a JSON object with a supported schema") from None
     spec = kind.model_validate_json(text)
 
+    return resolve(spec, book)
+
+
+def resolve(spec: Experiment | TaskSpec, book: Registry | None = None) -> Scenario:
+    if book is None:
+        book = Registry.model_validate_json(REGISTRY.read_text())
     mapping = book.scenarios.get(spec.id, {})
-    experiment = spec if kind is Experiment else None
+    experiment = spec if isinstance(spec, Experiment) else None
     scene_ref = experiment.scene if experiment else mapping.get("scene")
     devices = [p.device for p in experiment.policies if p.device] if experiment else []
 
@@ -190,7 +199,7 @@ def load(path, registry=REGISTRY) -> Scenario:
     requirements = {key: requirement(key, refs.get(key)) for key in dict.fromkeys(keys)}
 
     scene = task = None
-    unchecked, warnings = {}, {}
+    designs, unchecked, warnings = {}, {}, {}
     if source := entry(scene_ref).world:
         overrides = entry(scene_ref).overrides
         try:
@@ -202,7 +211,7 @@ def load(path, registry=REGISTRY) -> Scenario:
         listed = experiment.search.constraints if experiment else ()
         unchecked["(scene)"], warnings["(scene)"] = _assembly(spec.id, "base scene", scene, listed)
         if experiment:
-            built = _validate(experiment, scene, source, overrides)
+            designs, built = _validate(experiment, scene, source, overrides)
             unchecked.update({name: found[0] for name, found in built.items()})
             warnings.update({name: found[1] for name, found in built.items()})
             edited = [name for d in experiment.designs for name, _ in d.edits_m]
@@ -216,14 +225,19 @@ def load(path, registry=REGISTRY) -> Scenario:
             task = compile_task(spec, scene.scene, scene_digest=scene.digest)
         except TaskError as error:
             raise ScenarioError(f"{spec.id}: {error}") from None
-    tolerances = {}
+    tolerances, units = {}, {}
     for name, item in entry(mapping.get("task_tolerances")).data.items():
         value = item.get("value")
         if type(value) not in (int, float) or not 0 <= value < math.inf:
             raise ScenarioError(f"tolerance {name} needs a non-negative number, not {value!r}")
+        unit = item.get("unit")
+        if not isinstance(unit, str) or not unit.strip() or (name == "task_timeout_s" and unit != "s"):
+            raise ScenarioError(f"invalid tolerance unit for {name}")
+        if name != "task_timeout_s":
+            units[name] = unit
         tolerances[name] = value
     warnings = {name: found for name, found in warnings.items() if found}
-    return Scenario(spec, scene, task, requirements, tolerances, unchecked, warnings)
+    return Scenario(spec, scene, task, requirements, tolerances, units, designs, unchecked, warnings)
 
 
 def _check_measurements(scenario_id, scene):
@@ -277,7 +291,7 @@ def _assembly(scenario_id, what, scene, listed):
 
 
 def _validate(experiment, scene, source, base):
-    problems, built = [], {}
+    problems, built, designs = [], {}, {}
     names = inventory(scene.scene, editable=scene.parameter_specs)
     for name in (*experiment.bindings, *experiment.additional_bindings):
         if name not in names.objects:
@@ -295,9 +309,15 @@ def _validate(experiment, scene, source, base):
             if name not in names.parameters:
                 problems.append(f"design {design.id} edits unknown parameter {name}")
             elif isinstance(scene.parameter(name), str):
-                problems.append(f"design {design.id}: {name} is a choice, not a length")
+                if delta not in scene.parameter_specs[name].choices:
+                    problems.append(f"design {design.id}: {name} is a choice, got {delta!r}")
+                else:
+                    overrides[name] = delta
+            elif isinstance(delta, str):
+                problems.append(f"design {design.id}: {name} requires a numeric delta")
             else:
                 overrides[name] = round(scene.parameter(name) + delta, 9)
+        candidate = scene
         if overrides:
             try:
                 candidate = world.compile_scene(source, {**base, **overrides})
@@ -309,9 +329,10 @@ def _validate(experiment, scene, source, base):
                                              search.constraints)
             except ScenarioError as error:
                 problems.append(str(error))
+        designs[design.id] = candidate
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))
-    return built
+    return designs, built
 
 
 if __name__ == "__main__":

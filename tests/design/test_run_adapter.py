@@ -42,7 +42,7 @@ def test_rows_keep_their_outcome_reference_and_reason():
     ledgers = ledgers_from_run(run)
     result, = ledgers["base"].results
     assert result.outcome == run["outcomes"][0]["outcome"]["trial_key"] and result.evidence
-    assert ledgers["base"].revision.startswith("standin:")
+    assert ledgers["base"].revision == run["outcomes"][0]["outcome"]["trial"]["scene_revision"]
     assert ledgers["base"].revision != ledgers["lower"].revision
 
 
@@ -64,22 +64,65 @@ def test_runs_with_different_frozen_inputs_do_not_pair():
             ledgers_from_run(evaluate(other))
 
 
-def test_evidence_identifies_the_trial_and_is_shared_across_identical_designs():
+def test_evidence_uses_the_verified_trial_bound_reference():
     raw = json.loads((DOCS / "kitchen.json").read_text())
     run = evaluate(raw)
     ledgers = ledgers_from_run(run)
     mine, = ledgers["base"].results
-    assert mine.evidence != run["outcomes"][0]["outcome"]["certificate"]
+    assert mine.evidence == run["outcomes"][0]["outcome"]["certificate"]
     assert ledgers["base"].study.solver == ledgers_from_run(evaluate(raw))["base"].study.solver
 
 
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="schema request: contracts.Outcome does not bind a result to scene, body or settings")
 def test_a_result_computed_for_another_design_is_rejected():
-    """The lowered-shelf result, filed as the baseline, is accepted by every record it passes through."""
+    """Even reserializing a misfiled result cannot make it valid for the baseline."""
     run = evaluate(json.loads((DOCS / "kitchen.json").read_text()))
     base, lower = run["outcomes"][0], run["outcomes"][1]
     base.update(status=lower["status"], evidence=lower["evidence"])
     serialize(run)  # builds a valid contracts.Outcome for the misfiled result
     with pytest.raises(ValueError):
         ledgers_from_run(run)
+
+
+def test_cli_compares_diagnostic_evidence_without_exporting_a_patch(tmp_path, capsys):
+    from cli.main import main
+    from runtime.execution import save
+
+    path = str(tmp_path / "fixture")
+    save(path, evaluate(json.loads((DOCS / "kitchen.json").read_text())))
+    main(["compare", path, path, "--paired"])
+    comparison = json.loads(capsys.readouterr().out)["comparisons"]["lower"]
+    assert comparison["analysis"]["change"]["gained"] == 1
+    main(["export", path, "--review-only"])
+    assert not json.loads(capsys.readouterr().out).get("previews")
+
+
+def test_cli_exports_only_verified_declared_edits_for_review(tmp_path, capsys):
+    pytest.importorskip("studies.scenarios.load")
+    from cli.main import main
+    from runtime.execution import save
+
+    raw = json.loads((DOCS / "experiment.json").read_text())
+    raw["population"].update(identities=2, holdout_identities=1)
+    path, output = str(tmp_path / "study"), str(tmp_path / "designs")
+    run = evaluate(raw)
+    save(path, run)
+    main(["optimize", path, "--output", output])
+    result = json.loads(capsys.readouterr().out)
+    assert result["analysis"]["decision"] == "abstain"
+    assert result["analysis"]["recommended"] is None
+    main(["export", output, "--review-only"])
+    previews = json.loads(capsys.readouterr().out)["previews"]
+    assert len(previews) == 2
+    for preview, design in zip(previews, ("lower", "forward")):
+        patch, review = preview["patch"], preview["review"]
+        assert patch["base_digest"] == run["compiled_designs"]["base"]["scene_revision"]
+        assert patch["edits"] == run["compiled_designs"][design]["edits"]
+        assert patch["edit_semantics"] == "absolute"
+        assert review["status"] == "unapplied" and not review["recommended"]
+        assert review["comparison"]["candidate_revision"] == run["compiled_designs"][design]["scene_revision"]
+
+    run["compiled_designs"]["lower"]["edits"]["shelf.top_y"] = 9.0
+    path = str(tmp_path / "forged")
+    save(path, run)
+    with pytest.raises(SystemExit):
+        main(["export", path, "--review-only"])

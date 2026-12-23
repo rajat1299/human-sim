@@ -78,4 +78,4 @@ dl.record { margin: 0; grid-template-columns: fit-content(40%) minmax(0, 1fr); }
 dl.record > dt { overflow-wrap: anywhere; }
 dl.record > dt:has(+ dd > dl) { grid-column: 1 / -1; }
 dl.record > dd:has(> dl) { grid-column: 1 / -1; border-left: 1px solid #cbd5e1; padding-left: 8px; }
-.record .leaf { white-space: pre-wrap; }
+.record .leaf { display: block; white-space: pre-wrap; }

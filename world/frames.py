@@ -3,18 +3,13 @@
 Matrices map local column vectors into the parent frame and serialize row-major.
 Quaternions are xyzw.
 """
-from typing import Annotated
-
 import numpy as np
-from pydantic import Field
 
 from contracts import Transform
+from contracts.geometry import IDENTITY, Matrix, ROTATION_TOLERANCE, check_rigid
 
-Matrix = Annotated[tuple[float, ...], Field(min_length=16, max_length=16)]  # row-major 4x4
-IDENTITY = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 # Proper rotation taking a z-up right-handed frame (IFC) to the canonical y-up frame.
 Z_UP_TO_Y_UP = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], float)
-ROTATION_TOLERANCE = 1e-6
 
 
 def mat(flat):
@@ -31,19 +26,6 @@ def pose(translation=(0, 0, 0), rotation=None):
         out[:3, :3] = rotation
     out[:3, 3] = translation
     return out
-
-
-def check_rigid(matrix):
-    """Reject scale, shear, mirroring, projective rows and nonfinite values."""
-    m = np.asarray(matrix, float)
-    if not np.isfinite(m).all():
-        raise ValueError("nonfinite transform")
-    r = m[:3, :3]
-    if (not np.allclose(r.T @ r, np.eye(3), atol=ROTATION_TOLERANCE, rtol=0)
-            or np.linalg.det(r) < 0
-            or not np.array_equal(m[3], [0, 0, 0, 1])):
-        raise ValueError("invalid rigid transform")
-    return m
 
 
 def invert(matrix):

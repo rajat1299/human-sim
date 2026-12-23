@@ -16,7 +16,7 @@ import numpy as np
 from contracts import Node, Scene
 
 from .frames import Z_UP_TO_Y_UP, apply, from_transform, invert, pose, to_transform
-from .records import CompiledScene, Provenance, Shape, Unresolved, sha256
+from .records import CompiledScene, Provenance, Shape, Unresolved, parameter_fields, sha256
 
 MAX_BYTES = 256 * 1024 * 1024
 UNITS = {"m": 1.0, "mm": 0.001}
@@ -133,7 +133,7 @@ def assemble(name, parts, source_sha, *, units="m", up="y", scale=None, origin_s
         nodes.append(Node(id=p.id, parent=p.parent, local=to_transform(local), render=tuple(names),
                           collision=tuple(names), material=None, roles=tuple(p.roles),
                           provenance=key, uncertainty_m=p.error, parameters=p.params,
-                          dependencies=tuple(p.deps)))
+                          dependencies=tuple(p.deps), sites=p.sites, **parameter_fields(p.specs)))
         specs.update({f"{p.id}.{k}": v for k, v in p.specs.items()})
         if p.sites:
             sites[p.id] = p.sites
@@ -143,7 +143,8 @@ def assemble(name, parts, source_sha, *, units="m", up="y", scale=None, origin_s
     scene = Scene(schema="human-sim.scene.v1", units="si", source_frame=f"{up}_up_{units}",
                   scale=UNITS[units] if scale is None else scale, origin_shift=tuple(map(float, origin_shift)),
                   inverse=to_transform(pose(rotation.T @ origin_shift, rotation.T)),
-                  nodes=tuple(nodes), joints=tuple(joints))
+                  nodes=tuple(nodes), assets=assets,
+                  joints=tuple(j.model_copy(update={"kind": joint_kinds[j.id]}) for j in joints))
     return CompiledScene(
         name=name, scene=scene, assets=assets, joint_kinds=joint_kinds or {}, sites=sites,
         parameter_specs=specs, evidence=evidence, unresolved=tuple(unresolved),

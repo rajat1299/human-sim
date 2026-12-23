@@ -21,7 +21,7 @@ from reports import export, runs
 from reports.bundle import Bundle
 from reports.schema import studio_schema
 from reports.serve import server, validate_experiment
-from runtime.execution import evaluate, save, scenario, serialize, verify
+from runtime.execution import evaluate, save, scenario, serialize
 
 from .invented import invented_bundle
 
@@ -104,11 +104,9 @@ def test_unpaired_cohorts_keep_their_different_keys():
 
 
 def forged(tmp_path, result, change):
-    """Edit a result, rebuild its records and digests, and check the engine's verifier
-    still accepts it. What is left to stop it being shown as verified is the studio."""
+    """Rebuild every digest after altering evidence."""
     change(result["outcomes"])
     save(tmp_path / "forged", serialize(result))
-    verify(tmp_path / "forged")
     return runs.load(tmp_path / "forged")
 
 
@@ -139,9 +137,8 @@ def dropped_attempts(rows):
     (lambda: scenario("workstation"), dropped_attempts),
 ], ids=["invented elbow pose", "failure relabelled unknown", "motion attempts removed"])
 def test_what_the_engine_cannot_reproduce_is_not_called_verified(tmp_path, make, change):
-    bundle = forged(tmp_path, make(), change)
-    assert bundle.run.verified is False
-    assert "The engine computed" not in (bundle.run.fixture_label or "")
+    with pytest.raises(ValueError):
+        forged(tmp_path, make(), change)
 
 
 def test_saved_run_is_verified_before_it_is_shown(tmp_path):
@@ -202,12 +199,18 @@ def test_every_motion_scenario_can_be_shown(tmp_path, name):
 
 
 def test_service_runs_are_read_back_through_the_api(tmp_path):
-    app = create_app(root=tmp_path, tokens={"t": "p"})
+    app = create_app(root=tmp_path, tokens={"t": "p", "other": "second"})
     with TestClient(app, headers={"Authorization": "Bearer t"}) as http:
         small = {**EXPERIMENT, "population": {**EXPERIMENT["population"], "identities": 3}}
         client = Client(http)
         bundle = runs.from_service(client, small)
         stored = client.run(bundle.run.id)["result"]
+        assert client.input(bundle.run.id) == small
+        assert client.metadata(bundle.run.id)["revision"]["code"].startswith(bundle.run.code_revision)
+        for endpoint in ("input", "metadata"):
+            url = f"/runs/{bundle.run.id}/{endpoint}"
+            assert http.get(url, headers={"Authorization": ""}).status_code == 401
+            assert http.get(url, headers={"Authorization": "Bearer other"}).status_code == 404
         assert bundle.run.inputs_sha256["run result (canonical JSON)"] == stored
         assert bundle.run.verified
         assert len(bundle.trials) == 3 * 2 * 3
@@ -452,3 +455,30 @@ def test_a_failing_kitchen_shows_its_failure():
     assert {c["name"]: c["status"] for c in narrow["kitchen_constraints"]}["preserve_storage"] == "fail"
     aisle = scene_checks(world.compile_scene("registry://aisle/shared"))
     assert aisle["kitchen_constraints"] == "not checked: not a kitchen scene"
+
+
+@built
+def test_hs_exports_and_serves_the_verified_report(tmp_path, capsys, monkeypatch):
+    from cli.main import main
+    from http.server import ThreadingHTTPServer
+
+    path, output = tmp_path / "run", tmp_path / "review.html"
+    save(path, kitchen())
+    main(["export", str(path), "--review-only", "--html", str(output)])
+    result = json.loads(capsys.readouterr().out)
+    assert result["review_only"] and result["verified"]
+    assert output.read_text() == export.report_html(runs.load(path))
+
+    def serve_one_request(httpd):
+        httpd.timeout = 3
+        thread = Thread(target=httpd.handle_request)
+        thread.start()
+        try:
+            response = httpx.get(f"http://127.0.0.1:{httpd.server_port}/", trust_env=False, timeout=3)
+            assert response.text == output.read_text()
+        finally:
+            thread.join(timeout=4)
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve_one_request)
+    main(["studio", str(path), "--port", "0"])
+    assert "http://127.0.0.1:" in capsys.readouterr().err

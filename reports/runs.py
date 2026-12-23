@@ -8,14 +8,12 @@ motion, poses between stored samples (that model moves in straight lines between
 import json
 from math import cos, sin
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from api.client import Client
 from engine.motion.examples import scenarios
 from engine.verify.fixture import scene as fixture_scene
-from runtime.execution import (FIXTURE_SCOPE, compare, evaluate, optimize, replay, revision, save,
-                              scenario, verify)
+from runtime.execution import (FIXTURE_SCOPE, compare, evaluate, optimize, replay, scenario, verify_run)
 from runtime.store import digest, encode
 
 from .bundle import Bundle
@@ -42,11 +40,7 @@ def load(path) -> Bundle:
 
 
 def reproduces(result: dict) -> bool:
-    """Whether the engine, run again on the run's own input, gives exactly this result.
-
-    The runtime's verifier leaves parts of a run unchecked (rejected elbow branches,
-    reasons, which motion attempts exist), so passing it is not enough to say verified.
-    """
+    """Compare with a fresh run before claiming reproducibility in the report."""
     result = json.loads(encode(result))
     if result["scope"] == "synthetic_motion":
         name = result["input"].get("id")
@@ -54,7 +48,7 @@ def reproduces(result: dict) -> bool:
             return False  # not a case this engine can produce again
         fresh = scenario(name)
     else:
-        fresh = evaluate(result["input"])
+        fresh = evaluate(result["input"], cohort=result.get("cohort", "search"))
     if "optimization" in result:
         fresh = optimize(fresh)
     return digest(fresh) == digest(result)
@@ -62,9 +56,7 @@ def reproduces(result: dict) -> bool:
 
 def _checked(result: dict) -> Bundle:
     """Refuse what the engine's verifier rejects, then say verified only if reproduced."""
-    with TemporaryDirectory() as directory:  # verify the same bytes that are shown
-        save(directory, result)
-        verify(directory)
+    verify_run(result)
     return from_result(result, verified=reproduces(result))
 
 
@@ -86,26 +78,32 @@ def from_service(client: Client, raw: dict, timeout_s: float = 120) -> Bundle:
         job = client.run(job["id"])
     if job["state"] != "complete":
         raise RuntimeError(f"run {job['id']} ended as {job['state']}")
-    if job["source"] != digest(raw):
+    return load_service_run(client, job["id"], deadline=deadline, expected_source=digest(raw))
+
+
+def load_service_run(client: Client, run: str, *, deadline=None, expected_source=None) -> Bundle:
+    """Load an existing project run, checking both input and complete result digests."""
+    from time import monotonic
+
+    job = client.run(run)
+    if job["state"] != "complete":
+        raise RuntimeError(f"run {run} is {job['state']}")
+    raw = client.input(run)
+    if job["source"] != digest(raw) or (expected_source and job["source"] != expected_source):
         raise RuntimeError(f"run {job['id']} was computed from a different input")
     # The api adds witness_id to each stored row. Without it, and with the fields the
     # runtime sets for this kind of input, the digest must be the stored one.
     rows = []
     for row in client.outcomes(job["id"], limit=500):
-        if monotonic() > deadline:
+        if deadline is not None and monotonic() > deadline:
             raise RuntimeError(f"run {job['id']}: reading its rows took too long; not shown")
         rows.append({k: v for k, v in row.items() if k != "witness_id"})
-    result = {"schema": "human-sim.run.v1", "input": raw, "source": digest(raw),
-              "outcomes": rows, "validation": "unvalidated", "scope": FIXTURE_SCOPE}
-    if raw.get("schema") != "human-sim.fixture.v1":
-        result.update(scope="full_task", unresolved=raw.get("requires_registry", []),
-                      reason="registry_unavailable", feasible_mass_bounds=[0, 1])
+    result = {**client.metadata(run), "input": raw, "outcomes": rows}
     if digest(result) != job["result"]:
         raise RuntimeError(f"run {job['id']}: what the api returned is not what it stored; not shown")
     bundle = _checked(result).model_dump(mode="json", by_alias=True)
     bundle["run"]["id"] = job["id"]
-    bundle["run"]["notes"].append(
-        "Run by the service. The engine code version of the service is not reported.")
+    bundle["run"]["notes"].append("Run by the service.")
     return Bundle.model_validate_json(json.dumps(bundle))
 
 
@@ -122,11 +120,10 @@ def from_result(result: dict, verified: bool = False) -> Bundle:
     run["verified"] = verified
     if not verified and "fixture_label" in run:
         run["fixture_label"] = run["fixture_label"].replace(" The engine computed these results.", "")
-    run["code_revision"] = revision()["code"][:12]
+    run["code_revision"] = result["revision"]["code"][:12]
     run["inputs_sha256"] = {"input (canonical JSON)": result["source"],
                             "run result (canonical JSON)": digest(result)}
-    run.setdefault("notes", []).append(
-        "Code revision is the engine code that built this page; the run does not record its own.")
+
     return Bundle.model_validate_json(json.dumps(data))
 
 
@@ -395,7 +392,7 @@ def _motion(result):
                 "category": "clearance" if "clearance_m" in item else "task",
                 "predicate": item["reason"], "status": "unknown" if unresolved else "fail",
                 "ids": [p for p in pair if p in known],
-                "evidence": outcome["attempts"][index], "source": source_of(report),
+                "evidence": outcome["attempts"][index]["id"], "source": source_of(report),
             }
             if "clearance_m" in item:
                 entry.update(measured=item["clearance_m"], unit="m")
@@ -416,7 +413,7 @@ def _motion(result):
                 "measured": closest["clearance_m"], "threshold": 0, "margin": closest["clearance_m"],
                 "unit": "m", "interval": [closest["t"], closest["t"]],
                 "ids": [p for p in closest["pair"] if p in known],
-                "evidence": outcome["attempts"][index], "source": source_of(report),
+                "evidence": outcome["attempts"][index]["id"], "source": source_of(report),
             })
         attempts.append({
             "id": ident, "strategy": ", ".join(attempt["strategy"]), "status": status,

@@ -334,7 +334,7 @@ function renderTimeline(): void {
       ["Step", "Operation", "After", "Result"],
       actions.map((a) => {
         const check = trial?.checks.find((c) => c.predicate === `action:${a.id}`);
-        return [a.id, `${words(a.op)} ${a.target}`, a.after.join(", ") || "start",
+        return [a.id, `${words(a.op)} ${a.target}`, a.after?.join(", ") || "start",
           check ? badge(stale().has(state.design) ? "stale" : check.status) : "not executed in this run"];
       })));
 }
@@ -653,9 +653,14 @@ function renderAuthoring(): void {
   const form = h("fieldset", { disabled: state.running },
     h("p", { className: "muted" }, "Edits make a draft. Nothing is simulated here, so changed designs are marked stale until a run is supplied.",
       bundle.run.experiment_ran ? "" : " The results on this page did not come from this experiment."),
-    table("Design edits, as changes from the base", ["Design", "Variable", "Change (mm)"],
+    table("Design edits, as changes from the base", ["Design", "Variable", "Change (mm) or choice"],
       draft.designs.flatMap((d, i) => (d.edits_m.length ? d.edits_m : [null]).map((entry, j) => {
         if (!entry) return [d.id, "none", "—"];
+        if (typeof entry[1] === "string") {
+          const choice = h("input", { type: "text", value: entry[1], "aria-label": `${d.id} ${entry[0]} choice`,
+            onchange: () => edit((next) => { next.designs[i].edits_m[j][1] = choice.value; }) });
+          return [d.id, entry[0], choice];
+        }
         const input = h("input", { type: "number", step: "1", "data-key": `edit-${d.id}-${entry[0]}`, "aria-label": `${d.id} ${entry[0]} change in millimetres`,
           value: String(Math.round(entry[1] * 1e6) / 1e3),
           onchange: () => { if (Number.isFinite(input.valueAsNumber)) edit((next) => { next.designs[i].edits_m[j][1] = input.valueAsNumber / 1000; }); } });

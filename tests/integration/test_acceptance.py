@@ -8,6 +8,7 @@ The completion gate turns every remaining skip into a failure:
 
     HS_REQUIRE_ACCEPTANCE=1 pytest tests/integration
 """
+from copy import deepcopy
 import json
 import os
 import subprocess
@@ -107,10 +108,53 @@ CRITERIA = {
 }
 
 
+def check_seeded_planner_defects():
+    """Every faulty witness must fail for the seeded reason in the original SI proxy case."""
+    from engine.motion import plan
+    from engine.motion.examples import scenarios
+    from engine.verify import verify
+
+    cases = scenarios()
+    for name, obstacle in (("blocked", "panel"), ("door", "door"), ("fixed", None)):
+        original = cases[name]
+        planner_input = deepcopy(original)
+        if name == "fixed":
+            planner_input["actors"][0]["fixed"] = False
+        else:
+            del planner_input["boxes" if name == "blocked" else "doors"]
+        proposal = plan(planner_input)
+        assert proposal["status"] == "pass" and proposal["attempts"], name
+        for attempt in proposal["attempts"]:
+            trajectory = attempt["trajectory"]
+            assert verify(planner_input, trajectory)["status"] == "pass", name
+            report = verify(original, trajectory)
+            assert report["status"] == "fail", (name, report)
+            if obstacle:
+                assert any(v["reason"] == "collision" and obstacle in v["pair"]
+                           for v in report["violations"]), (name, report)
+            else:
+                assert any(v["reason"] == "fixed_root" for v in report["violations"]), report
+
+    trial = cases["step"]
+    witness = plan(trial)["trajectory"]
+    assert verify(trial, witness)["status"] == "pass"
+    forged_control, forged_pose = deepcopy(witness), deepcopy(witness)
+    for sample in forged_control["samples"]:
+        sample["controls"]["shoulder"] = [0., 0., 0.]
+    forged_pose["samples"][-1]["roots"]["shoulder"]["translation"][0] += 0.25
+    for forged in (forged_control, forged_pose):
+        report = verify(trial, forged)
+        assert report["status"] == "fail", report
+        assert any(v["reason"] == "replay_drift" for v in report["violations"]), report
+
+
 @pytest.mark.parametrize("criterion", CRITERIA)
 def test_acceptance(criterion):
     needs, shows = CRITERIA[criterion]
     require(*needs)
+    if criterion == "seeded_planner_defects":
+        check_seeded_planner_defects()
+        return
     not_runnable(f"packages exist but this check is not written yet: {shows}")
 
 

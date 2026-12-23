@@ -1,8 +1,4 @@
-"""Frozen trial assignments and their outcomes.
-
-Result is the analysis view of a shared contracts.Outcome (see runs.py). It adds the
-pairing identity, weights and groups that the v1 records do not carry.
-"""
+"""Frozen trial assignments and their outcomes."""
 
 from hashlib import sha256
 from math import fsum

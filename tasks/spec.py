@@ -1,13 +1,12 @@
-"""Task-side records. TaskSpec is what an author writes beyond contracts.Experiment
-(actors, alternatives, deadlines, recovery). CompiledTask carries the per-step
-predicates that the shared contracts.Task record has no fields for yet."""
+"""Task authoring and symbolic compilation records."""
 
 import hashlib
 from typing import Literal
 
 from pydantic import Field, PositiveFloat
 
-from contracts.inputs import Name, Names, Record
+from contracts.records import CompiledStep
+from contracts.inputs import Action as Step, Name, Names, Record
 
 
 class SceneObject(Record):
@@ -31,21 +30,6 @@ class Actor(Record):
     hands: int = Field(default=2, ge=1)
 
 
-class Step(Record):
-    id: Name
-    op: Name
-    target: Name
-    actor: Name = "actor"
-    via: Name | None = None
-    to: Name | None = None
-    after: Names = ()
-    volume_m3: PositiveFloat | None = None
-    deadline_s: PositiveFloat | None = None
-    uses: Names = ()  # exclusive resources held while the step runs
-    choice: Name | None = None  # steps sharing a choice are alternatives; exactly one runs
-    recovers: Name | None = None  # runs only after that step fails, then it is retried
-
-
 class TaskSpec(Record):
     schema_id: Literal["human-sim.task-spec.v1"] = Field(alias="schema")
     id: Name
@@ -55,22 +39,6 @@ class TaskSpec(Record):
     invariants: Names = ()
     steps: tuple[Step, ...] = Field(min_length=1)
     deadline_s: PositiveFloat | None = None
-
-
-class CompiledStep(Step):
-    preconditions: Names
-    reaches: Names  # also needs the gates of these and of whatever they rest on
-    absent: Names  # fact patterns that must not match
-    add: Names
-    delete: Names  # fact patterns removed before `add`
-    # (link, object) pairs this step adds. A verifier must also allow what a hand already
-    # holds, each object on its current support, and each actor on the floor.
-    contacts: tuple[tuple[Name, Name], ...]
-    observe: Names  # objects the actor must see
-    controls: Names
-    termination: Names
-    failure_evidence: Names
-    free_hands: int
 
 
 class CompiledTask(Record):

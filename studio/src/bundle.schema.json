@@ -16,6 +16,56 @@
           "type": "string"
         },
         "after": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "actor": {
+          "default": "actor",
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "recovers": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "deadline_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "uses": {
+          "default": [],
           "items": {
             "pattern": "\\S",
             "type": "string"
@@ -62,8 +112,7 @@
       "required": [
         "id",
         "op",
-        "target",
-        "after"
+        "target"
       ],
       "title": "Action",
       "type": "object"
@@ -1314,6 +1363,18 @@
           "pattern": "\\S",
           "type": "string"
         },
+        "holdout_identities": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "holdout_seed": {
           "minimum": 0,
           "type": "integer"
@@ -1440,6 +1501,12 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "max_group_loss": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
         }
       },
       "required": [
@@ -1682,7 +1749,15 @@
                 "type": "string"
               },
               {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                ]
               }
             ],
             "additionalItems": false
@@ -1719,7 +1794,15 @@
                 "type": "string"
               },
               {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                ]
               }
             ],
             "additionalItems": false

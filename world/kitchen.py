@@ -11,7 +11,7 @@ from contracts.inputs import Record
 
 from .frames import axis_angle, flat, pose, to_transform
 from .records import (CompiledScene, Constraint, ParamSpec, Provenance, Shape, Unresolved,
-                      canonical_json, sha256)
+                      canonical_json, parameter_fields, sha256)
 from .scene import bounds
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "scenes"
@@ -48,21 +48,22 @@ class Builder:
                 kind="cylinder", transform=flat(pose(np.array(center) - origin, rotation)),
                 radius=float(radius), height=float(height))
         local = origin - self.origins[parent] if parent else origin
-        self.nodes.append(Node(
-            id=node_id, parent=parent, local=to_transform(pose(local)), render=tuple(names),
-            collision=tuple(names), material=material, roles=tuple(roles), provenance=self.source,
-            uncertainty_m=0.0, parameters=params or {}, dependencies=tuple(deps)))
-        for key, spec in (specs or {}).items():
-            self.specs[f"{node_id}.{key}"] = spec
         if sites:
             self.sites[node_id] = {k: tuple(map(float, np.array(v) - origin))
                                    for k, v in sites.items()}
+        self.nodes.append(Node(
+            id=node_id, parent=parent, local=to_transform(pose(local)), render=tuple(names),
+            collision=tuple(names), material=material, roles=tuple(roles), provenance=self.source,
+            uncertainty_m=0.0, parameters=params or {}, dependencies=tuple(deps),
+            sites=self.sites.get(node_id, {}), **parameter_fields(specs or {})))
+        for key, spec in (specs or {}).items():
+            self.specs[f"{node_id}.{key}"] = spec
 
     def joint(self, joint_id, child, pivot, axis, limits, kind="revolute", contacts=None):
         parent = next(n.parent for n in self.nodes if n.id == child)
         relative = np.array(pivot, float) - self.origins[parent]
         self.joints.append(Joint(
-            schema="human-sim.joint.v1", id=joint_id, parent=parent, child=child,
+            schema="human-sim.joint.v1", id=joint_id, parent=parent, child=child, kind=kind,
             pivot=tuple(map(float, relative)), axis=tuple(map(float, axis)),
             limits=tuple(map(float, limits)), initial=0.0, damping=None, friction=None,
             drive=None, latch=None, contact_sites=contacts or {}))
@@ -86,7 +87,7 @@ class Builder:
         scene = Scene(schema="human-sim.scene.v1", units="si",
                       source_frame="x_right_y_up_z_toward_user", scale=1.0,
                       origin_shift=(0.0, 0.0, 0.0), inverse=to_transform(np.eye(4)),
-                      nodes=tuple(self.nodes), joints=tuple(self.joints))
+                      nodes=tuple(self.nodes), joints=tuple(self.joints), assets=self.assets)
         return CompiledScene(name=self.name, scene=scene, assets=self.assets,
                              joint_kinds=self.kinds, sites=self.sites, parameter_specs=self.specs,
                              evidence=self.evidence, unresolved=tuple(self.unresolved),
@@ -558,8 +559,8 @@ def place_device(cs, spec, x, z, yaw=0.0):
     node = b.nodes[0].model_copy(update={
         "local": to_transform(pose((x, 0, z), axis_angle((0, 1, 0), yaw)))})
     data = dict(cs)
-    data["scene"] = cs.scene.model_copy(update={"nodes": (*cs.scene.nodes, node)})
     data["assets"] = {**cs.assets, **b.assets}
+    data["scene"] = cs.scene.model_copy(update={"nodes": (*cs.scene.nodes, node), "assets": data["assets"]})
     data["evidence"] = {**cs.evidence, **b.evidence}
     missing = [Unresolved(node=node_id, fact=f, reason="fixture envelope, not a measured device")
                for f in ("measured_envelope", "mass_kg")]

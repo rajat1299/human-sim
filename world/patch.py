@@ -206,7 +206,7 @@ def _contents(base, node_id):
             moved |= subtree(base, extra)
 
 
-def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=None):
+def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=None, edit_semantics="delta_from_base"):
     """Write `edits` ({"node.parameter": delta or choice}) to a copy of `source`.
 
     source: a kitchen parameter JSON or an IFC file. overrides: how the source was
@@ -217,7 +217,7 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
     Status "accepted" needs a matching rerun and every constraint passing. Exempt: cost
     (no cost model) and missing facts that change no geometry, both listed in the report. "unverified" means nothing failed but
     something could not be checked. A "rejected" copy is renamed *.rejected.*.
-    `patch.reverse_edits` uses the same convention as `edits`, so it can be re-applied.
+    Patch values and reverse values are absolute. Reapply either with edit_semantics="absolute".
     """
     source, out_dir = Path(source), Path(out_dir)
     overrides = dict(overrides or {})
@@ -233,15 +233,18 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
         if path.resolve() == source.resolve() or path.exists() or path.is_symlink():
             raise FileExistsError(f"refusing to overwrite {path}")
 
-    new, old, reverse, unapplied = {}, {}, {}, []
+    if edit_semantics not in ("delta_from_base", "absolute"):
+        raise ValueError("unknown edit semantics")
+    new, old, unapplied = {}, {}, []
     for name, change in edits.items():
         spec = base.parameter_specs.get(name)
         if spec is None:
             unapplied.append(f"{name}: change by {change!r} by hand; the source does not declare it")
             continue
         old[name] = base.parameter(name)
+        if edit_semantics == "absolute" and not isinstance(old[name], str):
+            change = float(change) - old[name]
         new[name] = _new_value(name, spec, old[name], change)
-        reverse[name] = old[name] if isinstance(old[name], str) else -float(change)
 
     if source.suffix.lower() == ".json":
         baked = {k: v for k, v in overrides.items() if k in builders.FIELD_OF}
@@ -260,7 +263,7 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
             if key not in MOVABLE or node_id in jointed:
                 unapplied.append(f"{name}: set to {new[name]!r} by hand; "
                                  "not a supported IFC translation")
-                del new[name], old[name], reverse[name]
+                del new[name], old[name]
                 continue
             delta = np.zeros(3)
             delta[MOVABLE[key]] = new[name] - old[name]
@@ -313,7 +316,8 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
     patch = Patch(schema="human-sim.patch.v1", base_digest=base_digest, edits=new,
                   impacted_ids=tuple(impacted), constraints=tuple(c.name for c in constraints),
                   paired_outcomes=(), evidence=(f"candidate:{intended.digest}",),
-                  reverse_edits=reverse, reimport_digest=reimported.digest)
+                  reverse_edits=old, reimport_digest=reimported.digest, candidate_digest=intended.digest,
+                  unapplied=tuple(unapplied), constraint_statuses={c.name: c.status for c in constraints})
     return PatchReport(
         patch=patch, constraints=constraints, unapplied=tuple(unapplied),
         old_bounds=bounds(base, impacted), new_bounds=bounds(reimported, impacted),

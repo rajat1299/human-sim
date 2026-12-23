@@ -189,7 +189,7 @@ class Body(Record):
 class Design(Record):
     id: Name
     label: Name
-    edits_m: tuple[tuple[Name, float], ...]
+    edits_m: tuple[tuple[Name, float | Name], ...]
     scene: tuple[Node, ...]
 
 

@@ -1,4 +1,4 @@
-"""Search a design space, expose the Pareto front, and recommend only on held-out evidence.
+"""Search a design space, expose the Pareto front, and rank edits for review.
 
 Callables supplied by the integrator:
   evaluate(design_id, edits, study) -> Ledger          search fidelity
@@ -15,16 +15,18 @@ declaration is trusted: identical evidence is flagged but cannot prove a run was
 The result never claims a global optimum.
 """
 
+from collections.abc import Callable, Iterable
 from hashlib import sha256
 from itertools import product
 from math import ceil, fsum, prod
 
 import numpy as np
 
-from studies.analysis.ledger import summarize
+from contracts.inputs import Experiment
+from studies.analysis.ledger import Ledger, Study, TrialKey, summarize
 from studies.analysis.paired import EPS, compare
 
-from .space import design_id
+from .space import CostModel, DesignSpace, Edits, design_id
 
 NUISANCES = ("nominal", "stance", "friction", "load", "geometry")
 MINIMIZE = ("cost", "worst_group_loss")
@@ -189,10 +191,17 @@ def _independent_bodies(cohort, policies):
     return {p: min(len(units.get((p, task), ())) for task in tasks) for p in policies}
 
 
-def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None, screen=None,
-             holdout=None, confirm=None, max_candidates=256, max_finalists=5,
-             max_group_loss=0.0, audit_fraction=0.1, replicates=2000):
+def optimize(experiment: Experiment, space: DesignSpace, study: Study,
+             evaluate: Callable[[str, Edits, Study], Ledger], *,
+             check: Callable[[Edits], dict[str, str]] | None = None,
+             cost_model: CostModel | None = None,
+             screen: Callable[[Edits], Iterable[TrialKey]] | None = None,
+             holdout: Study | None = None,
+             confirm: Callable[[str, Edits, Study, str], Ledger] | None = None,
+             max_candidates=256, max_finalists=5,
+             audit_fraction=0.1, replicates=2000):
     _validate(experiment, space, study, holdout)
+    max_group_loss = experiment.search.max_group_loss
     rng = np.random.default_rng(experiment.seed)
     ledgers, screened, excluded, rejected = {}, {}, {}, {}
 
@@ -388,21 +397,21 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
 
     # enough independent bodies in every declared policy, both searched and held out
     declared_policies = [p.id for p in experiment.policies]
-    held_out_size = getattr(experiment.population, "holdout_identities", None)
+    held_out_size = experiment.population.holdout_identities
     sizes = [("search", study, experiment.population.identities), ("held-out", holdout, held_out_size)]
     bodies = {name: _independent_bodies(cohort, declared_policies) if cohort else {}
               for name, cohort, _ in sizes}
     short = []
     if not held_out_size:
         short.append("no edit can be recommended: the experiment declares no held-out size "
-                     "(population.holdout_identities, which the v1 contract does not have yet)")
+                     "(population.holdout_identities)")
     for name, _, needed in sizes:
         few = {p: n for p, n in bodies[name].items() if needed is not None and n < needed}
         if few:
             short.append(f"too few {name} bodies to recommend: {few} of {needed} declared per policy")
     reasons += short
 
-    decision, recommended = "abstain", None
+    decision, best_candidate = "abstain", None
     if errors:
         reasons.append(f"execution errors block a final recommendation: {errors}")
     elif not screen_valid:
@@ -414,14 +423,15 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
         best = [c for c in qualified
                 if all(c is o or _dominates(c, o, objectives, ledgers) for o in rivals)]
         if best:
-            decision, recommended = "recommend", best[0]["id"]
+            best_candidate = best[0]["id"]
+            reasons.append("independent verification of full-task search and confirmation evidence is unavailable")
         else:
             decision = "tradeoffs"
             reasons.append("no candidate dominates the others: they tie, trade objectives "
                            "or improvements were left unconfirmed")
 
     # flags that do not change the decision but that a reader needs beside it
-    for winner in (c for c in candidates if c["id"] == recommended):
+    for winner in (c for c in candidates if c["id"] == best_candidate):
         ahead = [o["id"] for o in eligible
                  if not _recommendable(o) and _dominates(o, winner, objectives, ledgers)]
         if ahead:
@@ -440,7 +450,8 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
     return {
         "decision": decision,
-        "recommended": recommended,
+        "recommended": None,
+        "best_candidate": best_candidate,
         "confirmed": [c["id"] for c in qualified],
         "reasons": reasons,
         "cohort": cohort,

@@ -117,7 +117,7 @@ def test_experiment_without_a_scene_is_unknown_never_pass(tmp_path):
     assert cli(tmp_path, "export", "designs", "--review-only")["status"] == "unknown"
 
 
-def test_studio_reports_that_it_is_unavailable(tmp_path):
+def test_studio_reports_that_it_is_unavailable_in_engine_only_build(tmp_path):
     cli(tmp_path, "scenario", "step", "--output", "run")
-    error = cli(tmp_path, "studio", "run", ok=False)
+    error = cli(tmp_path, "studio", "run", ok=False, block=["reports"])
     assert "unavailable" in error and "Traceback" not in error

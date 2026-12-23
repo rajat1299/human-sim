@@ -6,10 +6,11 @@ import json
 
 import pytest
 
+from contracts.records import Trajectory
 from studies.measurement import evaluate as ev
 from studies.measurement import ingest
 from studies.measurement.ingest import delete_participant, import_export
-from studies.measurement.records import METRICS, Registration
+from studies.measurement.records import METRICS, MeasuredTrial, Prediction, Registration, Series
 
 FRAME = "x_right_y_up_z_toward_user"
 
@@ -460,3 +461,24 @@ def test_command_line_register_import_run_delete(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["trials"]["locked"] == 1
     ingest.main(delete)
     assert "removed 1 trials" in capsys.readouterr().out
+
+
+def test_predicted_wrist_uses_the_named_actor_and_every_timestamp(tmp_path):
+    observed = MeasuredTrial.model_validate_json(Study(tmp_path).add("t1").read_bytes())
+    pose = {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]}
+    raw = {"schema": "human-sim.trajectory.v1", "trial_key": "fixture",
+           "samples": [{"t": t, "roots": {"actor": pose, "other": pose},
+                        "landmarks": {"actor/right_wrist": [0.1 * t, 1, 0.02],
+                                      "other/right_wrist": [9, 9, 9]}}
+                       for t in (0.0, 0.2, 1.0)]}
+    trajectory = Trajectory.model_validate_json(json.dumps(raw))
+    wrist = Series.from_right_wrist(trajectory, "actor")
+    assert wrist.t == (0.0, 0.2, 1.0)
+    assert wrist.xyz[1] == pytest.approx((0.02, 1, 0.02))
+    prediction = Prediction(model="linked_arm", model_digest="fixture", trial_id="t1",
+                            verdict="pass", wrist_m=wrist)
+    assert ev.score(observed, prediction)["trajectory_error_m"] == pytest.approx(0.02)
+
+    del raw["samples"][1]["landmarks"]["actor/right_wrist"]
+    with pytest.raises(ValueError, match="incomplete wrist"):
+        Series.from_right_wrist(Trajectory.model_validate_json(json.dumps(raw)), "actor")

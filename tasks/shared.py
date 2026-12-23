@@ -33,29 +33,22 @@ def inventory(scene: contracts.Scene, editable=None) -> SceneInventory:
 
 
 def to_record(task: CompiledTask, *, tolerances: dict, timeout_s: float,
-              scoring: str) -> contracts.Task:
-    """The shared Task record. It drops invariants, gates, per-step actions, effects and
-    `uses`, and contacts list only what steps add to the baseline on CompiledStep.
-    A consumer that needs any of those must read the CompiledTask."""
-    if any(actor.hands != 2 for actor in task.actors):
-        raise TaskError("contracts.Task cannot express hand counts")
+              scoring: str, tolerance_units: dict | None = None) -> contracts.Task:
+    """Export the compiled step rules alongside the expanded dependency graph."""
     ids = {s.id for s in task.steps}
     choices = {}
     for step in task.steps:
-        if step.recovers or step.deadline_s:
-            raise TaskError(f"{step.id}: contracts.Task cannot express recovery or step deadlines")
         if step.choice:
             choices.setdefault(step.choice, []).append(step.id)
-    alternatives = {member for members in choices.values() for member in members}
     predecessors = {}
     for step in task.steps:
-        if single := alternatives & set(step.after):
-            raise TaskError(f"{step.id}: contracts.Task cannot depend on one alternative {sorted(single)}")
         # a choice name expands to its members, of which exactly one runs
         predecessors[step.id] = tuple(
             name for dep in step.after for name in ([dep] if dep in ids else choices[dep]))
     return contracts.Task(
         schema="human-sim.task.v1", id=task.task_id, actors=tuple(a.id for a in task.actors),
+        hands={a.id: a.hands for a in task.actors}, steps=task.steps,
+        invariants=task.invariants, gates=task.gates, tolerance_units=tolerance_units or {},
         initial=task.initial, goals=task.goals, predecessors=predecessors,
         alternatives=tuple(tuple(members) for members in choices.values()),
         allowed_contacts=tuple(dict.fromkeys(pair for s in task.steps for pair in s.contacts)),

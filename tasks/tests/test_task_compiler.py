@@ -389,7 +389,7 @@ def export(spec):
     return to_record(compile_task(spec, SCENE), tolerances={}, timeout_s=10.0, scoring="all_goals")
 
 
-def test_shared_record_expands_choices_and_refuses_what_it_cannot_say():
+def test_shared_record_preserves_choices_recovery_deadlines_and_hands():
     ways = [step("by_handle", "open", "door", ["go"], via="handle", choice="opening"),
             step("unaided", "open", "door", ["go"], choice="opening")]
     steps = [REACH[0], *ways, step("take", "grasp_and_remove", "cup", ["opening"])]
@@ -397,7 +397,9 @@ def test_shared_record_expands_choices_and_refuses_what_it_cannot_say():
     assert record.predecessors["take"] == ("by_handle", "unaided")
     assert record.alternatives == (("by_handle", "unaided"),)
     fix = step("reposition", "approach", "handle", recovers="open")
-    with pytest.raises(TaskError, match="cannot express recovery"):
-        export(task(REACH + [fix], ["actor.holding_cup"]))
-    with pytest.raises(TaskError, match="hand counts"):
-        export(task(REACH, ["actor.holding_cup"], actors=[{"id": "actor", "hands": 1}]))
+    fix["deadline_s"] = 4.0
+    recovery = export(task(REACH + [fix], ["actor.holding_cup"]))
+    assert recovery.steps[-1].recovers == "open"
+    assert recovery.steps[-1].deadline_s == 4.0
+    single = export(task(REACH, ["actor.holding_cup"], actors=[{"id": "actor", "hands": 1}]))
+    assert single.hands == {"actor": 1}

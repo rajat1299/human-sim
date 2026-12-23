@@ -35,7 +35,9 @@ def test_parametric_patch_writes_a_copy_and_reverses(tmp_path, params_file):
     assert report.status == "accepted", report
     assert params_file.read_bytes() == before
     assert report.patch.edits == {"shelf.top_y": 1.5}
-    assert report.patch.reverse_edits == {"shelf.top_y": pytest.approx(0.15)}
+    assert report.patch.reverse_edits == {"shelf.top_y": pytest.approx(1.65)}
+    assert report.patch.candidate_digest == report.candidate_digest
+    assert report.patch.constraint_statuses == {c.name: c.status for c in report.constraints}
     assert {"shelf", "cup"} <= set(report.patch.impacted_ids)
     assert "table" not in report.patch.impacted_ids
     assert report.old_bounds["cup"][0][1] - report.new_bounds["cup"][0][1] == pytest.approx(0.15)
@@ -46,7 +48,7 @@ def test_parametric_patch_writes_a_copy_and_reverses(tmp_path, params_file):
     # the reverse patch goes through the same entry point and restores the base
     candidate = tmp_path / "out" / "kitchen.candidate.json"
     back = export_patch(candidate, report.patch.reverse_edits, compile_scene(candidate).digest,
-                        tmp_path / "back", rerun=cup_position)
+                        tmp_path / "back", rerun=cup_position, edit_semantics=report.patch.edit_semantics)
     assert back.status == "accepted"
     restored = load_params(tmp_path / "back" / "kitchen.candidate.candidate.json")
     assert restored == KitchenParams()

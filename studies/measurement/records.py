@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator
 
 from contracts.inputs import Name, Names, Record, Vec3, unique
+from contracts.records import Trajectory
 
 Split = Literal["train", "tune", "locked"]
 Verdict = Literal["pass", "fail", "unknown", "error"]
@@ -110,6 +111,15 @@ class Series(Record):
     """Timestamped xyz samples on the observed trial's synchronized clock."""
     t: tuple[float, ...] = Field(min_length=2)
     xyz: tuple[Vec3, ...]
+
+    @classmethod
+    def from_right_wrist(cls, trajectory: Trajectory, actor: str) -> "Series":
+        """Use all world-space samples on the original clock, without filling gaps."""
+        key = f"{actor}/right_wrist"
+        if any(key not in sample.landmarks for sample in trajectory.samples):
+            raise ValueError(f"incomplete wrist trajectory for {actor}")
+        return cls(t=tuple(s.t for s in trajectory.samples),
+                   xyz=tuple(s.landmarks[key] for s in trajectory.samples))
 
     @model_validator(mode="after")
     def aligned(self):

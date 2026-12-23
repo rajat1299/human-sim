@@ -75,22 +75,31 @@ def test_scenarios_export_the_shared_task_record(path):
     assert record.tolerances["cup_tilt_max_rad"] > 0 and "task_timeout_s" not in record.tolerances
 
 
-@pytest.mark.parametrize("field", ["steps", "invariants", "gates"])
-def test_the_shared_task_record_cannot_carry_these_yet(field):
-    """Schema request to Codex: a planner and verifier need each of these."""
-    data = load(AISLE).task_record().model_dump(mode="json", by_alias=True)
-    with pytest.raises(ValidationError, match=f"{field}\n.*Extra inputs"):
-        Task.model_validate_json(json.dumps({**data, field: []}))
+    restored = Task.model_validate_json(record.model_dump_json())
+    assert restored.steps == scenario.task.steps
+    assert restored.invariants == scenario.task.invariants
+    assert restored.gates == scenario.task.gates
+    assert restored.tolerance_units["cup_tilt_max_rad"] == "rad"
+    assert restored.tolerance_units["fill_volume_relative"] == "1"
 
 
 @pytest.mark.parametrize("field, value", [
     ("actor", "a"), ("choice", "c"), ("recovers", "open"), ("deadline_s", 5.0), ("uses", ["floor"])])
-def test_the_shared_contract_cannot_express_these_yet(field, value):
-    """Schema request to Codex: Action needs these. Delete each once it has it."""
+def test_experiment_preserves_action_fields(field, value):
     data = json.loads(KITCHEN.read_text())
     data["actions"][0][field] = value
-    with pytest.raises(ValidationError, match=f"actions.0.{field}\n.*Extra inputs"):
-        Experiment.model_validate_json(json.dumps(data))
+    experiment = Experiment.model_validate_json(json.dumps(data))
+    assert experiment.actions[0].model_dump(mode="json")[field] == value
+
+
+def test_designs_include_absolute_choices_and_numeric_deltas(tmp_path):
+    path = variant(tmp_path, lambda d: d["designs"][2].update(edits_m=[["door.hinge_side", "right"]]))
+    scenario = load(path)
+    assert scenario.designs["base"].digest == scenario.scene.digest
+    assert scenario.designs["lower"].parameter("shelf.top_y") == pytest.approx(
+        scenario.scene.parameter("shelf.top_y") - 0.15)
+    assert scenario.designs["forward"].parameter("door.hinge_side") == "right"
+    assert scenario.designs["forward"].digest != scenario.scene.digest
 
 
 def variant(tmp_path, change):

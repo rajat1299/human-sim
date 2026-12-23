@@ -96,9 +96,13 @@ export function staleDesigns(bundle: Bundle, draft: Experiment | null, overrides
   return bundle.designs.some((d) => d.edits_m.length === 0 && stale.has(d.id)) ? all : stale;
 }
 
-function sameEdits(a: [string, number][], b: [string, number][]): boolean {
+function sameEdits(a: [string, number | string][], b: [string, number | string][]): boolean {
   const other = new Map(b);
-  return a.length === b.length && a.every(([name, value]) => other.has(name) && Math.abs(other.get(name)! - value) < 1e-9);
+  return a.length === b.length && a.every(([name, value]) => {
+    const prior = other.get(name);
+    return typeof value === "number" && typeof prior === "number"
+      ? Math.abs(prior - value) < 1e-9 : prior === value;
+  });
 }
 
 /** Designs in the draft that have no stored results. */
@@ -111,18 +115,18 @@ export function unrunDesigns(bundle: Bundle, draft: Experiment | null): string[]
 export function unusable(draft: unknown): string | null {
   const object = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   const text = (v: unknown) => typeof v === "string" && v !== "";
-  const edit = (v: unknown) => Array.isArray(v) && v.length === 2 && text(v[0]) && Number.isFinite(v[1]);
+  const edit = (v: unknown) => Array.isArray(v) && v.length === 2 && text(v[0]) && (Number.isFinite(v[1]) || text(v[1]));
   if (!object(draft)) return "an experiment is a JSON object";
   if (!Array.isArray(draft.designs) || !draft.designs.every((d) => object(d) && text(d.id) && Array.isArray(d.edits_m) && d.edits_m.every(edit))) {
-    return "designs must each have an id and edits_m pairs of variable and metres";
+    return "designs must each have an id and edits_m pairs of variable and metres or a choice";
   }
   const unique = (names: string[]) => new Set(names).size === names.length;
-  const designs = draft.designs as { id: string; edits_m: [string, number][] }[];
+  const designs = draft.designs as { id: string; edits_m: [string, number | string][] }[];
   if (!unique(designs.map((d) => d.id)) || !designs.every((d) => unique(d.edits_m.map((e) => e[0])))) {
     return "design ids, and the variables one design edits, must not repeat";
   }
-  if (!Array.isArray(draft.actions) || !draft.actions.every((a) => object(a) && text(a.id) && text(a.op) && text(a.target) && Array.isArray(a.after))) {
-    return "actions must each have id, op, target and after";
+  if (!Array.isArray(draft.actions) || !draft.actions.every((a) => object(a) && text(a.id) && text(a.op) && text(a.target) && (a.after === undefined || Array.isArray(a.after)))) {
+    return "actions need an id, op and target, with an optional after list";
   }
   if (!object(draft.search) || !Array.isArray(draft.search.variables)) return "search.variables is missing";
   if (!object(draft.population) || !Number.isFinite(draft.population.identities)) return "population.identities is missing";

@@ -86,6 +86,7 @@ export interface Population {
   identities: number;
   pair_across_designs: boolean;
   weighting: string;
+  holdout_identities?: number | null;
   holdout_seed: number;
 }
 export interface Policy {
@@ -101,25 +102,31 @@ export interface Action {
   id: string;
   op: string;
   target: string;
-  after: string[];
+  after?: string[];
+  actor?: string;
+  choice?: string | null;
+  recovers?: string | null;
+  deadline_s?: number | null;
+  uses?: string[];
   via?: string | null;
   to?: string | null;
   volume_m3?: number | null;
 }
 export interface Design {
   id: string;
-  edits_m: [string, number][];
+  edits_m: [string, number | string][];
 }
 export interface Search {
   variables: string[];
   constraints: string[];
   primary: string;
   secondary: string[];
+  max_group_loss?: number;
 }
 export interface Design1 {
   id: string;
   label: string;
-  edits_m: [string, number][];
+  edits_m: [string, number | string][];
   scene: (Box | Sphere | Capsule | Mesh)[];
 }
 export interface Box {
