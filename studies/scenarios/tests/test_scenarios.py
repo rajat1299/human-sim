@@ -28,7 +28,8 @@ def test_scenarios_compile_and_report_missing_data(path):
     scenario = load(path)
     report = scenario.report()
     assert scenario.task.witness_order and report["status"] == "unresolved"
-    assert report["requirements"]["capabilities"]["status"] == "missing"
+    for need in ("capabilities", "contact_materials"):
+        assert report["requirements"][need]["status"] == "partial"
     assert report["requirements"]["scene"]["status"] == "provisional"
     assert report["scene_digest"] == scenario.scene.digest
     for requirement in report["requirements"].values():

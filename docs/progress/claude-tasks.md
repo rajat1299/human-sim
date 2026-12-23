@@ -18,7 +18,7 @@ which includes Codex's `codex/engine` at `3f460b6`.
 | Parcel handoff in the shared aisle | implemented and tested at task level | `shared_aisle_handoff.json` on `registry://aisle/narrow-with-bay`. Parcel mass and friction are unresolved. The transfer itself is not verified: `receiver_grasp_verified` is a condition left for a verifier |
 | `contracts.Scene` input | implemented and tested | Same kitchen steps and gates as the unit test inventory |
 | `contracts.Task` export | implemented, unverified against a consumer | No runtime code reads it yet |
-| Capabilities, materials, initial poses, cost model, solver budgets, validation domains | externally blocked | No sourced data. Reported `missing`, so every scenario is `unresolved` |
+| Capabilities, materials, initial poses, cost model, solver budgets, validation domains | externally blocked | Capabilities and materials are now `partial` (see claude-sourced-data.md); the rest have no sourced data and are `missing`. Every scenario is `unresolved` |
 | Powered chair | fixture | world/'s invented envelope. Not placed in any scenario scene |
 | Scene geometry, task tolerances, edit limits | provisional | Design assumptions and authored defaults, none measured |
 

@@ -27,7 +27,8 @@ REGISTRY = Path(__file__).parent / "registry.json"
 # needed to run any task, whether or not an Experiment lists them in requires_registry
 TASK_REQUIRES = ("scene", "capabilities", "contact_materials", "task_tolerances",
                  "initial_poses", "solver_budgets", "validation_domains")
-AVAILABLE = {"resolved", "provisional"}  # a fixture is a stand-in, so it is not
+# a fixture is a stand-in and a partial entry lacks values the need requires: neither is
+AVAILABLE = {"resolved", "provisional"}
 # measured facts an invariant needs from the scene, as world/ names them when unresolved
 SCENE_FACTS = {
     "allowed_contacts_only": ("geometry",),
@@ -56,7 +57,7 @@ class ScenarioError(ValueError):
 
 
 class Entry(Record):
-    status: Literal["resolved", "provisional", "fixture", "missing"]
+    status: Literal["resolved", "provisional", "partial", "fixture", "missing"]
     note: str | None = None
     world: str | None = None  # reference world.compile_scene understands
     overrides: dict[str, float] = Field(default_factory=dict)  # scene parameters
@@ -202,7 +203,7 @@ def resolve(spec: Experiment | TaskSpec, book: Registry | None = None) -> Scenar
 
     refs = {**mapping, "scene": scene_ref}
     if devices:  # ponytail: one row for all devices, showing the least available one
-        rank = ["missing", "fixture", "provisional", "resolved"]
+        rank = ["missing", "partial", "fixture", "provisional", "resolved"]
         refs["device"] = min(devices, key=lambda d: rank.index(entry(d).status))
     keys = [*TASK_REQUIRES, *(experiment.requires_registry if experiment else ())]
     keys += ["edit_bounds", "cost_model"] * bool(experiment) + ["device"] * bool(devices)
