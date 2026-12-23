@@ -256,7 +256,7 @@ def test_a_gain_that_harms_a_group_is_not_recommended():
 
     strict = attempt()
     assert strict["decision"] == "abstain" and strict["confirmed"] == []
-    assert candidate(strict, "shelf.top_y=-0.15")["confirmations"] == {}
+    assert not any(c["confirmations"] for c in strict["candidates"])
     assert attempt(max_group_loss=1.0)["confirmed"]
 
 
@@ -362,3 +362,97 @@ def test_holdout_and_study_must_cover_what_was_searched():
     grouped = study(8, groups=["a"] * 8, policies=POLICIES)
     with pytest.raises(ValueError, match="group"):
         optimize(EXPERIMENT, SPACE, grouped, evaluate, holdout=HOLDOUT)
+
+
+def test_a_failed_finalist_does_not_hide_what_it_displaced():
+    drops = {0.05: (5, 350.0), 0.1: (7, 300.0), 0.15: (3, 100.0)}  # passes of 8, cost
+    space = DesignSpace(variables=(
+        Variable(name="shelf.top_y", element="shelf", values=tuple(-d for d in drops)),))
+
+    class Cost:
+        budget = 500.0
+
+        def cost(self, edits):
+            return drops[-edits[0][1]][1] if edits else 0.0
+
+    def mixed(design, edits, s, variant=""):
+        drop = -dict(edits).get("shelf.top_y", 0)
+        passes = drops.get(drop, (0, 0))[0]
+        return ledger(s, ["pass"] * passes + ["fail"] * (8 - passes), design, variant=variant)
+
+    def heldout(design, edits, s, nuisance):
+        unlucky = dict(edits).get("shelf.top_y") == -0.1
+        return mixed(design, () if unlucky else edits, s, variant=nuisance + design)
+
+    experiment = EXPERIMENT.model_copy(update={"designs": EXPERIMENT.designs[:1]})
+    result = optimize(experiment, space, SEARCH, mixed, check=passing_checks, cost_model=Cost(),
+                      holdout=HOLDOUT, confirm=heldout, replicates=20)
+    assert result["decision"] == "tradeoffs", result["reasons"]
+
+
+def test_partly_unmeasured_effort_cannot_decide_dominance():
+    def sparse(design, edits, s, variant=""):
+        passes = {-0.15: 6, -0.1: 4}.get(dict(edits).get("shelf.top_y"), 2)
+        effort = [50.0] * 8
+        if passes == 6:
+            effort = [49.0] + [None] * 7
+        return ledger(s, ["pass"] * passes + ["fail"] * (8 - passes), design, variant=variant,
+                      effort=effort)
+
+    space = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", values=(-0.1, -0.15)),))
+    result = optimize(EXPERIMENT, space, SEARCH, sparse, check=passing_checks, cost_model=FLAT,
+                      replicates=20)
+    assert "shelf.top_y=-0.1" in result["front"]
+
+
+def test_every_edit_and_perturbation_must_reach_the_evaluator():
+    def unedited(design, edits, s):
+        return ledger(s, outcomes(edits, s), design, revision="rev-base")
+
+    with pytest.raises(ValueError, match="unedited scene"):
+        run(evaluate=unedited)
+
+    def moved(design, edits, s, nuisance):
+        revision = "stale" if nuisance == "friction" else None
+        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
+
+    with pytest.raises(ValueError, match="friction confirmation"):
+        run(confirm=moved)
+
+    def mostly_cached(design, edits, s, nuisance):
+        real = evaluate(design, edits, s, "nominal")
+        fresh = evaluate(design, edits, s, nuisance).results[0]
+        return real.model_copy(update={"results": (fresh, *real.results[1:])})
+
+    with pytest.raises(ValueError, match="ignored"):
+        run(confirm=mostly_cached)
+
+
+def test_the_study_must_belong_to_the_experiment():
+    with pytest.raises(ValueError, match="another scenario"):
+        optimize(EXPERIMENT, SPACE, study(8, policies=POLICIES, scenario="other"), evaluate)
+    with pytest.raises(ValueError, match="experiment seed"):
+        optimize(EXPERIMENT, SPACE, study(8, seed=1, policies=POLICIES), evaluate)
+    with pytest.raises(ValueError, match="another scenario"):
+        run(holdout=study(8, seed=9083, prefix="h", policies=POLICIES, scenario="other"))
+    unpaired = EXPERIMENT.model_copy(update={
+        "population": EXPERIMENT.population.model_copy(update={"pair_across_designs": False})})
+    with pytest.raises(ValueError, match="paired"):
+        optimize(unpaired, SPACE, SEARCH, evaluate)
+    with pytest.raises(ValueError, match="another study or design"):
+        run(evaluate=lambda design, edits, s: ledger(s, outcomes(edits, s), "wrong"))
+
+
+def test_patch_lists_only_passed_constraints_and_respects_bounds():
+    def unsure(edits):
+        return {**passing_checks(edits), "preserve_storage": "unknown"}
+
+    exported = export_patch(run(check=unsure), "shelf.top_y=-0.15", SPACE)
+    assert "preserve_storage" not in exported["patch"].constraints
+    tight = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", original=1.65,
+                                            values=increments(-0.08, 0, 0.04)),))
+    result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, replicates=20)
+    outside = export_patch(result, "shelf.top_y=-0.15", tight)
+    assert outside["patch"] is None and "bounds" in outside["review"]["patch_withheld"]
+    inside = export_patch(result, "shelf.top_y=-0.08", tight)["patch"]
+    assert inside.impacted_ids == ("shelf",)

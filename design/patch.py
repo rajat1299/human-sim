@@ -27,14 +27,21 @@ def export_patch(result, candidate_id, space):
         else:
             old[name] = variable.original
             new[name] = value if isinstance(value, str) else round(variable.original + value, 9)
-        if variable and variable.impacted:
+        if variable:
             impacted.update((variable.element, *variable.impacted))
-        else:
+        if not (variable and variable.impacted):
             unresolved.append(name)
 
     comparison = candidate["comparison"]
+    withheld = []
+    if unknown:  # never write a delta where an absolute value is expected
+        withheld.append(f"original value unknown for {unknown}")
+    if not candidate["within_space"]:
+        withheld.append("edit is outside the declared bounds, increments or variables")
+    if comparison["baseline_revision"].startswith("standin:"):
+        withheld.append("no real scene digest to check the base against")
     patch = None
-    if not unknown:  # never write a delta where an absolute value is expected
+    if not withheld:
         patch = Patch(
             schema="human-sim.patch.v1",
             base_digest=comparison["baseline_revision"],
@@ -56,7 +63,8 @@ def export_patch(result, candidate_id, space):
             "instructions": instructions,  # for edits world/ cannot write to a copy
             "locations": locations,
             "unresolved_impacts": unresolved,
-            "patch_withheld": f"original value unknown for {unknown}" if unknown else None,
+            "patch_withheld": "; ".join(withheld) or None,
+            "within_space": candidate["within_space"],
             "constraints": candidate["constraints"],
             "comparison": comparison,
             "confirmations": candidate["confirmations"],

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from runtime.execution import compare as runtime_compare
 from runtime.execution import evaluate
 
@@ -33,3 +35,30 @@ def test_the_unresolved_full_experiment_stays_unresolved():
     assert result["verdict"] == "unresolved"
     assert result["change"]["clusters"] == 4  # one per body, not one per body and policy
     assert set(result["groups"]) == {"policy=standing", "policy=seated"}
+
+
+def test_rows_keep_their_outcome_reference_and_reason():
+    run = evaluate(json.loads((DOCS / "kitchen.json").read_text()))
+    ledgers = ledgers_from_run(run)
+    result, = ledgers["base"].results
+    assert result.outcome == run["outcomes"][0]["outcome"]["trial_key"] and result.evidence
+    assert ledgers["base"].revision.startswith("standin:")
+    assert ledgers["base"].revision != ledgers["lower"].revision
+
+
+def test_runs_with_different_frozen_inputs_do_not_pair():
+    raw = json.loads((DOCS / "experiment.json").read_text())
+    raw["population"]["identities"] = 2
+    base = ledgers_from_run(evaluate(raw))["base"]
+    changed = json.loads(json.dumps(raw))
+    changed["goals"] = changed["goals"][:1]
+    with pytest.raises(ValueError, match="different frozen studies"):
+        compare(base, ledgers_from_run(evaluate(changed))["base"])
+    held_out = ledgers_from_run(evaluate({**raw, "seed": 9083}))["base"]
+    assert not {t.cluster for t in base.study.trials} & {t.cluster for t in held_out.study.trials}
+    assert held_out.revision == base.revision  # same scene, so confirmation can be matched
+    for field, value in (("pair_across_designs", False), ("weighting", "custom")):
+        other = json.loads(json.dumps(raw))
+        other["population"][field] = value
+        with pytest.raises(ValueError):
+            ledgers_from_run(evaluate(other))

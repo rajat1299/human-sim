@@ -3,8 +3,9 @@
 from studies.analysis import Ledger, Result, Study, Trial, TrialKey
 
 
-def study(n, seed=230126, prefix="p", groups=None, draws=1, policies=("standing",), weights=None):
-    return Study(scenario="fixture", solver="fixture", seed=seed, trials=tuple(
+def study(n, seed=230126, prefix="p", groups=None, draws=1, policies=("standing",), weights=None,
+          scenario="kitchen-retrieve-fill-serve"):
+    return Study(scenario=scenario, solver="fixture", seed=seed, trials=tuple(
         Trial(key=TrialKey(participant=f"{prefix}{i}", task="t", policy=policies[i % len(policies)], draw=d),
               weight=weights[i] if weights else 1.0, cluster=f"{prefix}{i}",
               groups=(("arm", groups[i]),) if groups else ())

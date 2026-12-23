@@ -6,8 +6,8 @@ Callables supplied by the integrator:
   check(edits) -> {constraint: "pass" | "fail" | "unknown"}
   screen(edits) -> trial keys PROVEN to fail (an exclusion bound, not a heuristic)
 
-Evidence digests must cover the nuisance, and nominal confirmation must report the
-same scene revision as the search.
+Evidence digests must cover the nuisance. An edited scene needs its own revision, and
+every confirmation except geometry must report the revision that was searched.
 
 The result never claims a global optimum.
 """
@@ -97,6 +97,8 @@ def _dominates(a, b, objectives, ledgers):
     for name in objectives:
         if name in PAIRED:
             difference, support = _paired_metric(mine, theirs, PAIRED[name])
+            if support < len(_passed(mine) & _passed(theirs)):
+                return False  # some shared passes are unmeasured
             if difference is None:
                 if b["objectives"]["verified_task_mass"] == 0:
                     continue  # nothing was completed, so there is nothing to measure
@@ -137,6 +139,10 @@ def _validate(experiment, space, study, holdout):
     undeclared = set(space.by_name) - set(experiment.search.variables) - declared
     if undeclared:
         raise ValueError(f"variables not declared by the experiment: {sorted(undeclared)}")
+    if not experiment.population.pair_across_designs:
+        raise ValueError("designs can only be compared when the population is paired across them")
+    if study.scenario != experiment.id:
+        raise ValueError("search study is for another scenario than the experiment")
     if study.seed != experiment.seed:
         raise ValueError("search study does not use the experiment seed")
     missing = {p.id for p in experiment.policies} - {t.key.policy for t in study.trials}
@@ -172,7 +178,10 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
 
     def run(edits):
         if edits not in ledgers:
-            ledgers[edits] = checked(evaluate(design_id(edits), edits, study), edits, study)
+            ledger = checked(evaluate(design_id(edits), edits, study), edits, study)
+            if edits and ledger.revision == ledgers[()].revision:
+                raise ValueError(f"{design_id(edits)} was evaluated on the unedited scene revision")
+            ledgers[edits] = ledger
         return ledgers[edits]
 
     def constraints_of(edits):
@@ -283,11 +292,11 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
             for o in eligible if o is not c)
 
     reasons = []
-    worthy = [c for c in eligible
-              if c["on_front"] and c["edits"] and _recommendable(c)
-              and c["comparison"]["change"]["lower"] > EPS
-              and _group_loss(c["comparison"]) <= max_group_loss + EPS]
-    finalists = _diverse(worthy, max_finalists)
+    improving = [c for c in eligible
+                 if c["edits"] and _recommendable(c)
+                 and c["comparison"]["change"]["lower"] > EPS
+                 and _group_loss(c["comparison"]) <= max_group_loss + EPS]
+    finalists = _diverse([c for c in improving if c["on_front"]], max_finalists)
     if not finalists:
         reasons.append("no candidate has a positive conservative improvement with every constraint met")
 
@@ -298,12 +307,13 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     elif finalists:
         def confirmed(edits, nuisance, nominal=None):
             ledger = checked(confirm(design_id(edits), edits, holdout, nuisance), edits, holdout)
-            if nuisance == "nominal":
-                if ledger.revision != ledgers[edits].revision:
-                    raise ValueError("confirmation ran on another scene revision than the search")
-            elif ({r.evidence for r in ledger.results if r.evidence}
-                  and {r.evidence for r in ledger.results} == {r.evidence for r in nominal.results}):
-                raise ValueError(f"evaluator ignored the {nuisance} perturbation")
+            # only a geometry perturbation may move the scene
+            if nuisance != "geometry" and ledger.revision != ledgers[edits].revision:
+                raise ValueError(f"{nuisance} confirmation ran on another scene revision than the search")
+            if nominal is not None:
+                before = {r.key: r.evidence for r in nominal.results if r.evidence}
+                if any(before.get(r.key) == r.evidence for r in ledger.results if r.evidence):
+                    raise ValueError(f"evaluator ignored the {nuisance} perturbation")
             return ledger
 
         def perturbed(edits):
@@ -335,8 +345,9 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     elif not screen_valid:
         reasons.append("the screening bound was contradicted by a full evaluation; fix it and rerun")
     elif qualified:
-        # a winner must also beat the worthy candidates the finalist limit left unconfirmed
-        rivals = qualified + [c for c in worthy if c not in finalists]
+        # A winner must also beat every improvement that was never confirmed, including ones
+        # a failed finalist had kept off the front or the finalist limit cut.
+        rivals = qualified + [c for c in improving if c not in finalists]
         best = [c for c in qualified
                 if all(c is o or _dominates(c, o, objectives, ledgers) for o in rivals)]
         if best:
@@ -344,7 +355,7 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
         else:
             decision = "tradeoffs"
             reasons.append("no candidate dominates the others: they tie, trade objectives "
-                           "or were left unconfirmed by the finalist limit")
+                           "or improvements were left unconfirmed")
 
     # flags that do not change the decision but that a reader needs beside it
     for winner in (c for c in candidates if c["id"] == recommended):
