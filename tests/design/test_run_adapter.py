@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from runtime.execution import compare as runtime_compare
-from runtime.execution import evaluate
+from runtime.execution import evaluate, serialize
 
 from studies.analysis import compare, ledgers_from_run, summarize
 
@@ -71,3 +71,15 @@ def test_evidence_identifies_the_trial_and_is_shared_across_identical_designs():
     mine, = ledgers["base"].results
     assert mine.evidence != run["outcomes"][0]["outcome"]["certificate"]
     assert ledgers["base"].study.solver == ledgers_from_run(evaluate(raw))["base"].study.solver
+
+
+@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
+                   reason="schema request: contracts.Outcome does not bind a result to scene, body or settings")
+def test_a_result_computed_for_another_design_is_rejected():
+    """The lowered-shelf result, filed as the baseline, is accepted by every record it passes through."""
+    run = evaluate(json.loads((DOCS / "kitchen.json").read_text()))
+    base, lower = run["outcomes"][0], run["outcomes"][1]
+    base.update(status=lower["status"], evidence=lower["evidence"])
+    serialize(run)  # builds a valid contracts.Outcome for the misfiled result
+    with pytest.raises(ValueError):
+        ledgers_from_run(run)
