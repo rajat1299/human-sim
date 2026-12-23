@@ -230,11 +230,13 @@ def linked_arm(study, verdicts):
 def test_no_metric_is_eligible_until_the_ledger_is_vouched_for(tmp_path, monkeypatch):
     assert not SHIPPED_LEDGER_VOUCHED
     monkeypatch.setattr(ev, "LEDGER_VOUCHED", SHIPPED_LEDGER_VOUCHED)
-    study, ids = measured(tmp_path)
+    study, ids = measured(tmp_path, people=5)  # enough for a group to be reported
     report = study.run(study.predict(dict.fromkeys(ids, "fail")))
     assert report["ledger_vouched"] is False
     metric = report["models"]["linked_arm"]["metrics"]["false_feasible_rate"]
     assert metric["status"] == "not_eligible_ledger_not_vouched"
+    group = report["models"]["linked_arm"]["groups"]["band=x"]["metrics"]["false_feasible_rate"]
+    assert group["status"] == "not_eligible_ledger_not_vouched"
     assert "eligible" not in statuses(report)
 
 

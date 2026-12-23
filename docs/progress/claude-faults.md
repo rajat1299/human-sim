@@ -7,7 +7,7 @@ fixed" in `claude-verification.md`.
 | --- | --- | --- |
 | Replaying a patch's reverse edits as deltas gave a wrong scene marked accepted | `world.export_patch` has no default for `edit_semantics`, so every caller states it | a caller that states `delta_from_base` for absolute values is still obeyed |
 | A standalone `Outcome` accepted another design's evidence | a witness, certificate or check reference must equal `outcome_reference` over the outcome's own trial and every other field | a producer that computes a new reference over borrowed work passes; an outcome that cites nothing (no pass or fail can) is not checked |
-| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, after a trial id is imported again with other content, after any earlier run on other data or predictions, and for now always, because nothing vouches for the ledger (below) | the finer rules have no effect until that is filled |
+| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, after a trial id is imported again with other content, after any earlier run on other data or predictions, and for now always, because nothing vouches for the ledger (below) | until that is filled, the finer rules only choose which reason is shown |
 | A file missing a whole policy showed as complete | bundles list the policies asked for; a missing one counts, and a file that lists none is "not checked" | a file that attaches no run experiment and lists too few policies is believed; missing designs or bodies are not looked for |
 
 ## Closed by abstaining: a second ledger

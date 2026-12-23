@@ -26,7 +26,8 @@ MIN_PROBABILITY = 1e-12  # floor for log loss; zero-probability observations are
 MIN_GROUP_PARTICIPANTS = 5  # smaller groups are not reported, to limit re-identification
 # Unfilled requirement: something outside this tool must show that the ledger is the only
 # one ever used for the registration and has lost nothing. There is no way to show that
-# yet, so this stays False. Coordinator's call, 2026-12-23.
+# yet, so this stays False; setting it True does not meet the requirement.
+# Coordinator's call, 2026-12-23.
 LEDGER_VOUCHED = False
 FALSE_RATES = ("false_feasible_rate", "false_infeasible_rate")
 # Metrics in [0, 1], where a bootstrap over all-zero errors would claim certainty.
