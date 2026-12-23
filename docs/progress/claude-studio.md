@@ -1,6 +1,6 @@
 # Claude studio evidence
 
-Owns studio/, reports/ and tests/browser/. Code commit 4a1a425, based on
+Owns studio/, reports/ and tests/browser/. Code commit fc60b8e, based on
 main 8dfa3fa. It runs only together with codex/engine 3f460b6. Tested as that merge, from a
 fresh clone.
 
@@ -15,15 +15,32 @@ Requests to Codex, with failing examples: [schema-requests.md](../../reports/sch
 
 | Suite | Result |
 | --- | --- |
-| `pytest tests/browser` (adapters, exports, server, api round trip) | 29 passed |
-| `tests/browser: npm test` (Chromium) | 29 passed |
-| `pytest` on the whole merged repository | 143 passed, 6 skipped (none of them in tests/browser) |
+| `pytest tests/browser` (adapters, exports, server, api round trip) | 33 passed |
+| `tests/browser: npm test` (Chromium) | 32 passed |
+| `pytest` on the whole merged repository | 147 passed, 6 skipped (none of them in tests/browser) |
 | `oracle.py \| diff expected.json` | match |
 | `npm run check` in studio/ | clean |
 
-A review by Opus 5.6 of the first version reported 19 numbered problems and several smaller
-ones, mostly places where a screen could mislead. The fixes are in this commit, with tests
-for most of them. The reviewer did not re-review the fixes.
+## Review
+
+Opus 5.6 reviewed the code twice, reading and running it without editing.
+
+1. The first review reported 19 numbered problems and several smaller ones, mostly places
+   where a screen could mislead.
+2. The second review checked those fixes and found 5 serious, 6 medium and several smaller
+   problems. The serious ones: a redefined design shown as current, altered evidence shown as
+   verified, a CSV without the run's labels, a stale "Valid" message and one tab's run
+   replacing another's.
+
+The fixes for the second review are in this commit, with tests for the serious ones and most
+of the rest. **No reviewer has checked those last fixes.** The author reran the second
+review's forged-run cases: each loads as unverified or is rejected.
+
+Still open:
+
+- The 3D camera is framed from the first trial shown.
+- A run loaded from a file may claim a pass with a margin far past the limit. It is shown
+  with that margin and marked unverified, not rejected.
 
 ## Reproduce
 
@@ -41,15 +58,15 @@ Built in the cloud session, not committed. Rebuilding changes the revision shown
 
 | Artifact | SHA-256 |
 | --- | --- |
-| kitchen-report.html | `98f32cdc75862e28ab79d568bd39424becabea869eadf3125acf590355c0927e` |
-| studio-door-collision.png | `7df5d88001a858f50e44bfb71db86783cc09acc93a8d193511617beae3c13f83` |
-| studio-shelf-lowered.png | `a1c565eebc150a4e79ebe2772cbceb315876057ee7d8fc111b8c2e1792578d9e` |
+| kitchen-report.html | `8094f6dc8b99625df6cfde738e3b02b33c2d274a802c4dae9eee098ced57b593` |
+| studio-door-collision.png | `89adcb2998382774bed9304dcc1facec251d5035d09a3efee947ec6a6453311f` |
+| studio-shelf-lowered.png | `c7c27bbe3500f2c1d8c849cd5a53cf1d783ce95f9973cea529c7111aa005b2c3` |
 
 ## Status by system
 
 | System | Status | Evidence and limits |
 | --- | --- | --- |
-| Run adapters | Implemented and tested | Fixed-stance diagnostic, all nine motion scenarios and the full-task ledger. Saved runs are verified by `runtime.execution.verify`. Service results must rebuild to the stored digest first. |
+| Run adapters | Implemented and tested | Fixed-stance diagnostic, all nine motion scenarios and the full-task ledger. Saved runs are checked by `runtime.execution.verify` and shown as verified only if running the engine again gives the same result. Service results must rebuild to the stored digest first. |
 | 3D cutaway, plan, eye view | Implemented and tested | Boxes, spheres, capsules, meshes and a planar arm. No human surface exists to show. |
 | Timeline and replay | Implemented and tested | Synthetic motion only. Poses are interpolated between stored samples. Violation times are the engine's recorded times, not first contact. |
 | Evidence inspector | Implemented and tested | Numbers name their check and source. The run records no engine version. Body measurements and descriptive angles name a source but no check. |
