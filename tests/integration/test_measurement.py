@@ -230,6 +230,41 @@ def test_eligibility_uses_interval_and_budget(tmp_path):
     assert metrics["strategy_log_loss"]["status"] == "no_predeclared_budget"
 
 
+def statuses(report):
+    model = report["models"]["linked_arm"]
+    groups = [g["metrics"] for g in model["groups"].values() if "metrics" in g]
+    return {summary["status"] for part in (model["metrics"], *groups) for summary in part.values()}
+
+
+def test_looking_again_with_other_predictions_cannot_make_a_metric_eligible(tmp_path):
+    study, ids = measured(tmp_path)
+    wrong = study.predict(dict.fromkeys(ids, "pass"))
+    study.run(wrong)
+    better = study.predict(dict.fromkeys(ids, "fail"))  # tuned after seeing the first look
+    second = study.run(better)
+    assert "eligible" not in statuses(second) and "not_eligible_split_reused" in statuses(second)
+
+
+def test_repeating_a_run_exactly_keeps_its_status(tmp_path):
+    study, ids = measured(tmp_path)
+    predictions = study.predict(dict.fromkeys(ids, "fail"))
+    first = study.run(predictions)
+    assert "eligible" in statuses(first) and statuses(study.run(predictions)) == statuses(first)
+
+
+def test_a_dry_run_counts_as_a_look(tmp_path):
+    study, ids = measured(tmp_path)
+    study.run()
+    assert "eligible" not in statuses(study.run(study.predict(dict.fromkeys(ids, "fail"))))
+
+
+def test_no_metric_is_eligible_after_a_deletion(tmp_path):
+    study, ids = measured(tmp_path, people=3)
+    delete_participant(study.data, study.ledger, "p003")  # the one a model would get wrong
+    report = study.run(study.predict(dict.fromkeys(ids[:2], "fail")))
+    assert "eligible" not in statuses(report) and "not_eligible_after_deletion" in statuses(report)
+
+
 def test_abstaining_or_skipping_never_earns_eligibility(tmp_path):
     study, ids = measured(tmp_path, people=4)
     metrics = linked_arm(study, {"t1": "fail", "t2": "unknown", "t3": "unknown"})["metrics"]

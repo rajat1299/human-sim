@@ -191,8 +191,9 @@ def test_rehashed_registry_claim_rejected(tmp_path, field, bogus):
 
 
 def test_evidence_and_attempts_belong_to_the_trial():
+    from contracts import Outcome, outcome_reference
     from runtime.execution import verify_run
-    from runtime.store import digest
+    from runtime.store import digest, encode
 
     run = evaluate(read())
     assert len(run["revision"]["code"]) == 64
@@ -203,8 +204,10 @@ def test_evidence_and_attempts_belong_to_the_trial():
     for row in (base, lower):
         outcome = row["outcome"]
         assert outcome["witness"] or outcome["certificate"]
-        assert (outcome["witness"] or outcome["certificate"]) == digest(
-            {"trial_key": outcome["trial_key"], "evidence": row["evidence"]})
+        assert outcome["evidence_sha256"] == digest(row["evidence"])
+        record = Outcome.model_validate_json(encode(outcome))
+        assert (outcome["witness"] or outcome["certificate"]) == outcome_reference(
+            record.trial_key, record.status, record.checks, record.attempts, record.evidence_sha256)
     assert len(lower["outcome"]["attempts"]) == 2
     base.update(status=lower["status"], evidence=lower["evidence"])
     with pytest.raises(ValueError):

@@ -10,7 +10,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
-from contracts import Experiment, Fixture, Outcome
+from contracts import Attempt, Check, Experiment, Fixture, Outcome, outcome_reference
 from contracts.provenance import evidence_digest, make_trial
 
 from .store import digest, encode, publish
@@ -234,7 +234,7 @@ def record(result, row):
     trial = trial_for(result, row)
     status = row["status"]
     evidence = row.get("evidence")
-    ref = evidence_digest(trial.trial_key, evidence) if evidence else None
+    ref = "uncited"  # replaced below by the digest of what the outcome says
     reason = row.get("reason", (evidence or {}).get("reason", "no_verified_witness"))
     checks, attempts = [], []
     if evidence:
@@ -242,11 +242,17 @@ def record(result, row):
             checks, attempts = fixture_records(result["input"], trial, evidence, ref)
         else:
             checks, attempts = motion_records(result["input"], trial, row, ref)
+    raw_digest = digest(evidence) if evidence else None
+    if evidence:
+        ref = outcome_reference(trial.trial_key, status,
+                                [Check.model_validate_json(encode(c)) for c in checks],
+                                [Attempt.model_validate_json(encode(a)) for a in attempts], raw_digest)
+        checks = [{**c, "evidence": ref} for c in checks]
     data = {"schema": "human-sim.outcome.v1",
             "trial": trial.model_dump(mode="json"), "trial_key": trial.trial_key,
             "status": status, "attempts": attempts,
             "witness": ref if status == "pass" else None,
-            "certificate": ref if status == "fail" else None,
+            "certificate": ref if status == "fail" else None, "evidence_sha256": raw_digest,
             "reasons": [reason] if status in ("error", "unknown") else [], "checks": checks,
             "elapsed_s": None, "resources": {}, "validation": None}
     return Outcome.model_validate_json(encode(data)).model_dump(mode="json")

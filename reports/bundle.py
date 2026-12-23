@@ -249,6 +249,8 @@ class Bundle(Record):
     experiment: Experiment | None = None
     designs: tuple[Design, ...] = Field(min_length=1)
     bodies: tuple[Body, ...] = Field(min_length=1)
+    # every policy the run was asked for. Without it a missing policy cannot be seen.
+    policies: tuple[Name, ...] = ()
     trials: tuple[Trial, ...]
     comparisons: tuple[Comparison, ...] = ()
     # a design.optimize result, whole and unchanged; the studio does not interpret it
@@ -260,6 +262,11 @@ class Bundle(Record):
         if (self.run.source == "fixture") != (self.run.fixture_label is not None):
             raise ValueError("fixture runs, and only fixture runs, carry a fixture_label")
         designs = _unique("design", (d.id for d in self.designs))
+        _unique("policy", self.policies)
+        if self.policies and self.experiment and self.run.experiment_ran:
+            unlisted = {p.id for p in self.experiment.policies} - set(self.policies)
+            if unlisted:
+                raise ValueError(f"policies the experiment ran are not listed: {sorted(unlisted)}")
         bodies = _unique("body", (b.id for b in self.bodies))
         nodes = {d.id: _unique(f"node in {d.id}", (n.id for n in d.scene)) for d in self.designs}
         _unique("trial key", (t.key for t in self.trials))

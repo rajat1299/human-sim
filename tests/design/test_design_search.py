@@ -7,8 +7,8 @@ import pytest
 from analysis_fixtures import ledger, study
 
 from contracts.inputs import Experiment
-from contracts.provenance import canonical_digest, evidence_digest, make_trial
-from contracts.records import Outcome, Patch
+from contracts.provenance import canonical_digest, make_trial
+from contracts.records import Check, Outcome, Patch, outcome_reference
 from design import Compiled, CostModel, DesignSpace, Variable, design_id, export_patch, increments, optimize
 from studies.analysis import Study, compare
 from studies.analysis.ledger import assigned
@@ -89,10 +89,12 @@ def compiler(space):
 
 def outcome(trial, status, effort=None, time_s=None):
     """FIXTURE outcome: the status is made up, the binding to the trial is real."""
-    reference = evidence_digest(trial.trial_key, status)
     check = {"schema": "human-sim.check.v1", "predicate": "fixture", "scope": "fixture", "interval": [0, 0],
              "measured": None, "threshold": None, "units": "boolean", "margin": None, "involved_ids": [],
-             "evidence": reference, "status": status, "reason": "fixture"}
+             "evidence": None, "status": "unknown", "reason": "fixture"}
+    made = Check.model_validate_json(json.dumps(check)).model_copy(update={"status": status})
+    reference = outcome_reference(trial.trial_key, status, [made], [])
+    check.update(evidence=reference, status=status)
     return Outcome.model_validate_json(json.dumps({
         "schema": "human-sim.outcome.v1", "trial": trial.model_dump(mode="json"),
         "trial_key": trial.trial_key, "status": status, "effort": effort, "task_time_s": time_s,
@@ -803,7 +805,7 @@ def test_one_witness_cannot_stand_for_two_trials():
     def shared(trials):
         return [r.model_copy(update={"witness": "1" * 64}) if r.witness else r for r in honest()(trials)]
 
-    with pytest.raises(ValueError, match="two different trials"):
+    with pytest.raises(ValueError, match="not derived"):
         bound(shared)
 
 

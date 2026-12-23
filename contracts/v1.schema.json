@@ -1939,6 +1939,19 @@
           ],
           "title": "Elapsed S"
         },
+        "evidence_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Sha256"
+        },
         "reasons": {
           "items": {
             "pattern": "\\S",

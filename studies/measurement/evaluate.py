@@ -305,6 +305,17 @@ def in_domain(domain, trial):
             and trial.policy_id in domain.policies and low <= trial.stature_m <= high)
 
 
+def reused(log, entry):
+    """True if an earlier look at the locked split saw other data or other predictions.
+
+    Repeating a look exactly shows nothing new, so it does not count.
+    """
+    def seen(record):
+        return (sorted(record["data_sha256"]), sorted(sha for _, sha in record["predictions"]))
+
+    return any(seen(json.loads(line)) != seen(entry) for line in log)
+
+
 def reconcile(data, ledger):
     """The imported files must be exactly what the ledger says, unchanged.
 
@@ -376,12 +387,17 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
     by_model, prediction_files = load_predictions(prediction_paths, {t.trial_id for t in trials})
 
     log = ledger / "evaluations.jsonl"
-    run = 1 + (len(log.read_text().splitlines()) if log.exists() else 0)
+    earlier = log.read_text().splitlines() if log.exists() else []
+    run = 1 + len(earlier)
     data_digests = [digest(p) for _, p in loaded]
     entry = {"run": run, "at": _now(), "registration_sha256": lock["sha256"],
              "data_sha256": data_digests, "predictions": prediction_files}
     with open(log, "a") as f:  # logged before any result is computed or shown
         f.write(json.dumps(entry) + "\n")
+
+    # Neither can be shown not to have helped a model, so no metric is eligible after it.
+    withheld = ("not_eligible_after_deletion" if deleted
+                else "not_eligible_split_reused" if reused(earlier, entry) else None)
 
     domain = [t for t in trials if in_domain(registration.validated_domain, t)]
     warnings = []
@@ -422,6 +438,11 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
                     else {"status": "reported",
                           "metrics": judge(registration, summarize(members, predictions))})
         gate_on_groups(registration, metrics, groups)
+        if withheld:
+            for part in (metrics, *(g["metrics"] for g in groups.values() if "metrics" in g)):
+                for summary in part.values():
+                    if summary["status"] == "eligible":
+                        summary["status"] = withheld
         contradictions = [t.trial_id for t in trials
                           if (p := predictions.get(t.trial_id))
                           and (p.verdict, t.outcome) in (("pass", "failed"), ("fail", "completed"))]

@@ -207,8 +207,12 @@ def _contents(base, node_id):
             moved |= subtree(base, extra)
 
 
-def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=None, edit_semantics="delta_from_base"):
-    """Write `edits` ({"node.parameter": delta or choice}) to a copy of `source`.
+def export_patch(source, edits, base_digest, out_dir, *, edit_semantics, overrides=None, rerun=None):
+    """Write `edits` ({"node.parameter": number or choice}) to a copy of `source`.
+
+    edit_semantics says what a number means: "delta_from_base" (design edits) or "absolute"
+    (a Patch's values and reverse values). It has no default: read as the other one, a number
+    can give a different scene that still passes every check.
 
     source: a kitchen parameter JSON or an IFC file. overrides: how the source was
     compiled; parameter overrides are written into a parametric copy. rerun: scene ->

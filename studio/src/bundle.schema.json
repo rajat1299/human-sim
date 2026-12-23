@@ -1873,6 +1873,14 @@
       "minItems": 1,
       "type": "array"
     },
+    "policies": {
+      "default": [],
+      "items": {
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "type": "array"
+    },
     "trials": {
       "items": {
         "$ref": "#/$defs/Trial"

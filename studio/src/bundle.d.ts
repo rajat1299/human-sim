@@ -19,6 +19,7 @@ export interface Bundle {
    * @minItems 1
    */
   bodies: [Body, ...Body[]];
+  policies?: string[];
   trials: Trial[];
   comparisons?: Comparison[];
   search?: {
