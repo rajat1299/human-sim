@@ -58,6 +58,23 @@ merged version reported it. Visibility is now always `unknown`.
 
 ## Open capabilities
 
+These read `unknown`, each with a test that it cannot pass:
+
+- A side grip with the fingers more than about 10 degrees off square to the object.
+- A hand change while a door is moving, and a handle that is not part of the door.
+- Grasping an object whose support is being carried.
+- Grip force for an object with parts attached to it, a second object in the same hand, or a
+  mass or friction that is not positive.
+- Any step or goal of an actor the record does not move.
+- A step or joint goal resting on a motion that did not verify.
+
+Known false `fail`s, not fixed: a long handle held far from its middle with the hand
+slightly turned reads off centre; the hand judged at a grasp is the one nearest the object's
+origin, which can be the idle one; releasing or handing over an object reads as it leaving
+the hand.
+
+Also open:
+
 - **Visibility.** Needs the body's own occlusion, head facing and gaze. A task with an
   `observe` cannot pass until then.
 - Two-handed carry and vertical grips.
@@ -75,13 +92,28 @@ merged version reported it. Visibility is now always `unknown`.
 
 ## Reviews
 
-Two Opus 5.6 rounds each found serious false passes, and three kinds came back in the second:
-visibility, moving doors escaping the collision checks, and a re-check that accepted a record
-with a failed plan and attempts removed. The cause was that "nothing found" read as pass over
-a hand-written list of things to look at. The redesign above replaces the hand-written lists.
-Each finding from both rounds has a test in `tests/integration/test_scene_trial_faults.py`
-or `test_scene_trial.py`, except two round-1 ones tested only indirectly: grasp force keeping
+Opus 5.6, read-only. The first two rounds each found serious false passes, and three kinds
+came back in the second: visibility, moving doors escaping the collision checks, and a
+re-check that accepted a record with a failed plan and attempts removed. The cause was that
+"nothing found" read as pass over a hand-written list of things to look at. The redesign
+above replaced the lists.
+
+The third, after the redesign, found visibility and the re-check holding and three faults:
+a hand turned along an object could hold it from any distance, a carried object counted as
+held although its grip failed, and a moving part starting inside a solid was swept as
+clear. All three were fixed.
+
+The fourth looked at the three fixes and all grip and holding logic. It confirmed the fixes
+and found eight more cases where a step or goal passed without the grip or motion that
+should carry it. All eight now read `unknown` (above; the 10 degree limit covers the grips
+on a rim). No review has seen these last changes.
+
+Each finding has a test in `tests/integration/test_scene_trial_faults.py` or
+`test_scene_trial.py`, except two round-1 ones tested only indirectly: grasp force keeping
 the worst of several objects, and resting contact with a support that is not the parent.
+
+A recorded attempt can be replaced by a single standing sample and still re-check as valid.
+That falls under "cannot show that the motions came from the planner".
 
 ## Acceptance
 
@@ -95,22 +127,4 @@ unknown actor (found by another thread).
 
 ## Verification
 
-**Not merged.** A third Opus 5.6 review, after the redesign, found no fault in visibility or in
-the record re-check beyond the stated limits, and three open faults. The first and third were
-confirmed by re-running the reviewer's probes.
-
-1. `holds()` accepts a hand nowhere near the object when the fingers are nearly parallel to
-   its axis: a recorded motion "takes" the cup from 0.6 m and `step:take` passes, and
-   `door_motion` passes 0.3 m from the handle. The planner's own wrist limits keep it from
-   producing such motions, so the scene results above do not rest on it.
-2. A `holding_` goal passes for an object listed as carried although its grip failed (from
-   the review; not re-run).
-3. A moving scene part that starts wholly inside a closed non-convex solid is swept as
-   clear: the enclosure test skips scene parts.
-
-So the statements above that a collision pass covers every moving thing, and that goals pass
-only when shown, are not yet true. A recorded attempt can also be replaced by a single
-standing sample, which falls under "cannot show that the motions came from the planner".
-
-Test runs on this version: the 43 scene-trial and acceptance tests passed (26 unwritten
-criteria skipped). The full Python and browser suites have not been run since the redesign.
+See the pull request for the full Python and browser results on the merged commit.

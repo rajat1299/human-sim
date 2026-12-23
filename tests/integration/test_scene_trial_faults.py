@@ -296,8 +296,9 @@ def test_an_object_shape_that_is_not_modelled_is_unknown_not_an_error(walked):
     assert found["step:take"]["status"] != "pass"
 
 
-def held_box(walked, size, offset):
-    """Is a box of `size`, `offset` (jaw, up, forward) from the recorded grip, held?"""
+def held_box(walked, size, offset, tilt=0.0):
+    """Is a box of `size`, `offset` (jaw, up, forward) from the recorded grip, held?
+    `tilt` leans the box's axis toward the fingers."""
     scene, task, samples = walked
     run = verifier._Run(BODY, scene, task, {"samples": samples})
     index = grasped(samples)
@@ -310,6 +311,8 @@ def held_box(walked, size, offset):
     world = np.eye(4)
     world[:3, :3] = np.column_stack((jaw, up, np.cross(jaw, up)))
     world[:3, 3] = point + jaw * offset[0] + up * offset[1] + ahead * offset[2]
+    lean = np.array(((1, 0, 0), (0, np.cos(tilt), -np.sin(tilt)), (0, np.sin(tilt), np.cos(tilt))))
+    world[:3, :3] = world[:3, :3] @ lean
 
     def change(data):
         box(data, "cup/body", size, np.linalg.inv(run._zero["cup"]) @ world)
@@ -402,6 +405,127 @@ def test_reaching_through_a_screen_is_not_within_reach(walked):
     closed = [s for s in samples if s["joints"]["door_hinge"][0] == 0]
     found = checks(edited(scene, screen), task, closed)
     assert status(found, "step:approach") == ("unknown", "reach_blocked")
+
+
+# cases the last review found, each of which now reads unknown
+
+
+def test_an_object_that_did_not_follow_the_hand_is_not_taken(walked):
+    scene, task, samples = walked
+    index = grasped(samples)
+    stayed, opened = copy.deepcopy(samples), copy.deepcopy(samples)
+    for sample in stayed[index:]:
+        sample["objects"]["cup"] = samples[index]["objects"]["cup"]
+    for sample in opened[index + 1:]:
+        sample["joints"]["actor/r_grip"] = [0.09]
+    for motion in (stayed, opened):
+        assert checks(scene, task, motion)["step:take"]["status"] != "pass"
+
+
+def opening(task, **changes):
+    step = next(s for s in task.steps if s.id == "open").model_copy(
+        update={"after": (), **changes})
+    return task.model_copy(update={"steps": (step,), "witness_order": ("open",),
+                                   "goals": ("door.open",), "invariants": ()})
+
+
+def test_a_door_nobody_was_holding_was_not_opened(walked):
+    scene, task, samples = walked
+    found = checks(scene, opening(task), [samples[0], later(samples, 3, door_hinge=1.5)])
+    assert found["step:open"]["status"] != "pass" and found["goals"]["status"] != "pass"
+
+
+def test_a_handle_that_is_not_on_the_door_shows_nothing(walked):
+    scene, task, samples = walked
+    run = verifier._Run(BODY, scene, task, {"samples": samples[:1]})
+    point, turn = run.grip(run.poses[0], "l")
+    width = run.poses[0]["l_grip"] - 0.0005
+    place = np.eye(4)
+    place[:3, :3] = np.column_stack((turn[:, 0], turn[:, 2], np.cross(turn[:, 0], turn[:, 2])))
+    place[:3, 3] = point
+
+    def post(data):
+        add_node(data, "post", (width, 0.05, 0.03), (0, 0, 0))
+        node(data, "post")["roles"] = ["graspable"]
+        box(data, "post/b", (width, 0.05, 0.03), place)
+
+    found = checks(edited(scene, post), opening(task, via="post"),
+                   [samples[0], later(samples, 3, door_hinge=1.5)])
+    assert found["door_motion"]["status"] != "pass"
+    assert found["step:open"]["status"] != "pass" and found["goals"]["status"] != "pass"
+
+
+def test_nothing_passes_for_an_actor_the_record_does_not_move(walked):
+    scene, task, samples = walked
+    helper = task.actors[0].model_copy(update={"id": "helper"})
+    theirs = task.model_copy(update={
+        "actors": (*task.actors, helper), "goals": ("helper.holding_cup", "helper.at_entry"),
+        "steps": tuple(s.model_copy(update={"actor": "helper"}) if s.id == "take" else s
+                       for s in task.steps)})
+    found = checks(scene, theirs, samples)
+    assert found["step:take"]["status"] != "pass"
+    assert status(found, "goals") == ("unknown", "not_shown:helper.holding_cup,helper.at_entry")
+
+
+def test_an_object_whose_support_is_carried_away_is_not_judged(walked):
+    scene, task, samples = walked
+
+    def tray(data):
+        add_node(data, "tray", (0.05, 0.02, 0.05), (2.0, 1.0, 2.0))
+        node(data, "tray")["roles"] = ["graspable", "rests"]
+        cup = node(data, "cup")
+        cup["parent"], cup["dependencies"] = "tray", ["tray"]
+
+    moved = edited(scene, tray)
+    take = next(s for s in task.steps if s.id == "take")
+    both = task.model_copy(update={"steps": (*task.steps, take.model_copy(
+        update={"id": "take_tray", "target": "tray", "after": ()}))})
+    index = grasped(samples)
+    part = copy.deepcopy(samples[:index + 1])
+    rest = verifier.world_transforms(moved)
+    part[-1]["objects"] = {name: {"translation": rest[name][:3, 3].tolist(),
+                                  "rotation": planner._quaternion(rest[name][:3, :3])}
+                           for name in ("tray", "cup")}
+    run = verifier._Run(BODY, moved, both, {"samples": part})
+    assert run.grips["cup"] is None
+
+
+def test_a_load_that_is_not_modelled_has_no_grip_force_verdict(walked):
+    scene, task, samples = walked
+    strong = reduced.human(30.0)
+
+    def loaded(data):
+        node(data, "cup")["parameters"].update(mass_kg=0.1, friction=0.5)
+        add_node(data, "lid", (0.02, 0.01, 0.02), (0, 0.2, 0), parent="cup")
+        node(data, "lid")["parameters"] = {"mass_kg": 50.0}
+
+    def negative(data):
+        node(data, "cup")["parameters"].update(mass_kg=-5.0, friction=0.5)
+
+    for change in (loaded, negative):
+        found = checks(edited(scene, change), task, samples, record=strong)
+        assert found["grasp_force"]["status"] == "unknown", change.__name__
+
+
+def test_a_grip_well_off_square_is_unknown(walked):
+    for tilt in (0.3, -0.6, 0.77):
+        assert held_box(walked, (0.06, 0.1, 0.05), (0, 0, 0), tilt)[0] is None, tilt
+
+
+def test_a_hand_over_on_a_moving_door_is_unknown(walked):
+    scene, task, samples = walked
+    index = next(i for i, s in enumerate(samples) if s["joints"]["door_hinge"][0] > 0) + 1
+    creep = []
+    for n in range(12):
+        sample = later(samples, n, index=index,
+                       door_hinge=samples[index]["joints"]["door_hinge"][0] + n * 1e-6)
+        sample["roots"]["actor"]["translation"][0] += n * 0.005
+        creep.append(sample)
+    creep[0]["t"] = 0
+    run = verifier._Run(BODY, scene, task, {"samples": creep})
+    run.holds = lambda *a: (True, "held", 0.0, 0.0)
+    run.door_motion()
+    assert run.found["door_motion"][:2] == ("unknown", "hand_changed_on_a_moving_handle")
 
 
 # records of state

@@ -32,7 +32,7 @@ PRESENTED_M = 0.03  # grip centre to object surface: the hand is there
 RESTING_M = 0.001  # what an object may keep touching as it is lifted
 MIN_PAD_OVERLAP_M = 0.005  # of each finger's inner face along the object
 TOUCH_M = 0.001  # a finger this near the surface is on it
-FINGERS_ALONG_AXIS = 0.7  # |cos| beyond which the grip is not a side grip, and is not modelled
+FINGERS_ALONG_AXIS = 0.17  # |cos| beyond which a side grip is not modelled: about 10 degrees
 WIDE = "wider_than_one_hand_opens"
 GRAVITY = 9.81
 HAND_PARTS = ("palm", "thumb", "finger")
@@ -278,7 +278,7 @@ class _Run:
         if not width - 0.001 <= aperture <= width + APERTURE_PLAY_M:
             return False, "pads_not_on_object", aperture, width
         if abs(r[:, 1] @ axis) > FINGERS_ALONG_AXIS:
-            return None, "fingers_along_object_axis", abs(r[:, 1] @ axis), FINGERS_ALONG_AXIS
+            return None, "fingers_not_square_to_object", abs(r[:, 1] @ axis), FINGERS_ALONG_AXIS
         return True, "held", gap, TOUCH_M
 
     def finger_gap(self, pose, angles, node, hand):
@@ -316,6 +316,13 @@ class _Run:
                 matrix = _matrix(transform)
                 pose = self.poses[index]
                 if node not in held:
+                    if held.keys() & self.mounted_in(node) or held.keys() & subtree(self.cs, node):
+                        for predicate in ("object_motion", "grasp_geometry"):
+                            self.note(predicate, "unknown", "support_is_carried", [node], index)
+                        self.grips[node] = self.strong[node] = None
+                        held[node] = (index, "r", np.linalg.inv(
+                            _homogeneous(_chain(pose)["r_wdev"])) @ matrix)
+                        continue
                     if not self.movable(node):
                         self.note("object_motion", "fail", "not_a_loose_object", [node], index)
                     where = world_transforms(self.cs, self.angles[index])[node]
@@ -326,10 +333,10 @@ class _Run:
                     self.grips[node] = ok
                     status = {True: "pass", False: "fail", None: "unknown"}[ok]
                     self.note("grasp_geometry", status, reason, [node], index, measured, limit,
-                              "1" if reason == "fingers_along_object_axis" else "m")
+                              "1" if reason == "fingers_not_square_to_object" else "m")
                     if ok is not True:  # nothing shows what moved it
                         self.note("object_motion", status, "carried_without_a_grip", [node], index)
-                    self.grasp_force(node, index)
+                    self.grasp_force(node, index, {n for n, h in held.items() if h[1] == hand})
                     relative = np.linalg.inv(_homogeneous(_chain(pose)[f"{hand}_wdev"])) @ matrix
                     held[node] = (index, hand, relative)
                 else:
@@ -402,13 +409,16 @@ class _Run:
                 if handle is None:
                     self.note("door_motion", "fail", "no_handle", [name], i)
                     continue
+                if handle not in subtree(self.cs, joint.child):
+                    self.note("door_motion", "unknown", "handle_not_on_the_door", [name, handle], i)
+                    continue
                 middle = {k: (self.poses[i - 1][k] + v) / 2 for k, v in self.poses[i].items()}
                 angle = {**self.angles[i], name: (self.angles[i - 1][name] + self.angles[i][name]) / 2}
                 moments = ((self.poses[i - 1], self.angles[i - 1]), (middle, angle),
                            (self.poses[i], self.angles[i]))
                 drift, unmodelled = np.inf, False
                 held_by, anchor = anchors.pop(name, (None, None))
-                for hand in ("r", "l"):
+                for hand in sorted(("r", "l"), key=lambda h: h != held_by):
                     local = [(np.linalg.inv(world_transforms(self.cs, q)[handle])
                               @ (*self.grip(p, hand)[0], 1))[:3] for p, q in moments]
                     start = anchor if hand == held_by else local[0]
@@ -417,6 +427,9 @@ class _Run:
                         grips = [self.holds(p, q, handle, hand)[0]
                                  for p, q in (moments[0], moments[2])]
                         if all(grips):
+                            if held_by not in (None, hand):  # the two could slide by turns
+                                self.note("door_motion", "unknown",
+                                          "hand_changed_on_a_moving_handle", [name, handle], i)
                             anchors[name] = (hand, start)
                             break
                         unmodelled = unmodelled or False not in grips
@@ -663,6 +676,9 @@ class _Run:
         order = {s.id: s for s in self.task.steps}
         for step in (order[i] for i in self.task.witness_order):
             name = f"step:{step.id}"
+            if step.actor != "actor":
+                out.append((name, "unknown", "actor_not_in_record", 0))
+                continue
             missing = [d for d in step.after if d not in times]
             if missing:
                 out.append((name, "unknown", "waits_for_" + "_".join(missing), 0))
@@ -690,6 +706,10 @@ class _Run:
             if step.op == "grasp_and_remove" and self.strong[step.target] is False:
                 out.append((name, "fail", "grip_too_weak", done))
                 continue
+            moved_by = {"grasp_and_remove": "object_motion", "open": "door_motion"}.get(step.op)
+            if moved_by in self.found:
+                out.append((name, "unknown", moved_by + "_not_verified", done))
+                continue
             times[step.id] = done
             out.append((name, "pass", how, done))
         return out
@@ -704,17 +724,23 @@ class _Run:
                     return (f"hand_at:{step.id}", "pass", "hand_reaches_object", i)
         return (f"hand_at:{step.id}", "unknown", "not_reached", 0)
 
-    def grasp_force(self, node, index):
+    def grasp_force(self, node, index, with_it):
+        """The friction bound, for one object by itself in one hand."""
         params = self.cs.node(node).parameters
         force = (self.record.strength_curves or {}).get("grip_force_n")
         missing = [name for name, value in (("mass_kg", params.get("mass_kg")),
                                             ("friction", params.get("friction")),
                                             ("grip_force_n", force)) if value is None]
-        if missing:
-            self.note("grasp_force", "unknown", "missing_" + "_".join(missing), [node], index)
-            self.strong[node] = None
+        reason = "missing_" + "_".join(missing) if missing else None
+        if with_it or len(subtree(self.cs, node)) > 1:
+            reason = "load_of_several_objects_not_modelled"
+        elif not missing and not (params["mass_kg"] > 0 and params["friction"] > 0):
+            reason = "mass_or_friction_not_positive"
+        if reason:
+            self.note("grasp_force", "unknown", reason, [node, *sorted(with_it)], index)
+            self.strong.update(dict.fromkeys({node, *with_it}))
             return
-        need = params["mass_kg"] * GRAVITY / (2 * params["friction"]) if params["friction"] else np.inf
+        need = params["mass_kg"] * GRAVITY / (2 * params["friction"])
         have = force[0][1]
         self.strong[node] = bool(need <= have)
         self.note("grasp_force", "pass" if need <= have else "fail", "two_pad_friction_bound",
@@ -723,11 +749,14 @@ class _Run:
     def goals(self):
         """Do the task's goals hold at the end? Anything not shown is named."""
         pose, angles = self.poses[-1], self.angles[-1]
-        actors = {a.id for a in self.task.actors}
+        actors = {"actor"}  # the only one a record moves
         unmet = []
         for goal in self.task.goals:
             subject, _, predicate = goal.partition(".")
             joint = next((n for n, j in self.scene_joints.items() if j.child == subject), None)
+            if joint and "door_motion" in self.found:
+                unmet.append(goal)
+                continue
             if predicate == "open" and joint and angles[joint] >= OPEN_MIN_RAD:
                 continue
             if predicate == "closed" and joint and abs(angles[joint]) <= 0.01:
