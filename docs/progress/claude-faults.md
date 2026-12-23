@@ -23,8 +23,17 @@ and an unreachable status would end the gate altogether.
 
 Claude Opus 5.6, medium effort, read only, on `7d211eb`: 1 serious (a trial imported again with
 other content left the metric `eligible`), 2 medium (the second ledger; effort and time could be
-borrowed) and 4 minor. The serious one, the effort and time gap and the concurrent-run gap are
-fixed with tests in the following commit; the result of its review is on the pull request.
+borrowed) and 4 minor. The serious one and the effort and time gap are fixed with tests in
+`f6155b4`; the concurrent-run gap is fixed there with no test.
+
+A second round on `f6155b4` found nothing serious and three points that stay open:
+
+- Medium, older than these fixes: one capture can count as two people if it is imported into two
+  folders on one ledger and a trial file is then copied across by hand. The duplicate-capture
+  check looks only at the folder being imported into.
+- Minor: two runs started together can share a run number, so one report file overwrites the
+  other and neither warns. The metric statuses are still right.
+- Minor: the concurrent-run fix has no test.
 
 ## Behaviour changes to know about
 
