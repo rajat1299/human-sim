@@ -4,6 +4,7 @@ The geometry iterator returns local vertices and one world placement, both in
 metres. The placement is applied once. IFC is z-up; node frames are y-up.
 """
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -18,12 +19,13 @@ from .records import ParamSpec, Unresolved, sha256
 PSET = "HumanSim"
 C = Z_UP_TO_Y_UP[:3, :3]
 LARGE_COORDINATE = 10_000.0
-NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement")
+NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement", "IfcSpatialStructureElement",
+                "IfcSpatialElement", "IfcAnnotation", "IfcGrid", "IfcPort")
 KEYWORDS = {"shelf": ("shelf", "support"), "cup": ("cup", "graspable", "container", "rests"),
             "table": ("table", "support"), "handle": ("handle", "graspable"),
             "counter": ("counter", "support"), "faucet": ("faucet", "control", "water_source", "operable"),
             "basin": ("basin", "receptacle"), "sink": ("basin", "receptacle"),
-            "cabinet": ("cabinet", "storage"), "door": ("door", "panel", "openable")}
+            "cabinet": ("cabinet", "storage"), "cupboard": ("cabinet", "storage"), "door": ("door", "panel", "openable")}
 
 
 def _ifc():
@@ -51,8 +53,10 @@ def _canonical(matrix_ifc, scale):
 def _elements(f):
     """(physical elements, HumanSim frame annotations)."""
     ifc = _ifc()
-    physical = [e for e in f.by_type("IfcElement")
-                if not any(e.is_a(kind) for kind in NOT_ELEMENTS)]
+    # every element, plus any other product that has a body (proxies, for instance)
+    physical = [e for e in f.by_type("IfcProduct")
+                if not any(e.is_a(kind) for kind in NOT_ELEMENTS)
+                and (e.is_a("IfcElement") or e.Representation)]
     frames = [e for e in f.by_type("IfcAnnotation")
               if ifc.util.element.get_psets(e).get(PSET)]
     return physical, frames
@@ -67,10 +71,23 @@ def _roles(element):
         floor = getattr(element, "PredefinedType", None) in (None, "FLOOR", "BASESLAB")
         return (("floor", "structural") if floor else ("slab",)), 0.8, "IFC slab predefined type"
     name = f"{element.Name or ''} {getattr(element, 'ObjectType', None) or ''}".lower()
+    words = set(re.findall(r"[a-z]+", name))  # whole words: a cupboard is not a cup
     for word, roles in KEYWORDS.items():
-        if word in name:
+        if word in words or f"{word}s" in words:
             return roles, 0.5, f"name contains '{word}'"
     return (), 0.0, "no affordance inferred"
+
+
+def _assembled(element, geometry):
+    """An aggregate without its own body is complete when its parts converted."""
+    parts = [p for rel in getattr(element, "IsDecomposedBy", ()) for p in rel.RelatedObjects]
+    return (not element.Representation and bool(parts)
+            and all(p in geometry or _assembled(p, geometry) for p in parts))
+
+
+def _body_items(element):
+    return max((len(r.Items) for r in element.Representation.Representations
+                if r.RepresentationIdentifier in ("Body", None)), default=0)
 
 
 def _hinge_side(element):
@@ -153,10 +170,14 @@ def load_ifc(path, overrides=None):
         if e in geometry:
             _, vertices, faces = geometry[e]
             meshes = [part for group in faces for part in components(vertices @ C.T, group)]
-        elif e in physical:
+        elif e in physical and not _assembled(e, geometry):
             missing.append(e.GlobalId)
             unresolved.append(Unresolved(node=node_id, fact="geometry",
                                          reason="no convertible solid"))
+        if e in geometry and len(meshes) and len(faces) < _body_items(e):
+            missing.append(e.GlobalId)
+            unresolved.append(Unresolved(node=node_id, fact="geometry",
+                                         reason="only some of its solids converted"))
         if "roles" in record:
             roles, confidence, why, source = record["roles"], 1.0, f"{PSET} property set", "ifc"
         else:
@@ -198,6 +219,10 @@ def load_ifc(path, overrides=None):
                 if data["joint"][fact] is None:
                     unresolved.append(Unresolved(node=node_id, fact=f"{data['joint']['id']}.{fact}",
                                                  reason="no measurement supplied"))
+        elif "door" in roles and e.is_a("IfcDoor") and len(meshes) > 1:
+            unresolved.append(Unresolved(
+                node=node_id, fact="hinge_leaf",
+                reason="several solids; the leaf cannot be told from the frame"))
         elif "door" in roles and e.is_a("IfcDoor"):
             inferred = _hinge_side(e)
             chosen = side or inferred

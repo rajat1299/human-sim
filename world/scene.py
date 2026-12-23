@@ -1,5 +1,6 @@
 """Poses, meshes, spatial queries and pre-trial validity checks over a CompiledScene."""
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import numpy as np
 
@@ -90,40 +91,62 @@ class Collider:
     node: str
     asset: str
     shape: g.Convex
-    solid: bool = True  # False: one triangle of a non-convex surface
+    solid: bool = True  # False: one triangle of a non-convex or open surface
 
 
-def _shrink(points, amount):
-    rel = points - points.mean(0)
-    length = np.linalg.norm(rel, axis=1, keepdims=True)
-    return points - rel / np.maximum(length, 1e-12) * np.minimum(amount, length)
-
-
-def _convexes(shape, world, shrink):
+def _convexes(shape, world):
     matrix = world @ mat(shape.transform)
     if shape.kind == "box":
-        size = [max(s - 2 * shrink, s / 2) for s in shape.size]
-        return [g.box(matrix, size, error=shape.error)], True
+        return [g.box(matrix, shape.size, error=shape.error)], True
     if shape.kind == "cylinder":
-        return [g.cylinder(matrix, max(shape.radius - shrink, shape.radius / 2),
-                           max(shape.height - 2 * shrink, shape.height / 2),
-                           error=shape.error)], True
+        return [g.cylinder(matrix, shape.radius, shape.height, error=shape.error)], True
     v = apply(world, tessellate(shape)[0])
     if g.is_convex(np.array(shape.vertices), shape.triangles):
-        return [g.hull(_shrink(v, shrink), error=shape.error)], True
+        tri = v[np.array(shape.triangles)]
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        edges = (np.roll(tri, -1, 1) - tri).reshape(-1, 3)
+        return [g.hull(v, normals=_directions(normals), edges=_directions(edges),
+                       error=shape.error)], True
     return [g.hull(v[list(tri)], error=shape.error) for tri in shape.triangles], False
 
 
-def colliders(cs, q=None, shrink=0.0, nodes=None):
+def _directions(vectors):
+    """Distinct unit directions, ignoring sign."""
+    length = np.linalg.norm(vectors, axis=1)
+    unit = vectors[length > 1e-12] / length[length > 1e-12, None]
+    lead = np.take_along_axis(unit, np.argmax(np.abs(unit) > 1e-6, axis=1)[:, None], 1)
+    unit = unit * np.where(lead < 0, -1, 1)
+    return unit[np.unique(np.round(unit, 6), axis=0, return_index=True)[1]]
+
+
+def colliders(cs, q=None, nodes=None):
     transforms = world_transforms(cs, q)
     out = []
     for node in cs.scene.nodes:
         if nodes is not None and node.id not in nodes:
             continue
         for name in node.collision:
-            shapes, solid = _convexes(cs.assets[name], transforms[node.id], shrink)
+            shapes, solid = _convexes(cs.assets[name], transforms[node.id])
             out += [Collider(node.id, name, shape, solid) for shape in shapes]
     return out
+
+
+def _enclosures(cs, q, point, candidates):
+    """For each non-solid asset: (node, asset, "inside" | "open") when `point` may be in it.
+
+    Loose triangles cannot see a proxy that is wholly within them, so ray parity is run
+    per asset; a surface that is not closed cannot answer at all.
+    """
+    transforms = world_transforms(cs, q)
+    for node_id, asset in sorted({(c.node, c.asset) for c in candidates if not c.solid}):
+        vertices, triangles = tessellate(cs.assets[asset])
+        vertices = apply(transforms[node_id], vertices)
+        if (point < vertices.min(0)).any() or (point > vertices.max(0)).any():
+            continue
+        if not g.is_closed(triangles):
+            yield node_id, asset, "open"
+        elif _inside_mesh(vertices, triangles, point):
+            yield node_id, asset, "inside"
 
 
 def site(cs, ref, q=None):
@@ -142,7 +165,10 @@ def bounds(cs, node_ids, q=None):
 
 
 def first_blocker(cs, eye, target, q=None, ignore=()):
-    """Node id of the first surface between eye and target, or None when the point is visible."""
+    """Node id of the first surface between eye and target, or None when the point is visible.
+
+    Rays are exact against the tessellated proxies and do not widen them by their error.
+    """
     owners, triangles = [], []
     for node_id, (v, t) in meshes(cs, q).items():
         if node_id not in ignore:
@@ -163,23 +189,27 @@ def _inside_mesh(vertices, triangles, point):
     return int(((t > 1e-9) & np.isfinite(t)).sum()) % 2 == 1
 
 
+class Nearest(NamedTuple):
+    clearance: float  # lower bound: proxy errors are already subtracted
+    node: str | None
+    certain: bool  # False when an open surface might enclose the proxy
+
+
 def nearest(cs, shape, q=None, ignore=()):
-    """(signed clearance, node id) of the closest collision surface to a proxy."""
+    """Closest collision surface to a proxy."""
+    every = [c for c in colliders(cs, q) if c.node not in ignore]
     best = (np.inf, None)
-    enclosing = {}
-    for c in colliders(cs, q):
-        if c.node in ignore:
-            continue
-        d = g.distance(shape, c.shape)
+    for c in every:
+        d = g.distance(shape, c.shape) - c.shape.error - shape.error
         if d < best[0]:
             best = (d, c.node)
-        if not c.solid:
-            enclosing[c.node] = True
-    # a proxy entirely inside a closed non-convex solid touches none of its triangles
-    for node_id, (v, t) in meshes(cs, q).items():
-        if node_id in enclosing and g.is_closed(t) and _inside_mesh(v, t, shape.points.mean(0)):
+    certain = True
+    for node_id, _, state in _enclosures(cs, q, shape.points.mean(0), every):
+        if state == "inside":
             best = min(best, (-shape.radius, node_id))
-    return best
+        else:
+            certain = False
+    return Nearest(*best, certain)
 
 
 @dataclass(frozen=True)
@@ -201,10 +231,19 @@ class Contact:
     result: g.Sweep
 
 
+def _near(box_low, box_high, shape):
+    low, high = shape.aabb()
+    return not ((low > box_high).any() or (high < box_low).any())
+
+
+def _verdict(contacts):
+    contacts.sort(key=lambda x: (x.result.status != "hit", x.result.time or 0))
+    return (contacts[0].result.status if contacts else "clear"), tuple(contacts)
+
+
 # ponytail: narrow phase visits every collider after an AABB reject; put imported
 # triangle soups behind BVH.query when a scene has thousands of them
-def sweep_link(cs, link, motion, mode="move", allowances=(), q=None, margin=0.0, ignore=(),
-               shrink=0.0):
+def sweep_link(cs, link, motion, mode="move", allowances=(), q=None, margin=0.0, ignore=()):
     """Sweep a moving proxy through the scene held at `q`.
 
     Returns (status, contacts): contacts are every surface the proxy hits
@@ -212,12 +251,10 @@ def sweep_link(cs, link, motion, mode="move", allowances=(), q=None, margin=0.0,
     """
     low, high = motion.swept_aabb()
     low, high = low - max(margin, 0), high + max(margin, 0)
+    every = [c for c in colliders(cs, q) if c.node not in ignore]
     contacts = []
-    for c in colliders(cs, q, shrink):
-        if c.node in ignore:
-            continue
-        c_low, c_high = c.shape.aabb()
-        if (c_low > high).any() or (c_high < low).any():
+    for c in every:
+        if not _near(low, high, c.shape):
             continue
         windows = [g.Window(a.t0, a.t1, a.penetration) for a in allowances
                    if a.link == link and a.node == c.node and a.mode == mode
@@ -225,9 +262,12 @@ def sweep_link(cs, link, motion, mode="move", allowances=(), q=None, margin=0.0,
         result = g.sweep(motion, g.static(c.shape), margin, windows)
         if result.status != "clear":
             contacts.append(Contact(c.node, c.asset, result))
-    contacts.sort(key=lambda x: (x.result.status != "hit", x.result.time))
-    status = contacts[0].result.status if contacts else "clear"
-    return status, tuple(contacts)
+    # with no surface crossed, containment cannot change, so one instant decides it
+    for node_id, asset, state in _enclosures(cs, q, motion.at(0).points.mean(0), every):
+        contacts.append(Contact(node_id, asset, g.Sweep(
+            "hit" if state == "inside" else "unknown", 0.0, None,
+            "enclosed" if state == "inside" else "open_surface")))
+    return _verdict(contacts)
 
 
 def subtree(cs, node_id):
@@ -240,41 +280,59 @@ def subtree(cs, node_id):
 
 
 def sweep_joint(cs, joint_id, q0=None, q1=None, q=None, margin=0.0):
-    """Continuously move a joint through [q0, q1] against everything it does not carry."""
+    """Continuously move a joint through [q0, q1] against everything it does not carry.
+
+    Surfaces already touching at rest (hinge and stop faces) may stay in contact but
+    not penetrate by more than CONTACT_TOLERANCE. Every other pair must keep `margin`.
+    """
     joint = cs.joint(joint_id)
     q0 = joint.limits[0] if q0 is None else q0
     q1 = joint.limits[1] if q1 is None else q1
     for value in (q0, q1):
         if not joint.limits[0] - 1e-9 <= value <= joint.limits[1] + 1e-9:
             raise ValueError("sweep leaves the joint limits")
-    moving = subtree(cs, joint.child)
-    base = {**(q or {}), joint_id: 0.0} if joint.limits[0] <= 0 <= joint.limits[1] else None
-    if base is None:
+    if not joint.limits[0] <= 0 <= joint.limits[1]:
         raise ValueError("joint limits must include the rest value 0")
+    moving = subtree(cs, joint.child)
+    base = {**(q or {}), joint_id: 0.0}
     parent = world_transforms(cs, base)[joint.parent]
-    pivot = apply(parent, joint.pivot)
-    axis = parent[:3, :3] @ joint.axis
-    status, found = "clear", []
-    for c in colliders(cs, base, CONTACT_TOLERANCE, moving):
+    pivot, axis = apply(parent, joint.pivot), parent[:3, :3] @ joint.axis
+    every = colliders(cs, base)
+    carried = [c for c in every if c.node in moving]
+    fixed = [c for c in every if c.node not in moving]
+    found = []
+    for m in carried:
         if cs.joint_kinds[joint_id] == "revolute":
-            motion = g.hinge(c.shape, pivot, axis, q0, q1)
+            motion = g.hinge(m.shape, pivot, axis, q0, q1)
         else:
-            motion = g.slide(c.shape, axis, q0, q1)
-        result, contacts = sweep_link(cs, c.node, motion, q=base, ignore=moving, margin=margin,
-                                      shrink=CONTACT_TOLERANCE)
-        found += [(c.node, contact) for contact in contacts]
-        if result == "hit" or status == "clear":
-            status = result
-    return status, tuple(found)
+            motion = g.slide(m.shape, axis, q0, q1)
+        low, high = motion.swept_aabb()
+        for c in fixed:
+            if not _near(low - max(margin, 0), high + max(margin, 0), c.shape):
+                continue
+            mating = g.distance(m.shape, c.shape) <= CONTACT_TOLERANCE
+            floor = -CONTACT_TOLERANCE if mating and m.solid and c.solid else margin
+            result = g.sweep(motion, g.static(c.shape), floor)
+            if mating and result.status == "hit" and not (m.solid and c.solid):
+                result = g.Sweep("unknown", result.time, result.clearance, "mating_surface")
+            if result.status != "clear":
+                found.append((m.node, Contact(c.node, c.asset, result)))
+    # a static part enclosed by a moving non-convex one, or the reverse, at the start
+    for node_id, asset, state in (
+            *(e for m in carried for e in _enclosures(cs, base, m.shape.points.mean(0), fixed)),
+            *(e for c in fixed for e in _enclosures(cs, base, c.shape.points.mean(0), carried))):
+        found.append((joint.child, Contact(node_id, asset, g.Sweep(
+            "unknown", 0.0, None, "enclosure"))))
+    unchecked = [f"{joint.child} carries no geometry"] if not carried else []
+    unchecked += [f"{e} was not converted" for e in cs.missing_elements]
+    found += [(joint.child, Contact(joint.child, "", g.Sweep("unknown", q0, None, why)))
+              for why in unchecked]
+    found.sort(key=lambda x: (x[1].result.status != "hit", x[1].result.time or 0))
+    return (found[0][1].result.status if found else "clear"), tuple(found)
 
 
 def _clearance(a, b):
     return min(g.distance(x.shape, y.shape) for x in a for y in b)
-
-
-def _overlapping(a, b):
-    (al, ah), (bl, bh) = a.aabb(), b.aabb()
-    return not ((al > bh).any() or (ah < bl).any())
 
 
 def validate(cs, q=None, sweeps=True):
@@ -286,22 +344,27 @@ def validate(cs, q=None, sweeps=True):
         results.append(Constraint(name=name, status=status,
                                   detail="; ".join(sorted(set(failures or unknowns))) or "ok"))
 
-    shrunk = colliders(cs, q, CONTACT_TOLERANCE)
+    exact = colliders(cs, q)
     failures, unknowns = [], []
-    for i, a in enumerate(shrunk):
-        for b in shrunk[i + 1:]:
-            if a.node == b.node or not _overlapping(a.shape, b.shape):
+    for i, a in enumerate(exact):
+        for b in exact[i + 1:]:
+            if a.node == b.node or not _near(*a.shape.aabb(), b.shape):
                 continue
-            if g.distance(a.shape, b.shape) <= 0:
-                pair = " x ".join(sorted((a.node, b.node)))
-                (failures if a.solid and b.solid else unknowns).append(pair)
+            d, error = g.distance(a.shape, b.shape), a.shape.error + b.shape.error
+            pair = " x ".join(sorted((a.node, b.node)))
+            if not (a.solid and b.solid):
+                if d - error <= 0:
+                    unknowns.append(pair)
+            elif d + error < -CONTACT_TOLERANCE:
+                failures.append(pair)
+            elif d - error < -CONTACT_TOLERANCE:
+                unknowns.append(f"{pair}: within proxy error")
     unknowns += [f"{e}: element was not converted" for e in cs.missing_elements]
-    for c in shrunk:
+    for c in exact:
         if not c.solid:
             unknowns.append(f"{c.node}: non-convex surface, containment not checked")
     report("intersecting_solids", failures, unknowns)
 
-    exact = colliders(cs, q)
     by_node = {}
     for c in exact:
         by_node.setdefault(c.node, []).append(c)
@@ -320,6 +383,8 @@ def validate(cs, q=None, sweeps=True):
 
     failures, unknowns = [], []
     for node in cs.scene.nodes:
+        if "rests" in node.roles and not node.dependencies:
+            unknowns.append(f"{node.id}: nothing is known to hold it up")
         for support in node.dependencies:
             if node.id not in by_node or support not in by_node:
                 if node.id in by_node:

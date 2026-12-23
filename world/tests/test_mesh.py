@@ -109,3 +109,17 @@ def test_gltf_scale_and_mirroring_are_baked(tmp_path):
     (tmp_path / "a.gltf").write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="leaves"):
         load_gltf(tmp_path / "a.gltf")
+
+
+def test_concave_polygon_face_is_refused(tmp_path):
+    (tmp_path / "l.obj").write_text(
+        "v 0 0 0\nv 2 0 0\nv 2 1 0\nv 1 1 0\nv 1 2 0\nv 0 2 0\nf 1 2 3 4 5 6\n")
+    with pytest.raises(ValueError, match="concave"):
+        load_obj(tmp_path / "l.obj", units="m", up="y")
+
+
+def test_gltf_builds_only_the_active_scene(tmp_path):
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+           "nodes": [{"name": "shown"}, {"name": "hidden_variant"}]}
+    (tmp_path / "a.gltf").write_text(json.dumps(doc))
+    assert [n.id for n in load_gltf(tmp_path / "a.gltf").scene.nodes] == ["shown"]

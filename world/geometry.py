@@ -13,14 +13,19 @@ EPS = 1e-12
 class Convex:
     """hull(points), optionally swept by a disk normal to `axis` (cylinders) and a ball.
 
-    `radius` is the ball (capsules, spheres): distances stay exact and signed while
-    the cores do not overlap. `error` bounds how far the true surface may be.
+    `radius` is the ball (capsules, spheres). `error` bounds how far the true surface
+    may be. `normals` and `edges` are the face and edge directions used to measure
+    penetration. `outer` marks a proxy that only encloses the surface, so touching it
+    proves nothing.
     """
     points: np.ndarray
     radius: float = 0.0
     disk: float = 0.0
     axis: np.ndarray | None = None
     error: float = 0.0
+    normals: np.ndarray | None = None
+    edges: np.ndarray | None = None
+    outer: bool = False
 
     def support(self, d):
         p = self.points[np.argmax(self.points @ d)]
@@ -39,8 +44,11 @@ class Convex:
         return self.points.min(0) - extent - pad, self.points.max(0) + extent + pad
 
     def moved(self, matrix):
-        axis = None if self.axis is None else matrix[:3, :3] @ self.axis
-        return Convex(apply(matrix, self.points), self.radius, self.disk, axis, self.error)
+        r = matrix[:3, :3]
+        axis, normals, edges = (None if v is None else v @ r.T
+                                for v in (self.axis, self.normals, self.edges))
+        return Convex(apply(matrix, self.points), self.radius, self.disk, axis, self.error,
+                      normals, edges, self.outer)
 
     def max_radius(self, origin=(0, 0, 0), axis=None):
         """Farthest point from a point, or from an axis line through `origin`."""
@@ -52,7 +60,8 @@ class Convex:
 
 def box(matrix, size, **kw):
     corners = np.array([[sx, sy, sz] for sx in (-.5, .5) for sy in (-.5, .5) for sz in (-.5, .5)])
-    return Convex(apply(matrix, corners * size), **kw)
+    axes = matrix[:3, :3].T.copy()
+    return Convex(apply(matrix, corners * size), normals=axes, edges=axes, **kw)
 
 
 def cylinder(matrix, radius, height, **kw):
@@ -61,7 +70,16 @@ def cylinder(matrix, radius, height, **kw):
 
 
 def hull(points, **kw):
-    return Convex(np.array(points, float).reshape(-1, 3), **kw)
+    """Without `normals`/`edges`, segments and triangles get theirs; larger point sets
+    measure penetration along sampled directions, which can only overstate it."""
+    p = np.array(points, float).reshape(-1, 3)
+    if len(p) == 2 and "edges" not in kw:
+        kw["edges"] = p[1:] - p[:1]
+    if len(p) == 3 and "edges" not in kw:
+        kw["edges"] = np.roll(p, -1, 0) - p
+        face = np.cross(kw["edges"][0], kw["edges"][1])
+        kw["normals"] = np.vstack([face, np.cross(kw["edges"], face)])
+    return Convex(p, **kw)
 
 
 def capsule(a, b, radius, **kw):
@@ -92,8 +110,47 @@ def _closest_on_simplex(simplex):
     return best, best_set
 
 
+_GENERIC = np.array([(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)
+                     if (x, y, z) > (0, 0, 0)], float)
+
+
+def _extent(shape, directions):
+    """(min, max) of the core along each unit direction."""
+    along = shape.points @ directions.T
+    low, high = along.min(0), along.max(0)
+    if shape.disk:
+        radial = shape.disk * np.sqrt(np.clip(1 - (directions @ shape.axis) ** 2, 0, 1))
+        low, high = low - radial, high + radial
+    return low, high
+
+
+def core_penetration(a, b):
+    """Smallest translation that separates two overlapping cores. Exact for polytopes with
+    known faces and edges; otherwise an upper bound, so never understates the overlap."""
+    offset = a.points.mean(0) - b.points.mean(0)
+    candidates = [_GENERIC, offset[None]]
+    candidates += [s.normals for s in (a, b) if s.normals is not None]
+    if a.edges is not None and b.edges is not None:
+        candidates.append(np.cross(a.edges[:, None], b.edges[None]).reshape(-1, 3))
+    for shape, other in ((a, b), (b, a)):
+        if not shape.disk:
+            continue
+        side = np.cross(shape.axis, (1.0, 0, 0) if abs(shape.axis[0]) < 0.9 else (0, 1.0, 0))
+        side /= np.linalg.norm(side)
+        angles = np.linspace(0, np.pi, 64, endpoint=False)[:, None]
+        candidates.append(np.cos(angles) * side + np.sin(angles) * np.cross(shape.axis, side))
+        candidates.append(shape.axis[None])
+        if other.edges is not None:
+            candidates.append(np.cross(shape.axis, other.edges))
+    directions = np.vstack(candidates)
+    length = np.linalg.norm(directions, axis=1)
+    directions = directions[length > 1e-9] / length[length > 1e-9, None]
+    (a_low, a_high), (b_low, b_high) = _extent(a, directions), _extent(b, directions)
+    return max(float(min((a_high - b_low).min(), (b_high - a_low).min())), 0.0)
+
+
 def distance(a, b, iterations=64):
-    """Signed distance between proxies. Overlapping cores return -(a.radius + b.radius)."""
+    """Signed distance between proxies: negative is how far they must move to separate."""
     v = a.points.mean(0) - b.points.mean(0)
     if v @ v < EPS:
         v = np.array([1.0, 0.0, 0.0])
@@ -121,6 +178,8 @@ def distance(a, b, iterations=64):
         core = max(float(v @ w), 0.0) / float(np.linalg.norm(v))
     if core is None:
         core = float(np.linalg.norm(v))
+    if core < 1e-9:
+        core = -core_penetration(a, b)
     return core - a.radius - b.radius
 
 
@@ -178,11 +237,11 @@ def slide(shape, axis, q0, q1):
                   lambda t0, t1: speed * (t1 - t0) / 2)
 
 
-def deforming(frames, error=0.0, radius=0.0):
+def deforming(frames, error=0.0, radius=0.0, convex=False):
     """Skinned or deforming surface: (samples, vertices, 3) linearly interpolated in time.
 
-    Each instant is bounded by the convex hull of its vertices, so a concave
-    surface can only be reported clear or unknown by the caller's `error`.
+    Each instant is enclosed by the convex hull of its vertices. Unless the caller
+    states the surface is `convex`, contact with that hull is reported as unknown.
     """
     frames = np.asarray(frames, float)
     steps = len(frames) - 1
@@ -193,7 +252,8 @@ def deforming(frames, error=0.0, radius=0.0):
     def at(t):
         i = min(int(t * steps), steps - 1)
         w = t * steps - i
-        return Convex(frames[i] * (1 - w) + frames[i + 1] * w, radius, error=error)
+        return Convex(frames[i] * (1 - w) + frames[i + 1] * w, radius, error=error,
+                      outer=not convex)
 
     def bound(t0, t1):
         first = min(int(t0 * steps), steps - 1)
@@ -249,8 +309,10 @@ def sweep(a, b, margin=0.0, windows=(), resolution=1 / 4096, budget=4000):
         floor, legal = limit(t0, t1)
         if d - error - a.bound(t0, t1) - b.bound(t0, t1) > floor:
             return None
-        # a proven violation at this instant
-        here = d + error <= limit(mid, mid)[0]
+        # a proven violation at this instant: needs a real surface and an exact depth
+        here = d + error <= limit(mid, mid)[0] and not (shape_a.outer or shape_b.outer)
+        if d < 0 and limit(mid, mid)[0] < 0 and (shape_a.disk or shape_b.disk):
+            here = False
         if t1 - t0 <= resolution:
             if here:
                 return Sweep("hit", mid, d, "violation")

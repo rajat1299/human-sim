@@ -130,6 +130,8 @@ class KitchenParams(Record):
             steps = value / spec.increment
             if abs(steps - round(steps)) > 1e-6:
                 raise ValueError(f"{field} = {value} is not a multiple of {spec.increment}")
+        if self.handle_position > self.wall_cabinet_height - 0.08 + 1e-9:
+            raise ValueError("handle_position puts the handle off the top of the door")
         return self
 
 
@@ -358,8 +360,21 @@ def fixture_scene(fixture, variant_id):
     return b.build(sha256(canonical_json(fixture.model_dump(mode="json"))))
 
 
+def _bounded(name, value, spec):
+    low, high = spec.bounds
+    steps = value / spec.increment
+    if not (low - 1e-9 <= value <= high + 1e-9 and abs(steps - round(steps)) <= 1e-6):
+        raise ValueError(f"{name} = {value} must be in {spec.bounds}, step {spec.increment}")
+
+
+WORKSTATION_SPECS = {"desk_height": _m(0.6, 1.3), "monitor_distance": _m(0.3, 0.7)}
+AISLE_SPECS = {"width": _m(0.7, 2.0), "bay_depth": _m(0.0, 1.2)}
+
+
 def workstation(desk_height=0.74, monitor_distance=0.6):
     """registry://workstation/desk. The user sits toward +z of the desk."""
+    for name, value in (("desk_height", desk_height), ("monitor_distance", monitor_distance)):
+        _bounded(name, value, WORKSTATION_SPECS[name])
     b = Builder("workstation", evidence="parametric workstation; design assumptions")
     y = desk_height
     b.add("floor", (0, 0, 0), roles=("floor", "structural"),
@@ -369,12 +384,12 @@ def workstation(desk_height=0.74, monitor_distance=0.6):
     legs = [(f"leg{i}", (x - 0.025, 0, z - 0.025), (x + 0.025, y - 0.025, z + 0.025))
             for i, (x, z) in enumerate(((-.7, .08), (-.7, .72), (.7, .08), (.7, .72)))]
     b.add("desk", (0, y, 0.4), roles=("table", "support"), deps=("floor",),
-          params={"height": y}, specs={"height": _m(0.6, 1.3)},
+          params={"height": y}, specs={"height": WORKSTATION_SPECS["desk_height"]},
           boxes=[("top", (-0.75, y - 0.025, 0.05), (0.75, y, 0.75)), *legs],
           sites={"front_edge": (0, y, 0.75)})
     z = 0.75 - monitor_distance
     b.add("monitor", (0, y, z), parent="desk", roles=("display",), deps=("desk",),
-          params={"distance": monitor_distance}, specs={"distance": _m(0.3, 0.7)},
+          params={"distance": monitor_distance}, specs={"distance": WORKSTATION_SPECS["monitor_distance"]},
           boxes=[("base", (-0.1, y, z - 0.04), (0.1, y + 0.012, z + 0.04)),
                  ("neck", (-0.02, y + 0.012, z - 0.02), (0.02, y + 0.15, z)),
                  ("panel", (-0.3, y + 0.15, z - 0.02), (0.3, y + 0.5, z + 0.01))],
@@ -388,6 +403,8 @@ def workstation(desk_height=0.74, monitor_distance=0.6):
 
 def shared_aisle(width=1.2, bay_depth=0.0, bay_length=1.2):
     """registry://aisle/shared. Runs along x; `bay_depth` > 0 adds a passing bay on the +z side."""
+    _bounded("width", width, AISLE_SPECS["width"])
+    _bounded("bay_depth", bay_depth, AISLE_SPECS["bay_depth"])
     b = Builder("shared_aisle", evidence="parametric aisle; design assumptions")
     far, half = width, bay_length / 2
     deepest = far + bay_depth
@@ -406,7 +423,7 @@ def shared_aisle(width=1.2, bay_depth=0.0, bay_length=1.2):
         boxes = [("straight", (-3, 0, far), (3, 2.5, far + 0.1))]
     b.add("aisle", (0, 0, far), roles=("wall", "structural", "clearance"), deps=("floor",),
           params={"width": width, "bay_depth": bay_depth},
-          specs={"width": _m(0.7, 2.0), "bay_depth": _m(0.0, 1.2)}, boxes=boxes)
+          specs=AISLE_SPECS, boxes=boxes)
     for name, x in (("end_west", -2.5), ("end_east", 2.5)):
         b.add(name, (x, 0, width / 2), roles=("frame",), sites={"pose": (x, 0, width / 2)})
     return b.build(sha256(canonical_json([width, bay_depth, bay_length])))

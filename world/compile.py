@@ -9,6 +9,10 @@ from .mesh import load_gltf, load_obj, load_stl, read_bytes
 from .records import CompiledScene
 
 PARAMS_SCHEMA = "human-sim.kitchen-params.draft-1"
+ARGUMENTS = {  # "node.parameter" -> builder argument
+    "workstation": {"desk.height": "desk_height", "monitor.distance": "monitor_distance"},
+    "aisle": {"aisle.width": "width", "aisle.bay_depth": "bay_depth"},
+}
 REGISTRY = {
     "registry://kitchen/adjustable": "kitchen",
     "registry://workstation/desk": "workstation",
@@ -53,7 +57,8 @@ def compile_scene(source, overrides=None) -> CompiledScene:
             raise KeyError(f"no registered scene: {source}")
         if kind == "kitchen":
             return _kitchen(builders.KitchenParams(), overrides)
-        return (builders.workstation if kind == "workstation" else builders.shared_aisle)(**overrides)
+        build = builders.workstation if kind == "workstation" else builders.shared_aisle
+        return build(**{ARGUMENTS[kind][name]: value for name, value in overrides.items()})
 
     path = Path(source)
     suffix = path.suffix.lower()

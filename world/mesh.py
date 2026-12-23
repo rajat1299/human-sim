@@ -141,6 +141,13 @@ def _mesh_scene(path, raw, parts, units, up):
                     expected=[p.id for p in parts], missing=missing)
 
 
+def _convex_polygon(points):
+    edges = np.roll(points, -1, 0) - points
+    turns = np.cross(edges, np.roll(edges, -1, 0))
+    normal = turns.sum(0)  # a fan over a concave face would fill its notch
+    return bool((turns @ normal >= -1e-9 * np.linalg.norm(normal)).all())
+
+
 def load_obj(path, units=None, up=None):
     path = Path(path)
     raw = read_bytes(path)
@@ -157,7 +164,8 @@ def load_obj(path, units=None, up=None):
         elif fields[0] == "f":
             index = [int(x.split("/")[0]) for x in fields[1:]]
             index = [i - 1 if i > 0 else len(vertices) + i for i in index]
-            # ponytail: fan triangulation, assumes convex polygon faces
+            if len(index) > 3 and not _convex_polygon(np.array(vertices, float)[index]):
+                raise ValueError("concave polygon face; triangulate the mesh before import")
             groups.setdefault(current, []).extend(
                 (index[0], index[i], index[i + 1]) for i in range(1, len(index) - 1))
     if not groups:
@@ -268,8 +276,21 @@ def load_gltf(path):
         local = _gltf_local(nodes[i])
         return world(parents[i], (*seen, i)) @ local if i in parents else local
 
+    # only the active scene is built; other scenes and orphan nodes are alternatives
+    if doc.get("scenes"):
+        stack, active = list(doc["scenes"][doc.get("scene", 0)].get("nodes", [])), set()
+        while stack:
+            i = stack.pop()
+            if i not in active:
+                active.add(i)
+                stack += nodes[i].get("children", [])
+    else:
+        active = set(range(len(nodes)))
+
     parts, missing = [], []
     for i, node in enumerate(nodes):
+        if i not in active:
+            continue
         full = world(i)
         u, _, vt = np.linalg.svd(full[:3, :3])
         if np.linalg.det(u @ vt) < 0:
@@ -294,7 +315,7 @@ def load_gltf(path):
     unresolved = [Unresolved(node=p.id, fact="semantics", reason="glTF node declares no role")
                   for p in parts if p.meshes and not p.roles]
     return assemble(path.stem, parts, sha256(b"".join(digests)), unresolved=unresolved,
-                    expected=[names[i] for i, n in enumerate(nodes) if "mesh" in n],
+                    expected=[names[i] for i, n in enumerate(nodes) if "mesh" in n and i in active],
                     missing=sorted(set(missing)))
 
 

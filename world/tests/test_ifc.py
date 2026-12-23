@@ -12,8 +12,9 @@ def assert_same_geometry(a, b):
     am, bm = meshes(a), meshes(b)
     assert am.keys() == bm.keys()
     for node in am:
-        for reduce in (np.min, np.max):
-            assert reduce(am[node][0], 0) == pytest.approx(reduce(bm[node][0], 0), abs=1e-5)
+        x, y = (np.unique(np.round(m[node][0], 4) + 0.0, axis=0) for m in (am, bm))
+        assert x.shape == y.shape and np.allclose(x, y, rtol=0, atol=2e-4), node
+        assert len(am[node][1]) == len(bm[node][1]), node
 
 
 @pytest.mark.parametrize("units", ["m", "mm"])
@@ -198,3 +199,49 @@ def test_bindings_rename_foreign_elements(tmp_path):
     assert scene.node("door").roles == ("door", "panel", "openable")
     with pytest.raises(ValueError):
         load_ifc(path, {"bindings": {"door": "missing"}})
+
+
+def test_cupboard_is_not_a_cup(tmp_path):
+    m = Model()
+    item = m.element("IfcFurniture", "Wall cupboard", m.place((0, 0, 0)),
+                     m.shape(m.box((1, 1, 1))))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert scene.node(item.GlobalId).roles == ("cabinet", "storage")
+
+
+def test_door_with_a_frame_is_left_unresolved(tmp_path):
+    m = Model()
+    wall = m.place((0, 0, 0))
+    m.element("IfcWall", "wall", wall, m.shape(m.box((0.1, 0.1, 2))))
+    items = [m.box((0.8, 0.04, 2)), m.box((0.05, 0.04, 2))]
+    items[1].Position = m.axes((0.9, 0, 0))
+    representation = m.f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=m.context, RepresentationIdentifier="Body",
+        RepresentationType="SweptSolid", Items=items)
+    door = m.element("IfcDoor", "leaf", m.place((0.1, 0, 0), wall),
+                     m.f.create_entity("IfcProductDefinitionShape",
+                                       Representations=[representation]),
+                     OperationType="SINGLE_SWING_LEFT")
+    scene = load_ifc(m.save(tmp_path / "d.ifc"))
+    assert not scene.scene.joints
+    assert any(u.node == door.GlobalId and u.fact == "hinge_leaf" for u in scene.unresolved)
+
+
+def test_partial_solids_proxies_and_assemblies_are_reconciled(tmp_path):
+    m = Model()
+    representation = m.f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=m.context, RepresentationIdentifier="Body",
+        RepresentationType="SweptSolid", Items=[m.box((0.1, 0.1, 0.1)), m.box((0.1, 0.1, 0.0))])
+    partial = m.element("IfcFurniture", "partial", m.place((0, 0, 0)),
+                        m.f.create_entity("IfcProductDefinitionShape",
+                                          Representations=[representation]))
+    proxy = m.element("IfcProxy", "thing", m.place((1, 0, 0)), m.shape(m.box((0.1, 0.1, 0.1))),
+                      ProxyType="NOTDEFINED")
+    part = m.element("IfcFurniture", "part", m.place((2, 0, 0)), m.shape(m.box((0.1, 0.1, 0.1))))
+    whole = m.element("IfcElementAssembly", "whole", m.place((2, 0, 0)))
+    m.f.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=whole,
+                      RelatedObjects=[part])
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert proxy.GlobalId in scene.expected_elements and proxy.GlobalId in meshes(scene)
+    assert whole.GlobalId not in scene.missing_elements
+    assert partial.GlobalId in scene.missing_elements

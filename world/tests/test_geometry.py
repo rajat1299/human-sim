@@ -8,7 +8,7 @@ from world.frames import axis_angle, check_rigid, pose, quat_to_rotation, rotati
 def test_distances_match_closed_form():
     unit = g.box(pose(), (1, 1, 1))
     assert g.distance(unit, g.box(pose((1.5, 0, 0)), (1, 1, 1))) == pytest.approx(0.5)
-    assert g.distance(unit, g.box(pose((0.9, 0, 0)), (1, 1, 1))) == 0
+    assert g.distance(unit, g.box(pose((0.9, 0, 0)), (1, 1, 1))) == pytest.approx(-0.1)
     assert g.distance(unit, g.sphere((1, 1, 1), 0.1)) == pytest.approx(np.sqrt(3) / 2 - 0.1)
     assert g.distance(g.capsule((0, 0, 0), (1, 0, 0), 0.1),
                       g.capsule((0.5, 1, -1), (0.5, 1, 1), 0.2)) == pytest.approx(0.7)
@@ -73,7 +73,8 @@ def test_deforming_surface_between_clear_frames():
     cube = g.box(pose(), (0.02, 0.02, 0.02)).points
     frames = np.stack([cube - (0.5, 0, 0), cube + (0.5, 0, 0)])
     wall = g.static(g.box(pose(), (0.002, 1, 1)))
-    assert g.sweep(g.deforming(frames), wall).status == "hit"
+    assert g.sweep(g.deforming(frames, convex=True), wall).status == "hit"
+    assert g.sweep(g.deforming(frames), wall).status == "unknown"
 
 
 def test_bvh_matches_brute_force():
@@ -105,3 +106,27 @@ def test_frame_round_trips_and_rejections():
     for bad in (np.diag([2, 1, 1, 1]), np.diag([-1, 1, 1, 1]), pose((np.nan, 0, 0))):
         with pytest.raises(ValueError):
             check_rigid(bad)
+
+
+@pytest.mark.parametrize("hand", [g.box(pose(), (0.08, 0.08, 0.08)),
+                                  g.capsule((0, -0.02, 0), (0, 0.02, 0), 0.004)])
+def test_contact_window_never_lets_a_proxy_pass_through(hand):
+    handle = g.static(g.box(pose(), (0.02, 0.2, 0.02)))
+    through = g.rigid(hand, pose((0.2, 0, 0)), pose((-0.2, 0, 0)))
+    assert g.sweep(through, handle, windows=[g.Window(0, 1, 0.005)]).status != "clear"
+    assert g.sweep(through, handle, windows=[g.Window(0, 1, 0.0)]).status == "hit"
+
+
+def test_penetration_depth_is_signed():
+    a = g.box(pose(), (1, 1, 1))
+    assert g.distance(a, g.box(pose((0.99, 0, 0)), (1, 1, 1))) == pytest.approx(-0.01)
+    assert g.distance(a, g.capsule((0, -0.2, 0), (0, 0.2, 0), 0.1)) == pytest.approx(-0.6)
+    slab = g.box(pose(), (6, 0.02, 6))
+    assert g.distance(slab, g.box(pose((0, 0.01999, 0)), (6, 0.02, 6))) == pytest.approx(-1e-5)
+
+
+def test_concave_deforming_surface_is_not_a_proven_hit():
+    u = np.array([(x, y, z) for x, y in ((-.3, 0), (-.2, .3), (.2, .3), (.3, 0))
+                  for z in (-.05, .05)])
+    assert g.sweep(g.deforming(np.stack([u, u])), g.static(g.sphere((0, 0.2, 0), 0.02))
+                   ).status == "unknown"

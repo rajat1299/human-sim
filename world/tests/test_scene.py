@@ -149,7 +149,8 @@ def test_hand_may_touch_the_handle_but_wrist_may_not_cross_the_panel():
 
 def test_nearest_reports_signed_clearance():
     scene = compile_scene(KITCHEN)
-    clearance, node = nearest(scene, g.sphere((1.3, 0.85, 1.0), 0.05))
+    clearance, node, certain = nearest(scene, g.sphere((1.3, 0.85, 1.0), 0.05))
+    assert certain
     assert node == "table" and clearance == pytest.approx(0.05)
 
 
@@ -160,7 +161,7 @@ def test_other_scenes_compile_and_validate(ref):
 
 
 def test_passing_bay_widens_the_aisle_locally():
-    scene = compile_scene("registry://aisle/shared", {"width": 0.8, "bay_depth": 0.6})
+    scene = compile_scene("registry://aisle/shared", {"aisle.width": 0.8, "aisle.bay_depth": 0.6})
     assert {c.status for c in validate(scene)} == {"pass"}
     assert nearest(scene, g.sphere((0, 1, 1.1), 0.1))[0] > 0.1
     assert nearest(scene, g.sphere((2, 1, 0.85), 0.01))[0] <= 0
@@ -217,3 +218,92 @@ def test_task_facts_the_task_compiler_reads():
     editable = {f"{n.id}.{k}" for n in scene.scene.nodes for k in n.parameters
                 if not k.startswith("task.")}
     assert editable == scene.parameter_specs.keys()
+
+
+def mesh_scene(tmp_path, *solids, extra=""):
+    """One OBJ object per solid; the L prism is closed and non-convex."""
+    from world.mesh import load_obj
+    path = tmp_path / "m.obj"
+    path.write_text("".join(solids) + extra)
+    return load_obj(path, units="m", up="y")
+
+
+def l_prism(offset=0):
+    outline = [(0, 0), (0.6, 0), (0.6, 0.2), (0.2, 0.2), (0.2, 0.6), (0, 0.6)]
+    caps = [(0, 1, 2), (0, 2, 3), (0, 3, 4), (0, 4, 5)]
+    lines = ["o l"] + [f"v {x} {y} {z}" for z in (0, 0.2) for x, y in outline]
+    faces = [(c, b, a) for a, b, c in caps] + [(a + 6, b + 6, c + 6) for a, b, c in caps]
+    for i in range(6):
+        j = (i + 1) % 6
+        faces += [(i, j, j + 6), (i, j + 6, i + 6)]
+    lines += [f"f {a + 1 + offset} {b + 1 + offset} {c + 1 + offset}" for a, b, c in faces]
+    return "\n".join(lines) + "\n"
+
+
+def test_proxy_wholly_inside_a_non_convex_solid_is_a_collision(tmp_path):
+    scene = mesh_scene(tmp_path, l_prism())
+    assert not all(c.solid for c in __import__("world.scene", fromlist=["x"]).colliders(scene))
+    inside = g.rigid(g.sphere((0, 0, 0), 0.05), pose((0.1, 0.1, 0.1)), pose((0.2, 0.1, 0.1)))
+    status, contacts = sweep_link(scene, "hand", inside)
+    assert status == "hit" and contacts[0].result.reason == "enclosed"
+    result = nearest(scene, g.sphere((0.1, 0.1, 0.1), 0.05))
+    assert result.clearance < 0 and result.certain
+    # an unrelated open triangle must not hide the containment, and is itself unknown
+    extra = "v 0 0 0.5\nv 1 0 0.5\nv 0 1 0.5\nf 13 14 15\n"
+    scene = mesh_scene(tmp_path, l_prism(), extra=extra)
+    assert nearest(scene, g.sphere((0.1, 0.1, 0.1), 0.05)).clearance < 0
+    open_only = mesh_scene(tmp_path, "o t\nv 0 0 0\nv 1 0 0.4\nv 0 1 0.4\nf 1 2 3\n")
+    assert not nearest(open_only, g.sphere((0.3, 0.3, 0.39), 0.001)).certain
+
+
+def test_proxy_error_reaches_validation_and_nearest():
+    scene = compile_scene(KITCHEN)
+    assets = dict(scene.assets)
+    for name in ("table/top", "cup/body"):
+        assets[name] = assets[name].model_copy(update={"error": 0.05})
+    rough = scene.model_copy(update={"assets": assets})
+    assert nearest(rough, g.sphere((1.3, 0.85, 1.0), 0.05)).clearance == pytest.approx(0.0)
+    check = {c.name: c for c in validate(rough, sweeps=False)}["intersecting_solids"]
+    assert check.status == "unknown"
+
+
+def test_floating_object_with_no_support_is_not_a_pass():
+    scene = compile_scene(KITCHEN)
+    data = json.loads(scene.model_dump_json())
+    for node in data["scene"]["nodes"]:
+        if node["id"] == "cup":
+            node["dependencies"] = []
+    floating = CompiledScene.model_validate_json(json.dumps(data))
+    assert {c.name: c.status for c in validate(floating, sweeps=False)}["supported"] == "unknown"
+
+
+def test_sweep_margin_is_not_eroded_by_the_contact_tolerance():
+    scene = compile_scene(KITCHEN)
+    assert sweep_joint(scene, "door_hinge", margin=0.01)[0] == "clear"
+    assert sweep_joint(scene, "appliance_hinge", margin=0.005)[0] == "hit"  # 1.7 mm counter gap
+
+
+def test_joint_without_geometry_is_not_a_pass():
+    scene = compile_scene(KITCHEN)
+    data = json.loads(scene.model_dump_json())
+    for node in data["scene"]["nodes"]:
+        if node["id"] == "appliance_door":
+            node["render"], node["collision"] = [], []
+    bare = CompiledScene.model_validate_json(json.dumps(data))
+    assert sweep_joint(bare, "appliance_hinge")[0] == "unknown"
+
+
+@pytest.mark.parametrize("ref,overrides", [
+    ("registry://workstation/desk", {"desk.height": 3.3}),
+    ("registry://aisle/shared", {"aisle.width": 0.05}),
+    ("registry://aisle/shared", {"aisle.bay_depth": -0.3}),
+    (KITCHEN, {"wall_cabinet.height": 0.6, "handle.position": 0.6}),
+])
+def test_declared_limits_are_enforced_everywhere(ref, overrides):
+    with pytest.raises(ValueError):
+        compile_scene(ref, overrides)
+
+
+def test_declared_parameter_names_are_accepted():
+    scene = compile_scene("registry://workstation/desk", {"desk.height": 0.8})
+    assert scene.parameter("desk.height") == 0.8

@@ -5,6 +5,10 @@ from world import StaleBase, apply_design, compile_scene, export_patch, site
 from world.compile import load_params, params_document
 from world.kitchen import ASSETS, KitchenParams
 
+
+def cup_position(scene):
+    return np.round(site(scene, "cup.grasp"), 6).tolist()
+
 from .test_ifc import assert_same_geometry
 
 
@@ -26,11 +30,12 @@ def ifc_file(tmp_path):
 def test_parametric_patch_writes_a_copy_and_reverses(tmp_path, params_file):
     before = params_file.read_bytes()
     base = compile_scene(params_file)
-    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out")
+    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
+                          rerun=cup_position)
     assert report.status == "accepted", report
     assert params_file.read_bytes() == before
     assert report.patch.edits == {"shelf.top_y": 1.5}
-    assert report.patch.reverse_edits == {"shelf.top_y": 1.65}
+    assert report.patch.reverse_edits == {"shelf.top_y": pytest.approx(0.15)}
     assert {"shelf", "cup"} <= set(report.patch.impacted_ids)
     assert "table" not in report.patch.impacted_ids
     assert report.old_bounds["cup"][0][1] - report.new_bounds["cup"][0][1] == pytest.approx(0.15)
@@ -38,7 +43,13 @@ def test_parametric_patch_writes_a_copy_and_reverses(tmp_path, params_file):
     assert {c.name: c.status for c in report.constraints}["within_budget"] == "unknown"
     copy = load_params(tmp_path / "out" / "kitchen.candidate.json")
     assert copy == apply_design(KitchenParams(), (("shelf.top_y", -0.15),))
-    assert compile_scene(apply_design(copy, (("shelf.top_y", 0.15),))).digest == base.digest
+    # the reverse patch goes through the same entry point and restores the base
+    candidate = tmp_path / "out" / "kitchen.candidate.json"
+    back = export_patch(candidate, report.patch.reverse_edits, compile_scene(candidate).digest,
+                        tmp_path / "back", rerun=cup_position)
+    assert back.status == "accepted"
+    restored = load_params(tmp_path / "back" / "kitchen.candidate.candidate.json")
+    assert restored == KitchenParams()
 
 
 def test_stale_base_and_overwrite_are_refused(tmp_path, params_file):
@@ -64,7 +75,7 @@ def test_patch_that_breaks_a_constraint_is_rejected(tmp_path, params_file, edits
 def test_aisle_and_hinge_edits_leave_structure_alone(tmp_path, params_file):
     base = compile_scene(params_file)
     report = export_patch(params_file, {"aisle.width": 0.1, "door.hinge_side": "right"},
-                          base.digest, tmp_path / "out")
+                          base.digest, tmp_path / "out", rerun=cup_position)
     assert report.status == "accepted", report
 
 
@@ -99,7 +110,8 @@ def test_unsupported_ifc_edit_is_left_as_an_instruction(tmp_path, ifc_file):
     assert report.status == "rejected"
     assert len(report.unapplied) == 1 and "shelf.depth" in report.unapplied[0]
     assert report.patch.edits == {"shelf.top_y": 1.5}
-    patched = compile_scene(tmp_path / "out" / "kitchen.candidate.ifc")
+    assert not (tmp_path / "out" / "kitchen.candidate.ifc").exists()
+    patched = compile_scene(tmp_path / "out" / "kitchen.rejected.ifc")
     assert patched.parameter("shelf.depth") == 0.3
 
 
@@ -117,9 +129,83 @@ def test_foreign_ifc_shelf_moves_with_what_rests_on_it(tmp_path):
     base = compile_scene(source, ids)
     assert base.parameter("shelf.top_y") == pytest.approx(1.52)
     report = export_patch(source, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
-                          overrides=ids)
+                          overrides=ids, rerun=lambda s: s.parameter("shelf.top_y"))
     assert report.status == "accepted", report
     assert set(report.patch.impacted_ids) == {"shelf", "cup"}
     patched = compile_scene(tmp_path / "out" / "foreign.candidate.ifc", ids)
     assert patched.parameter("shelf.top_y") == pytest.approx(1.37)
     assert patched.node(other.GlobalId) == base.node(other.GlobalId)
+
+
+def test_without_a_rerun_a_patch_is_unverified(tmp_path, params_file):
+    base = compile_scene(params_file)
+    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out")
+    assert report.status == "unverified" and report.rerun == "not_run"
+    with pytest.raises(ValueError):
+        export_patch(params_file, {}, base.digest, tmp_path / "other")
+
+
+def test_overrides_are_written_into_the_copy_not_reapplied(tmp_path, params_file):
+    overrides = {"shelf.top_y": 1.6}
+    base = compile_scene(params_file, overrides)
+    report = export_patch(params_file, {"shelf.top_y": -0.1}, base.digest, tmp_path / "out",
+                          overrides=overrides, rerun=cup_position)
+    assert report.status == "accepted" and "shelf" in report.patch.impacted_ids
+    assert load_params(tmp_path / "out" / "kitchen.candidate.json").shelf_top_y == 1.5
+
+
+def test_dangling_symlink_target_is_refused(tmp_path, params_file):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "kitchen.candidate.json").symlink_to(tmp_path / "elsewhere.json")
+    with pytest.raises(FileExistsError):
+        export_patch(params_file, {"shelf.top_y": -0.15}, compile_scene(params_file).digest,
+                     tmp_path / "out")
+    assert not (tmp_path / "elsewhere.json").exists()
+
+
+def test_compare_sees_semantic_changes():
+    from world.patch import _changed_nodes, _compare
+    base = compile_scene("registry://kitchen/adjustable")
+    sites = {**base.sites, "cup": {**base.sites["cup"], "grasp": (1.0, 1.0, 1.0)}}
+    moved = base.model_copy(update={"sites": sites})
+    assert _changed_nodes(base, moved) == {"cup"} and _compare(base, moved)
+    kinds = {**base.joint_kinds, "door_hinge": "prismatic"}
+    assert _compare(base, base.model_copy(update={"joint_kinds": kinds}))
+
+
+def test_small_move_far_from_the_origin_is_still_seen(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    from .test_ifc import Model
+    from world.patch import _changed_nodes, _translated
+    m = Model()
+    crate = m.element("IfcFurniture", "crate", m.place((9000, 0, 0)),
+                      m.shape(m.box((0.1, 0.1, 0.1))))
+    base = compile_scene(m.save(tmp_path / "a.ifc"))
+    moved = _translated(base, {crate.GlobalId: (np.array([0.05, 0, 0]), {})})
+    assert _changed_nodes(base, moved) == {crate.GlobalId}
+
+
+def test_patch_into_a_non_convex_surface_is_not_accepted(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    from .test_ifc import Model
+    m = Model()
+    table = m.element("IfcFurniture", "table", m.place((0, 0, 0)), m.shape(m.box((1, 1, 0.5))))
+    cup = m.element("IfcFurniture", "cup", m.place((0.1, 0.1, 0.5)),
+                    m.shape(m.box((0.06, 0.06, 0.1))))
+    l_shape = [(0, 0), (0.3, 0), (0.3, 0.1), (0.1, 0.1), (0.1, 0.3), (0, 0.3)]
+    profile = m.f.create_entity(
+        "IfcArbitraryClosedProfileDef", ProfileType="AREA",
+        OuterCurve=m.f.create_entity(
+            "IfcPolyline", Points=[m.f.create_entity("IfcCartesianPoint", p)
+                                   for p in [(float(x), float(y)) for x, y in l_shape + l_shape[:1]]]))
+    solid = m.f.create_entity(
+        "IfcExtrudedAreaSolid", SweptArea=profile, Position=m.axes((0, 0, 0)),
+        ExtrudedDirection=m.f.create_entity("IfcDirection", (0.0, 0.0, 1.0)), Depth=0.3)
+    m.element("IfcFurniture", "island", m.place((0.7, 0.05, 0.5)), m.shape(solid))
+    source = m.save(tmp_path / "island.ifc")
+    ids = {"bindings": {"table": table.GlobalId, "cup": cup.GlobalId}}
+    base = compile_scene(source, ids)
+    report = export_patch(source, {"cup.rest_x": 0.545}, base.digest, tmp_path / "out",
+                          overrides=ids, rerun=lambda s: s.parameter("cup.rest_x"))
+    assert report.status != "accepted", report
+    assert {c.name: c.status for c in report.constraints}["valid_assembly"] != "pass"

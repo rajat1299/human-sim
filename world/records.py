@@ -153,4 +153,4 @@ class PatchReport(Record):
     comparison: tuple[str, ...] = ()  # reimport mismatches; empty when the copy matched
     rerun: Literal["matched", "mismatched", "not_run"] = "not_run"
     candidate_digest: Name | None = None
-    status: Literal["accepted", "rejected"]
+    status: Literal["accepted", "unverified", "rejected"]

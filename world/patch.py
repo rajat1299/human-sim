@@ -1,7 +1,6 @@
 """Copy-only design patches: write supported edits to a copy, reimport it and compare.
 
-The source is never modified. A patch is accepted only when the reimported copy
-matches the intended scene and no checked constraint fails.
+The source is never modified.
 """
 from pathlib import Path
 
@@ -13,7 +12,7 @@ from . import kitchen as builders
 from .compile import compile_scene, load_params, params_document
 from .frames import from_transform, to_transform
 from .records import Constraint, PatchReport
-from .scene import bounds, meshes, subtree, validate, world_transforms
+from .scene import bounds, subtree, validate, world_transforms
 
 MOVABLE = {"top_y": 1, "rest_x": 0, "rest_z": 2}  # IFC edits that are pure translations
 TOLERANCE = 1e-5
@@ -23,47 +22,59 @@ class StaleBase(ValueError):
     pass
 
 
-def _changed_nodes(a, b):
-    """Node ids whose geometry, targets or parameters differ."""
-    am, bm = meshes(a), meshes(b)
-    out = set()
-    for node_id in {n.id for n in a.scene.nodes} | {n.id for n in b.scene.nodes}:
-        x, y = am.get(node_id), bm.get(node_id)
-        same = (x is None) == (y is None) and (
-            x is None or x[0].shape == y[0].shape and np.allclose(x[0], y[0], atol=TOLERANCE))
-        try:
-            same = same and a.node(node_id).parameters == b.node(node_id).parameters
-        except KeyError:
-            same = False
-        if not same:
-            out.add(node_id)
+def _same(a, b):
+    """Equal records, with an absolute tolerance on floats only."""
+    if isinstance(a, float) or isinstance(b, float):
+        return isinstance(a, (int, float)) and isinstance(b, (int, float)) and abs(a - b) <= TOLERANCE
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return (isinstance(b, (list, tuple)) and len(a) == len(b)
+                and all(map(_same, a, b)))
+    return a == b
+
+
+def _node_records(cs):
+    """Node id -> everything the scene says about it, with geometry in world coordinates."""
+    transforms = world_transforms(cs)
+    specs = {}
+    for name, spec in cs.parameter_specs.items():
+        node_id, _, key = name.rpartition(".")
+        specs.setdefault(node_id, {})[key] = spec.model_dump(mode="json")
+    out = {}
+    for node in cs.scene.nodes:
+        record = node.model_dump(mode="json", exclude={"local", "provenance"})
+        record.update(
+            world=transforms[node.id].tolist(),
+            evidence=cs.evidence[node.provenance].model_dump(mode="json"),
+            assets={n: cs.assets[n].model_dump(mode="json")
+                    for n in {*node.render, *node.collision}},
+            sites=cs.sites.get(node.id, {}), meta=cs.meta.get(node.id, {}),
+            specs=specs.get(node.id, {}),
+            unresolved=sorted((u.fact, u.reason, u.choices) for u in cs.unresolved
+                              if u.node == node.id))
+        out[node.id] = record
     return out
+
+
+def _changed_nodes(a, b):
+    """Node ids whose geometry, targets, parameters or semantics differ."""
+    x, y = _node_records(a), _node_records(b)
+    return {k for k in x.keys() | y.keys() if not _same(x.get(k), y.get(k))}
 
 
 def _compare(expected, actual):
     """Mismatches between the intended scene and the reimported copy."""
-    issues = []
-    want = {n.id: n for n in expected.scene.nodes}
-    got = {n.id: n for n in actual.scene.nodes}
+    want, got = _node_records(expected), _node_records(actual)
     if want.keys() != got.keys():
         return (f"node ids differ: {sorted(want.keys() ^ got.keys())}",)
-    wm, gm = meshes(expected), meshes(actual)
-    wt, gt = world_transforms(expected), world_transforms(actual)
-    for node_id, node in want.items():
-        other = got[node_id]
-        for field in ("parent", "roles", "dependencies", "parameters"):
-            if getattr(node, field) != getattr(other, field):
-                issues.append(f"{node_id}: {field} differs")
-        if not np.allclose(wt[node_id], gt[node_id], atol=TOLERANCE):
-            issues.append(f"{node_id}: placement differs")
-        x, y = wm.get(node_id), gm.get(node_id)
-        if (x is None) != (y is None) or x is not None and (
-                x[0].shape != y[0].shape or not np.allclose(x[0], y[0], atol=TOLERANCE)):
-            issues.append(f"{node_id}: geometry differs")
-    if {j.id: j for j in expected.scene.joints} != {j.id: j for j in actual.scene.joints}:
-        issues.append("joints differ")
-    if expected.sites.keys() != actual.sites.keys():
-        issues.append("targets differ")
+    issues = [f"{node_id}: {field} differs" for node_id, record in want.items()
+              for field, value in record.items() if not _same(value, got[node_id][field])]
+    for name in ("joints",):
+        left = sorted((j.model_dump(mode="json") for j in expected.scene.joints), key=str)
+        right = sorted((j.model_dump(mode="json") for j in actual.scene.joints), key=str)
+        if not _same(left, right) or expected.joint_kinds != actual.joint_kinds:
+            issues.append(f"{name} differ")
     if expected.missing_elements != actual.missing_elements:
         issues.append("converted element set differs")
     return tuple(issues)
@@ -87,7 +98,7 @@ def _constraints(base, candidate, kitchen):
 
 
 def _new_value(name, spec, current, change):
-    """Apply a design edit: numbers are deltas from base, choices are absolute."""
+    """Apply a design edit: numbers are deltas from the current value, choices are absolute."""
     if isinstance(current, str):
         if change not in spec.choices:
             raise ValueError(f"{name} must be one of {spec.choices}")
@@ -132,19 +143,28 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
     """Write `edits` ({"node.parameter": delta or choice}) to a copy of `source`.
 
     source: a kitchen parameter JSON or an IFC file. overrides: how the source was
-    compiled. rerun: optional scene -> comparable result, run on intent and on copy.
+    compiled; parameter overrides are written into a parametric copy. rerun: scene ->
+    comparable result, run on the intended scene and on the reimported copy.
+
+    Status "accepted" needs a matching rerun and every constraint passing (cost is
+    exempt while there is no cost model). "unverified" means nothing failed but
+    something could not be checked. A "rejected" copy is renamed *.rejected.*.
+    `patch.reverse_edits` uses the same convention as `edits`, so it can be re-applied.
     """
     source, out_dir = Path(source), Path(out_dir)
     overrides = dict(overrides or {})
+    if not edits:
+        raise ValueError("no edits")
     base = compile_scene(source, overrides)
     if base.digest != base_digest:
         raise StaleBase("the source changed since this patch was designed")
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{source.stem}.candidate{source.suffix}"
-    if target.resolve() == source.resolve() or target.exists():
+    rejected = out_dir / f"{source.stem}.rejected{source.suffix}"
+    if target.resolve() == source.resolve() or target.exists() or target.is_symlink():
         raise FileExistsError(f"refusing to overwrite {target}")
 
-    new, old, unapplied = {}, {}, []
+    new, old, reverse, unapplied = {}, {}, {}, []
     for name, change in edits.items():
         spec = base.parameter_specs.get(name)
         if spec is None:
@@ -152,10 +172,15 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
             continue
         old[name] = base.parameter(name)
         new[name] = _new_value(name, spec, old[name], change)
+        reverse[name] = old[name] if isinstance(old[name], str) else -float(change)
 
     if source.suffix.lower() == ".json":
-        params = builders.with_overrides(load_params(source), new)
-        target.write_text(params_document(params))
+        baked = {k: v for k, v in overrides.items() if k in builders.FIELD_OF}
+        overrides = {k: v for k, v in overrides.items() if k not in baked}
+        params = builders.with_overrides(
+            builders.with_overrides(load_params(source), baked), new)
+        with target.open("x") as out:
+            out.write(params_document(params))
         intended = compile_scene(params, overrides)
     elif source.suffix.lower() == ".ifc":
         from .ifc import move_elements
@@ -166,7 +191,7 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
             if key not in MOVABLE or node_id in jointed:
                 unapplied.append(f"{name}: set to {new[name]!r} by hand; "
                                  "not a supported IFC translation")
-                del new[name], old[name]
+                del new[name], old[name], reverse[name]
                 continue
             delta = np.zeros(3)
             delta[MOVABLE[key]] = new[name] - old[name]
@@ -178,7 +203,7 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
         for node_id, (delta, params) in roots.items():
             parent = base.node(node_id).parent
             inherited = roots.get(parent, (np.zeros(3), {}))[0]
-            if params or not np.allclose(delta, inherited):
+            if params or not np.allclose(delta, inherited, rtol=0, atol=TOLERANCE):
                 moves[node_id] = (delta - inherited, params)
         move_elements(source, target,
                       {base.meta[k]["global_id"]: v for k, v in moves.items()})
@@ -187,22 +212,30 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
         raise ValueError("patches need a kitchen parameter file or an IFC source")
 
     reimported = compile_scene(target, overrides)
-    comparison = _compare(intended, reimported)
+    comparison = list(_compare(intended, reimported))
+    comparison += [f"{name}: copy has {reimported.parameter(name)!r}, not {value!r}"
+                   for name, value in new.items()
+                   if not _same(reimported.parameter(name), value)]
     outcome = "not_run"
     if rerun is not None:
         outcome = "matched" if rerun(intended) == rerun(reimported) else "mismatched"
     impacted = sorted(_changed_nodes(base, reimported))
-    has_kitchen = {"wall_cabinet", "shelf", "cup"} <= {n.id for n in base.scene.nodes}
-    constraints = _constraints(base, reimported, has_kitchen and "width" in
-                               base.node("wall_cabinet").parameters)
-    accepted = not (comparison or unapplied or outcome == "mismatched"
-                    or any(c.status == "fail" for c in constraints))
+    has_kitchen = ({"wall_cabinet", "shelf", "cup"} <= {n.id for n in base.scene.nodes}
+                   and "width" in base.node("wall_cabinet").parameters)
+    constraints = _constraints(base, reimported, has_kitchen)
+    unchecked = [c for c in constraints if c.status == "unknown" and c.name != "within_budget"]
+    if comparison or unapplied or outcome == "mismatched" or any(
+            c.status == "fail" for c in constraints):
+        status = "rejected"
+        target.replace(rejected)
+    else:
+        status = "accepted" if outcome == "matched" and not unchecked else "unverified"
     patch = Patch(schema="human-sim.patch.v1", base_digest=base_digest, edits=new,
                   impacted_ids=tuple(impacted), constraints=tuple(c.name for c in constraints),
                   paired_outcomes=(), evidence=(f"candidate:{intended.digest}",),
-                  reverse_edits=old, reimport_digest=reimported.digest)
+                  reverse_edits=reverse, reimport_digest=reimported.digest)
     return PatchReport(
         patch=patch, constraints=constraints, unapplied=tuple(unapplied),
         old_bounds=bounds(base, impacted), new_bounds=bounds(reimported, impacted),
-        comparison=comparison, rerun=outcome, candidate_digest=intended.digest,
-        status="accepted" if accepted else "rejected")
+        comparison=tuple(comparison), rerun=outcome, candidate_digest=intended.digest,
+        status=status)
