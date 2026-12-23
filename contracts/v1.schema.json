@@ -3,13 +3,46 @@
     "Action": {
       "additionalProperties": false,
       "properties": {
+        "actor": {
+          "default": "actor",
+          "pattern": "\\S",
+          "title": "Actor",
+          "type": "string"
+        },
         "after": {
+          "default": [],
           "items": {
             "pattern": "\\S",
             "type": "string"
           },
           "title": "After",
           "type": "array"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "deadline_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline S"
         },
         "id": {
           "pattern": "\\S",
@@ -20,6 +53,19 @@
           "pattern": "\\S",
           "title": "Op",
           "type": "string"
+        },
+        "recovers": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recovers"
         },
         "target": {
           "pattern": "\\S",
@@ -38,6 +84,15 @@
           ],
           "default": null,
           "title": "To"
+        },
+        "uses": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Uses",
+          "type": "array"
         },
         "via": {
           "anyOf": [
@@ -69,10 +124,122 @@
       "required": [
         "id",
         "op",
-        "target",
-        "after"
+        "target"
       ],
       "title": "Action",
+      "type": "object"
+    },
+    "AssetHashes": {
+      "additionalProperties": false,
+      "properties": {
+        "humans": {
+          "patternProperties": {
+            "\\S": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "title": "Humans",
+          "type": "object"
+        },
+        "scene": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scene"
+        },
+        "task": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Task"
+        }
+      },
+      "required": [
+        "scene",
+        "task",
+        "humans"
+      ],
+      "title": "AssetHashes",
+      "type": "object"
+    },
+    "Attempt": {
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "id": {
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "unknown",
+            "error"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "strategy": {
+          "pattern": "\\S",
+          "title": "Strategy",
+          "type": "string"
+        },
+        "trajectory": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Trajectory"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "strategy",
+        "status",
+        "reasons",
+        "trajectory",
+        "checks"
+      ],
+      "title": "Attempt",
       "type": "object"
     },
     "Body": {
@@ -318,6 +485,242 @@
       "title": "Check",
       "type": "object"
     },
+    "CompiledStep": {
+      "additionalProperties": false,
+      "properties": {
+        "absent": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Absent",
+          "type": "array"
+        },
+        "actor": {
+          "default": "actor",
+          "pattern": "\\S",
+          "title": "Actor",
+          "type": "string"
+        },
+        "add": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Add",
+          "type": "array"
+        },
+        "after": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        },
+        "choice": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choice"
+        },
+        "contacts": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "pattern": "\\S",
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Contacts",
+          "type": "array"
+        },
+        "controls": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Controls",
+          "type": "array"
+        },
+        "deadline_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline S"
+        },
+        "delete": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Delete",
+          "type": "array"
+        },
+        "failure_evidence": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Failure Evidence",
+          "type": "array"
+        },
+        "free_hands": {
+          "minimum": 0,
+          "title": "Free Hands",
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "\\S",
+          "title": "Id",
+          "type": "string"
+        },
+        "observe": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Observe",
+          "type": "array"
+        },
+        "op": {
+          "pattern": "\\S",
+          "title": "Op",
+          "type": "string"
+        },
+        "preconditions": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Preconditions",
+          "type": "array"
+        },
+        "reaches": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Reaches",
+          "type": "array"
+        },
+        "recovers": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recovers"
+        },
+        "target": {
+          "pattern": "\\S",
+          "title": "Target",
+          "type": "string"
+        },
+        "termination": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Termination",
+          "type": "array"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "uses": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Uses",
+          "type": "array"
+        },
+        "via": {
+          "anyOf": [
+            {
+              "pattern": "\\S",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Via"
+        },
+        "volume_m3": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Volume M3"
+        }
+      },
+      "required": [
+        "id",
+        "op",
+        "target",
+        "preconditions",
+        "reaches",
+        "absent",
+        "add",
+        "delete",
+        "contacts",
+        "observe",
+        "controls",
+        "termination",
+        "failure_evidence",
+        "free_hands"
+      ],
+      "title": "CompiledStep",
+      "type": "object"
+    },
     "Contact": {
       "additionalProperties": false,
       "properties": {
@@ -429,7 +832,15 @@
                 "type": "string"
               },
               {
-                "type": "number"
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "pattern": "\\S",
+                    "type": "string"
+                  }
+                ]
               }
             ],
             "type": "array"
@@ -1080,6 +1491,7 @@
       "additionalProperties": false,
       "properties": {
         "axis": {
+          "description": "Unit axis in the parent node frame.",
           "maxItems": 3,
           "minItems": 3,
           "prefixItems": [
@@ -1182,6 +1594,15 @@
           "title": "Initial",
           "type": "number"
         },
+        "kind": {
+          "default": "revolute",
+          "enum": [
+            "revolute",
+            "prismatic"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
         "latch": {
           "anyOf": [
             {
@@ -1228,6 +1649,7 @@
           "type": "string"
         },
         "pivot": {
+          "description": "Joint pivot in the parent node frame, in metres.",
           "maxItems": 3,
           "minItems": 3,
           "prefixItems": [
@@ -1307,6 +1729,58 @@
           ],
           "title": "Material"
         },
+        "parameter_bounds": {
+          "patternProperties": {
+            "\\S": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "title": "Parameter Bounds",
+          "type": "object"
+        },
+        "parameter_choices": {
+          "patternProperties": {
+            "\\S": {
+              "items": {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "title": "Parameter Choices",
+          "type": "object"
+        },
+        "parameter_increments": {
+          "patternProperties": {
+            "\\S": {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            }
+          },
+          "title": "Parameter Increments",
+          "type": "object"
+        },
+        "parameter_units": {
+          "patternProperties": {
+            "\\S": {
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "title": "Parameter Units",
+          "type": "object"
+        },
         "parameters": {
           "patternProperties": {
             "\\S": {
@@ -1359,6 +1833,29 @@
           "title": "Roles",
           "type": "array"
         },
+        "sites": {
+          "description": "Points in the node frame, in metres.",
+          "patternProperties": {
+            "\\S": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "title": "Sites",
+          "type": "object"
+        },
         "uncertainty_m": {
           "anyOf": [
             {
@@ -1393,8 +1890,7 @@
       "properties": {
         "attempts": {
           "items": {
-            "pattern": "\\S",
-            "type": "string"
+            "$ref": "#/$defs/Attempt"
           },
           "title": "Attempts",
           "type": "array"
@@ -1402,7 +1898,7 @@
         "certificate": {
           "anyOf": [
             {
-              "pattern": "\\S",
+              "pattern": "^[a-f0-9]{64}$",
               "type": "string"
             },
             {
@@ -1417,6 +1913,19 @@
           },
           "title": "Checks",
           "type": "array"
+        },
+        "effort": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Effort"
         },
         "elapsed_s": {
           "anyOf": [
@@ -1463,8 +1972,24 @@
           "title": "Status",
           "type": "string"
         },
+        "task_time_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Task Time S"
+        },
+        "trial": {
+          "$ref": "#/$defs/Trial"
+        },
         "trial_key": {
-          "pattern": "\\S",
+          "pattern": "^[a-f0-9]{64}$",
           "title": "Trial Key",
           "type": "string"
         },
@@ -1483,7 +2008,7 @@
         "witness": {
           "anyOf": [
             {
-              "pattern": "\\S",
+              "pattern": "^[a-f0-9]{64}$",
               "type": "string"
             },
             {
@@ -1496,6 +2021,7 @@
       "required": [
         "schema",
         "trial_key",
+        "trial",
         "status",
         "attempts",
         "witness",
@@ -1517,6 +2043,33 @@
           "title": "Base Digest",
           "type": "string"
         },
+        "candidate_digest": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Digest"
+        },
+        "constraint_statuses": {
+          "patternProperties": {
+            "\\S": {
+              "enum": [
+                "pass",
+                "fail",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "title": "Constraint Statuses",
+          "type": "object"
+        },
         "constraints": {
           "items": {
             "pattern": "\\S",
@@ -1524,6 +2077,12 @@
           },
           "title": "Constraints",
           "type": "array"
+        },
+        "edit_semantics": {
+          "const": "absolute",
+          "default": "absolute",
+          "title": "Edit Semantics",
+          "type": "string"
         },
         "edits": {
           "patternProperties": {
@@ -1614,6 +2173,15 @@
           "const": "human-sim.patch.v1",
           "title": "Schema",
           "type": "string"
+        },
+        "unapplied": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Unapplied",
+          "type": "array"
         }
       },
       "required": [
@@ -1680,6 +2248,19 @@
           "pattern": "\\S",
           "title": "Generator",
           "type": "string"
+        },
+        "holdout_identities": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holdout Identities"
         },
         "holdout_seed": {
           "minimum": 0,
@@ -1777,6 +2358,29 @@
           "title": "Joints",
           "type": "object"
         },
+        "landmarks": {
+          "description": "World positions in metres keyed by actor/landmark, e.g. actor/right_wrist.",
+          "patternProperties": {
+            "\\S": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "title": "Landmarks",
+          "type": "object"
+        },
         "objects": {
           "patternProperties": {
             "\\S": {
@@ -1833,6 +2437,15 @@
     "Scene": {
       "additionalProperties": false,
       "properties": {
+        "assets": {
+          "patternProperties": {
+            "\\S": {
+              "$ref": "#/$defs/Shape"
+            }
+          },
+          "title": "Assets",
+          "type": "object"
+        },
         "inverse": {
           "$ref": "#/$defs/Transform"
         },
@@ -1913,6 +2526,13 @@
           "title": "Constraints",
           "type": "array"
         },
+        "max_group_loss": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Group Loss",
+          "type": "number"
+        },
         "primary": {
           "pattern": "\\S",
           "title": "Primary",
@@ -1942,6 +2562,155 @@
         "secondary"
       ],
       "title": "Search",
+      "type": "object"
+    },
+    "Shape": {
+      "additionalProperties": false,
+      "description": "One solid or surface. Collision, visuals and the spatial index all derive from it.",
+      "properties": {
+        "error": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Error",
+          "type": "number"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "kind": {
+          "enum": [
+            "box",
+            "cylinder",
+            "mesh"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "radius": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Radius"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                },
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "transform": {
+          "default": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 16,
+          "minItems": 16,
+          "title": "Transform",
+          "type": "array"
+        },
+        "triangles": {
+          "default": [],
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Triangles",
+          "type": "array"
+        },
+        "vertices": {
+          "default": [],
+          "items": {
+            "maxItems": 3,
+            "minItems": 3,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Vertices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Shape",
       "type": "object"
     },
     "Task": {
@@ -1986,6 +2755,26 @@
           "title": "Alternatives",
           "type": "array"
         },
+        "gates": {
+          "default": [],
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "pattern": "\\S",
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Gates",
+          "type": "array"
+        },
         "goals": {
           "items": {
             "pattern": "\\S",
@@ -1994,6 +2783,15 @@
           "minItems": 1,
           "title": "Goals",
           "type": "array"
+        },
+        "hands": {
+          "patternProperties": {
+            "\\S": {
+              "type": "integer"
+            }
+          },
+          "title": "Hands",
+          "type": "object"
         },
         "id": {
           "pattern": "\\S",
@@ -2006,6 +2804,15 @@
             "type": "string"
           },
           "title": "Initial",
+          "type": "array"
+        },
+        "invariants": {
+          "default": [],
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Invariants",
           "type": "array"
         },
         "loads": {
@@ -2048,10 +2855,28 @@
           "title": "Scoring",
           "type": "string"
         },
+        "steps": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CompiledStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
         "timeout_s": {
           "exclusiveMinimum": 0,
           "title": "Timeout S",
           "type": "number"
+        },
+        "tolerance_units": {
+          "patternProperties": {
+            "\\S": {
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "title": "Tolerance Units",
+          "type": "object"
         },
         "tolerances": {
           "patternProperties": {
@@ -2164,14 +2989,73 @@
       "additionalProperties": false,
       "properties": {
         "asset_hashes": {
+          "$ref": "#/$defs/AssetHashes"
+        },
+        "base_scene_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Base Scene Revision"
+        },
+        "cluster": {
+          "pattern": "\\S",
+          "title": "Cluster",
+          "type": "string"
+        },
+        "cohort": {
+          "enum": [
+            "search",
+            "holdout",
+            "fixture",
+            "synthetic_motion"
+          ],
+          "title": "Cohort",
+          "type": "string"
+        },
+        "design": {
+          "pattern": "\\S",
+          "title": "Design",
+          "type": "string"
+        },
+        "draw": {
+          "minimum": 0,
+          "title": "Draw",
+          "type": "integer"
+        },
+        "edits": {
           "patternProperties": {
             "\\S": {
-              "pattern": "\\S",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                }
+              ]
             }
           },
-          "title": "Asset Hashes",
+          "title": "Edits",
           "type": "object"
+        },
+        "fidelity": {
+          "pattern": "\\S",
+          "title": "Fidelity",
+          "type": "string"
+        },
+        "groups": {
+          "items": {
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "title": "Groups",
+          "type": "array"
         },
         "humans": {
           "items": {
@@ -2181,6 +3065,29 @@
           "minItems": 1,
           "title": "Humans",
           "type": "array"
+        },
+        "input_digest": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Input Digest",
+          "type": "string"
+        },
+        "nuisance": {
+          "anyOf": [
+            {
+              "enum": [
+                "nominal",
+                "stance",
+                "friction",
+                "load",
+                "geometry"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Nuisance"
         },
         "policy": {
           "pattern": "\\S",
@@ -2192,8 +3099,21 @@
           "title": "Scene",
           "type": "string"
         },
+        "scene_revision": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scene Revision"
+        },
         "schema": {
           "const": "human-sim.trial.v1",
+          "default": "human-sim.trial.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -2214,6 +3134,9 @@
                   "type": "string"
                 },
                 {
+                  "type": "integer"
+                },
+                {
                   "type": "number"
                 },
                 {
@@ -2231,7 +3154,7 @@
           "type": "string"
         },
         "trial_key": {
-          "pattern": "\\S",
+          "pattern": "^[a-f0-9]{64}$",
           "title": "Trial Key",
           "type": "string"
         },
@@ -2248,20 +3171,36 @@
           "pattern": "\\S",
           "title": "Validation Scope",
           "type": "string"
+        },
+        "weight": {
+          "exclusiveMinimum": 0,
+          "title": "Weight",
+          "type": "number"
         }
       },
       "required": [
-        "schema",
-        "trial_key",
+        "input_digest",
         "scene",
+        "scene_revision",
+        "base_scene_revision",
+        "design",
+        "edits",
         "task",
         "humans",
         "policy",
+        "cohort",
+        "draw",
+        "weight",
+        "cluster",
+        "groups",
+        "nuisance",
         "uncertainty_draw",
         "seeds",
+        "fidelity",
         "solver_config",
         "validation_scope",
-        "asset_hashes"
+        "asset_hashes",
+        "trial_key"
       ],
       "title": "Trial",
       "type": "object"

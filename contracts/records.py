@@ -3,7 +3,9 @@ from typing import Literal
 
 from pydantic import Field, NonNegativeFloat, PositiveFloat, model_validator
 
-from .inputs import Name, Names, Record, Vec3, graph, unique
+from .geometry import Shape
+from .provenance import Digest, Trial
+from .inputs import Action, Name, Names, Record, Vec3, graph, unique
 
 Status = Literal["pass", "fail", "unknown", "error"]
 Bounds = tuple[float, float]
@@ -33,6 +35,21 @@ class Node(Record):
     uncertainty_m: NonNegativeFloat | None
     parameters: Parameters
     dependencies: Names
+    sites: dict[Name, Vec3] = Field(default_factory=dict, description="Points in the node frame, in metres.")
+    parameter_bounds: dict[Name, Bounds] = Field(default_factory=dict)
+    parameter_units: dict[Name, Name] = Field(default_factory=dict)
+    parameter_increments: dict[Name, PositiveFloat] = Field(default_factory=dict)
+    parameter_choices: dict[Name, Names] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_parameters(self):
+        for low, high in self.parameter_bounds.values():
+            if low > high:
+                raise ValueError("inverted parameter bounds")
+        for choices in self.parameter_choices.values():
+            if not unique(choices):
+                raise ValueError("empty parameter choices")
+        return self
 
 
 class Joint(Record):
@@ -40,8 +57,9 @@ class Joint(Record):
     id: Name
     parent: Name
     child: Name
-    pivot: Vec3
-    axis: Vec3
+    kind: Literal["revolute", "prismatic"] = "revolute"
+    pivot: Vec3 = Field(description="Joint pivot in the parent node frame, in metres.")
+    axis: Vec3 = Field(description="Unit axis in the parent node frame.")
     limits: Bounds
     initial: float
     damping: NonNegativeFloat | None
@@ -68,6 +86,7 @@ class Scene(Record):
     inverse: Transform
     nodes: tuple[Node, ...] = Field(min_length=1)
     joints: tuple[Joint, ...]
+    assets: dict[Name, Shape] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def links(self):
@@ -75,6 +94,8 @@ class Scene(Record):
         unique(j.id for j in self.joints)
         graph({n.id: (() if n.parent is None else (n.parent,)) for n in self.nodes})
         for n in self.nodes:
+            if not {*n.render, *n.collision} <= self.assets.keys():
+                raise ValueError("unknown geometry asset")
             if not unique(n.dependencies) <= ids:
                 raise ValueError("unknown node dependency")
         for j in self.joints:
@@ -100,12 +121,33 @@ class Human(Record):
     provenance: dict[Name, Name]
 
 
+class CompiledStep(Action):
+    preconditions: Names
+    reaches: Names  # also needs the gates of these and of whatever they rest on
+    absent: Names  # fact patterns that must not match
+    add: Names
+    delete: Names  # fact patterns removed before `add`
+    # (link, object) pairs this step adds. A verifier must also allow what a hand already
+    # holds, each object on its current support, and each actor on the floor.
+    contacts: tuple[tuple[Name, Name], ...]
+    observe: Names  # objects the actor must see
+    controls: Names
+    termination: Names
+    failure_evidence: Names
+    free_hands: int = Field(ge=0)
+
+
 class Task(Record):
     schema_id: Literal["human-sim.task.v1"] = Field(alias="schema")
     id: Name
     actors: Names = Field(min_length=1)
     initial: Names
     goals: Names = Field(min_length=1)
+    hands: dict[Name, int] = Field(default_factory=dict)
+    steps: tuple[CompiledStep, ...] = ()
+    invariants: Names = ()
+    gates: tuple[tuple[Name, Name], ...] = ()
+    tolerance_units: dict[Name, Name] = Field(default_factory=dict)
     predecessors: dict[Name, Names]
     alternatives: tuple[Names, ...]
     allowed_contacts: tuple[tuple[Name, Name], ...]
@@ -117,30 +159,37 @@ class Task(Record):
 
     @model_validator(mode="after")
     def links(self):
-        unique(self.actors)
+        actors = unique(self.actors)
+        if self.tolerances.keys() != self.tolerance_units.keys():
+            raise ValueError("each tolerance needs a unit")
+        if self.hands or self.steps:
+            if self.hands.keys() != actors or any(n < 1 for n in self.hands.values()):
+                raise ValueError("each actor needs a positive hand count")
+        if self.steps:
+            ids = unique(step.id for step in self.steps)
+            if ids != self.predecessors.keys():
+                raise ValueError("steps must cover the predecessor graph")
+            choices = {}
+            recoveries = {step.id for step in self.steps if step.recovers}
+            for step in self.steps:
+                if step.actor not in actors or (step.op == "handoff" and step.to not in actors):
+                    raise ValueError("unknown step actor")
+                if step.recovers and (step.recovers not in ids - recoveries or step.after or step.choice):
+                    raise ValueError("invalid recovery")
+                if step.choice:
+                    choices.setdefault(step.choice, []).append(step.id)
+                if step.deadline_s and step.deadline_s > self.timeout_s:
+                    raise ValueError("step exceeds task deadline")
+            if choices.keys() & ids or tuple(map(tuple, choices.values())) != self.alternatives:
+                raise ValueError("inconsistent step alternatives")
+            for step in self.steps:
+                deps = tuple(d for name in step.after for d in choices.get(name, (name,)))
+                if set(deps) & recoveries or deps != self.predecessors[step.id]:
+                    raise ValueError("inconsistent step predecessors")
         graph(self.predecessors)
         for choices in self.alternatives:
             if not unique(choices) <= self.predecessors.keys():
                 raise ValueError("unknown alternative")
-        return self
-
-
-class Trial(Record):
-    schema_id: Literal["human-sim.trial.v1"] = Field(alias="schema")
-    trial_key: Name
-    scene: Name
-    task: Name
-    humans: Names = Field(min_length=1)
-    policy: Name
-    uncertainty_draw: dict[Name, float]
-    seeds: dict[Name, int]
-    solver_config: Parameters
-    validation_scope: Name
-    asset_hashes: dict[Name, Name]
-
-    @model_validator(mode="after")
-    def participants(self):
-        unique(self.humans)
         return self
 
 
@@ -166,9 +215,19 @@ class Sample(Record):
     objects: dict[Name, Transform] = Field(default_factory=dict)
     devices: dict[Name, Transform] = Field(default_factory=dict)
     contacts: tuple[Contact, ...] = ()
+    landmarks: dict[Name, Vec3] = Field(default_factory=dict,
+        description="World positions in metres keyed by actor/landmark, e.g. actor/right_wrist.")
     gaze: dict[Name, Vec3] = Field(default_factory=dict)
     predicates: Names = ()
     controls: dict[Name, list[float]] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def landmark_actors(self):
+        for key in self.landmarks:
+            actor, _, landmark = key.rpartition("/")
+            if actor not in self.roots or not landmark.strip():
+                raise ValueError("expected a known actor/landmark")
+        return self
 
 
 class Trajectory(Record):
@@ -207,13 +266,25 @@ class Check(Record):
         return self
 
 
+class Attempt(Record):
+    id: Name
+    strategy: Name
+    status: Status
+    reasons: Names
+    trajectory: Trajectory | None
+    checks: tuple[Check, ...]
+
+
 class Outcome(Record):
     schema_id: Literal["human-sim.outcome.v1"] = Field(alias="schema")
-    trial_key: Name
+    trial_key: Digest
+    trial: Trial
+    effort: NonNegativeFloat | None = None
+    task_time_s: NonNegativeFloat | None = None
     status: Status
-    attempts: Names
-    witness: Name | None
-    certificate: Name | None
+    attempts: tuple[Attempt, ...]
+    witness: Digest | None
+    certificate: Digest | None
     reasons: Names
     checks: tuple[Check, ...]
     elapsed_s: NonNegativeFloat | None
@@ -222,6 +293,15 @@ class Outcome(Record):
 
     @model_validator(mode="after")
     def evidence(self):
+        if self.trial_key != self.trial.trial_key:
+            raise ValueError("outcome trial key mismatch")
+        unique(a.id for a in self.attempts)
+        for attempt in self.attempts:
+            if attempt.trajectory and attempt.trajectory.trial_key != self.trial_key:
+                raise ValueError("attempt trajectory belongs to another trial")
+        assets = self.trial.asset_hashes
+        if self.status in ("pass", "fail") and None in (assets.scene, assets.task, *assets.humans.values()):
+            raise ValueError("decisive outcome requires resolved scene, task and human assets")
         if self.certificate and self.status != "fail":
             raise ValueError("exclusion certificate requires failure")
         if self.witness and self.status != "pass":
@@ -238,6 +318,7 @@ class Outcome(Record):
 
 class Patch(Record):
     schema_id: Literal["human-sim.patch.v1"] = Field(alias="schema")
+    edit_semantics: Literal["absolute"] = "absolute"
     base_digest: Name
     edits: Parameters
     impacted_ids: Names
@@ -246,10 +327,15 @@ class Patch(Record):
     evidence: Names
     reverse_edits: Parameters
     reimport_digest: Name | None
+    unapplied: Names = ()
+    candidate_digest: Digest | None = None
+    constraint_statuses: dict[Name, Literal["pass", "fail", "unknown"]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def reversible(self):
         unique(self.impacted_ids)
+        if self.constraint_statuses and self.constraint_statuses.keys() != set(self.constraints):
+            raise ValueError("constraint statuses must match declared constraints")
         if self.edits.keys() != self.reverse_edits.keys():
             raise ValueError("reverse edits must cover changed parameters")
         return self

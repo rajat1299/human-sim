@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from contracts import MODELS, Experiment, Fixture, Outcome, Scene, Trajectory
+from contracts import MODELS, Experiment, Fixture, Outcome, Scene, Trajectory, evidence_digest, make_trial
 from contracts.generate import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,8 +48,19 @@ def test_wire_round_trip(model):
     (Fixture, ("wrist",), [0,0]),
     (Fixture, ("wrist", 1), float("nan")),
     (Scene, ("nodes", 0, "parent"), "door"),
+    (Scene, ("assets",), {}),
+    (Scene, ("nodes", 1, "parameter_bounds", "width"), [2, 1]),
+    (Scene, ("nodes", 1, "parameter_increments", "width"), 0),
+    (Scene, ("joints", 0, "kind"), "invalid"),
+    (Outcome, ("attempts", 0, "trajectory", "trial_key"), "f" * 64),
     (Scene, ("joints", 0, "child"), "absent"),
     (Scene, ("inverse", "rotation"), [1,1,1,1]),
+    (Outcome, ("trial_key",), "e" * 64),
+    (Outcome, ("trial", "design"), "wrong-design"),
+    (Outcome, ("effort",), -1),
+    (Outcome, ("task_time_s",), -1),
+    (Experiment, ("population", "holdout_identities"), 0),
+    (Experiment, ("search", "max_group_loss"), 1.1),
     (Outcome, ("status",), "pass"),
     (Outcome, ("status",), "fail"),
     (Outcome, ("reasons",), []),
@@ -81,7 +92,8 @@ def test_generated_files_are_current():
 @pytest.mark.parametrize("status", ["pass", "fail"])
 def test_decisive_evidence_is_exclusive(status):
     row = examples()["human-sim.outcome.v1"]
-    row.update(status=status, reasons=[], witness="motion", certificate="exclusion")
+    row.update(status=status, reasons=[], witness=evidence_digest(row["trial_key"], "motion"),
+               certificate=evidence_digest(row["trial_key"], "exclusion"))
     row["checks"][0].update(status=status, evidence="trace")
     with pytest.raises(ValidationError):
         Outcome.model_validate_json(json.dumps(row))
@@ -111,3 +123,25 @@ def test_unmeasured_elapsed_time():
     row = examples()["human-sim.outcome.v1"]
     row["elapsed_s"] = None
     assert Outcome.model_validate_json(json.dumps(row)).elapsed_s is None
+
+
+@pytest.mark.parametrize("missing", ["scene", "task", "human"])
+@pytest.mark.parametrize("status", ["pass", "fail"])
+def test_decisions_require_resolved_inputs(missing, status):
+    row = examples()["human-sim.outcome.v1"]
+    fields = row["trial"]
+    del fields["trial_key"]
+    if missing == "human":
+        fields["asset_hashes"]["humans"]["actor"] = None
+    else:
+        fields["asset_hashes"][missing] = None
+    if missing == "scene":
+        fields.update(scene_revision=None, base_scene_revision=None)
+    trial = make_trial(**fields)
+    row.update(trial_key=trial.trial_key, trial=trial.model_dump(mode="json"), attempts=[])
+    assert Outcome.model_validate_json(json.dumps(row)).status == "unknown"
+    row["status"] = status
+    row["checks"][0].update(status=status, evidence="trace")
+    row["witness" if status == "pass" else "certificate"] = evidence_digest(trial.trial_key, "trace")
+    with pytest.raises(ValidationError, match="resolved"):
+        Outcome.model_validate_json(json.dumps(row))

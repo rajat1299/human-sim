@@ -31,6 +31,7 @@ class Population(Record):
     identities: int = Field(gt=0)
     pair_across_designs: bool
     weighting: Name
+    holdout_identities: int | None = Field(default=None, gt=0)
     holdout_seed: int = Field(ge=0)
 
 
@@ -45,7 +46,12 @@ class Action(Record):
     id: Name
     op: Name
     target: Name
-    after: Names
+    after: Names = ()
+    actor: Name = "actor"
+    choice: Name | None = None
+    recovers: Name | None = None
+    deadline_s: PositiveFloat | None = None
+    uses: Names = ()
     via: Name | None = None
     to: Name | None = None
     volume_m3: PositiveFloat | None = None
@@ -53,7 +59,7 @@ class Action(Record):
 
 class Design(Record):
     id: Name
-    edits_m: tuple[tuple[Name, float], ...]
+    edits_m: tuple[tuple[Name, float | Name], ...]
 
 
 class Search(Record):
@@ -61,6 +67,7 @@ class Search(Record):
     constraints: Names
     primary: Name
     secondary: Names
+    max_group_loss: float = Field(default=0.0, ge=0, le=1)
 
 
 class Experiment(Record):
@@ -96,12 +103,23 @@ class Experiment(Record):
             unique(policy.strategies)
         for design in self.designs:
             unique(key for key, _ in design.edits_m)
+        actors = {a.actor for a in self.actions}
+        choices = {}
         for action in self.actions:
+            if action.choice:
+                choices.setdefault(action.choice, []).append(action.id)
+            unique(action.uses)
             unique(action.after)
-            for ref in (action.target, action.via, action.to):
+            destination = action.to if action.op != "handoff" else None
+            if action.op == "handoff" and action.to not in actors:
+                raise ValueError("unknown handoff recipient")
+            for ref in (action.target, action.via, destination):
                 if ref is not None and ref not in bindings:
                     raise ValueError(f"unbound object {ref}")
-        graph({a.id: a.after for a in self.actions})
+        edges = {a.id: a.after for a in self.actions}
+        if choices.keys() & edges.keys():
+            raise ValueError("choice collides with action")
+        graph({**edges, **choices})
         return self
 
 

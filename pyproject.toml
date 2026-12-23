@@ -16,13 +16,21 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 namespaces = true
-include = ["contracts*", "engine*", "runtime*", "api*", "cli*", "world*", "tasks*", "design*", "studies*"]
+include = ["contracts*", "engine*", "runtime*", "api*", "cli*", "world*", "tasks*", "design*", "studies*", "assets.scenes*", "reports*", "studio", "docs.human-sim"]
+
+[tool.setuptools.package-data]
+"studio" = ["index.html", "src/style.css", "dist/studio.js"]
+"docs.human-sim" = ["experiment.json", "kitchen.json", "expected.json"]
+"studies.scenarios" = ["*.json"]
+"assets.scenes" = ["*.json", "*.ifc", "devices/*.json"]
+"contracts" = ["*.json", "*.ts"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "tasks/tests", "studies/**/tests", "world/tests"]
 
 [project.optional-dependencies]
+ifc = ["ifcopenshell==0.9.0.post1"]
 physics = ["mujoco==4.2.0"]
 gnm = [
     "absl-py; python_version >= '3.12'",
