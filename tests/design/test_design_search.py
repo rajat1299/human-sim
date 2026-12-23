@@ -6,16 +6,28 @@ from pathlib import Path
 import pytest
 from analysis_fixtures import ledger, study
 
-from contracts.inputs import Experiment
+from contracts.inputs import Experiment, Population
 from contracts.records import Patch
 from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
 from studies.analysis import Study
 
 ROOT = Path(__file__).parents[2]
 DECLARED = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
+
+
+class Sized(Population):
+    """The requested contract field, which contracts/ does not have yet."""
+
+    holdout_identities: int | None = None
+
+
+def sized(identities, holdout):
+    return DECLARED.model_copy(update={"population": Sized(
+        **{**dict(DECLARED.population), "identities": identities}, holdout_identities=holdout)})
+
+
 # the supplied experiment declares 1,000 identities; fixtures use 4 per policy
-EXPERIMENT = DECLARED.model_copy(update={
-    "population": DECLARED.population.model_copy(update={"identities": 4})})
+EXPERIMENT = sized(4, 4)
 SPACE = DesignSpace(variables=(
     Variable(name="shelf.top_y", element="shelf", values=increments(-0.15, 0, 0.05),
              original=1.65, impacted=("cup",)),
@@ -489,12 +501,18 @@ def test_patch_lists_only_passed_constraints_and_respects_bounds():
     assert inside.impacted_ids == ("shelf",)
 
 
-def test_fewer_bodies_than_declared_abstains_but_still_shows_the_tradeoffs():
-    result = optimize(DECLARED, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+@pytest.mark.parametrize("experiment,reason", [
+    (sized(1000, 4), "too few search bodies"),
+    (sized(4, 1000), "too few held-out bodies"),
+    (sized(4, None), "population.holdout_identities"),
+    (DECLARED, "population.holdout_identities"),  # today's contract cannot declare one
+])
+def test_an_undersized_cohort_abstains_but_still_shows_the_tradeoffs(experiment, reason):
+    result = optimize(experiment, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
                       holdout=HOLDOUT, confirm=confirm, replicates=50)
     assert result["decision"] == "abstain" and result["recommended"] is None
     assert result["confirmed"] and result["front"]  # the evidence is still shown
-    assert any("too few bodies" in r and "1000" in r for r in result["reasons"])
+    assert any(reason in r for r in result["reasons"])
     assert not export_patch(result, "shelf.top_y=-0.15", SPACE)["review"]["recommended"]
 
 
@@ -505,6 +523,7 @@ def test_one_thin_policy_is_a_shortfall():
     result = optimize(EXPERIMENT, SPACE, lopsided, evaluate, check=passing_checks, cost_model=FLAT,
                       replicates=50)
     assert any("'seated': 1" in r and "standing" not in r for r in result["reasons"])
+    assert result["cohort"]["search_by_policy"] == {"standing": 4, "seated": 1}
 
 
 def test_a_loss_for_one_policy_blocks_without_any_declared_groups():
@@ -524,7 +543,7 @@ def test_the_cohort_must_match_the_declared_policies_and_weighting():
     with pytest.raises(ValueError, match="exactly the declared policies"):
         optimize(EXPERIMENT, SPACE, study(9, policies=(*POLICIES, "crawl")), evaluate)
     skewed = study(8, policies=POLICIES, weights=[1000.0] + [1.0] * 7)
-    with pytest.raises(ValueError, match="not uniform"):
+    with pytest.raises(ValueError, match="is not uniform"):
         optimize(EXPERIMENT, SPACE, skewed, evaluate)
 
 
@@ -543,3 +562,35 @@ def test_a_reported_failure_counts_even_if_the_experiment_did_not_declare_it():
 
     result = run(check=extra)
     assert result["decision"] == "abstain" and result["rejected"]
+
+
+def test_bodies_that_share_a_cluster_are_one_independent_unit():
+    def clustered(cohort):
+        return Study(**{**dict(cohort), "trials": tuple(
+            t.model_copy(update={"cluster": f"{cohort.seed}-{t.key.policy}"}) for t in cohort.trials)})
+
+    result = optimize(EXPERIMENT, SPACE, clustered(SEARCH), evaluate, check=passing_checks,
+                      cost_model=FLAT, holdout=clustered(HOLDOUT), confirm=confirm, replicates=20)
+    assert result["decision"] == "abstain"
+    assert result["cohort"]["search_by_policy"] == {"standing": 1, "seated": 1}
+
+
+def test_extra_draws_for_one_body_are_not_uniform():
+    heavy = Study(**{**dict(SEARCH), "trials": SEARCH.trials + tuple(
+        SEARCH.trials[0].model_copy(update={"key": SEARCH.trials[0].key.model_copy(update={"draw": d})})
+        for d in range(1, 9))})
+    with pytest.raises(ValueError, match="is not uniform"):
+        optimize(EXPERIMENT, SPACE, heavy, evaluate)
+
+
+def test_designs_cannot_share_a_scene_during_confirmation():
+    def borrowed(design, edits, s, nuisance):
+        revision = None if nuisance != "geometry" else "rev-geometry"
+        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
+
+    with pytest.raises(ValueError, match="share a scene revision"):
+        run(confirm=borrowed)
+
+
+def test_one_edit_has_one_spelling():
+    assert SPACE.edits({"shelf.top_y": -0.1 - 0.05}) == SPACE.edits({"shelf.top_y": -0.15})

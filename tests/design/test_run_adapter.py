@@ -34,7 +34,7 @@ def test_the_unresolved_full_experiment_stays_unresolved():
     assert (result["change"]["lower"], result["change"]["upper"]) == (-1, 1)
     assert result["verdict"] == "unresolved"
     assert result["change"]["clusters"] == 4  # one per body, not one per body and policy
-    assert set(result["groups"]) == {"policy=standing", "policy=seated"}
+    assert {g for g in result["groups"] if g.startswith("policy=")} == {"policy=standing", "policy=seated"}
 
 
 def test_rows_keep_their_outcome_reference_and_reason():

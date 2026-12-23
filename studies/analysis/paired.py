@@ -78,8 +78,8 @@ def compare(a, b, *, replicates=2000, seed=None, level=0.95):
                 "trials": [t.key.model_dump() for t in cell],
             }
 
-    # a policy is always a group: a gain for standing users must not hide a loss for seated ones
-    members = [{*p[0].groups, ("policy", p[0].key.policy)} for p in pairs]
+    # policy and task are always groups: a gain for standing users must not hide a loss for seated ones
+    members = [{*p[0].groups, ("policy", p[0].key.policy), ("task", p[0].key.task)} for p in pairs]
     groups = {}
     for name in sorted(set().union(*members)):
         groups["=".join(name)] = _change([p for p, mine in zip(pairs, members) if name in mine])

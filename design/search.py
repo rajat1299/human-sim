@@ -152,8 +152,12 @@ def _validate(experiment, space, study, holdout):
             continue
         if {t.key.policy for t in cohort.trials} != declared_policies:
             raise ValueError(f"{name} trials must cover exactly the declared policies")
-        if experiment.population.weighting == "uniform" and len({t.weight for t in cohort.trials}) > 1:
-            raise ValueError(f"{name} weights are not uniform as the experiment declares")
+        if experiment.population.weighting == "uniform":
+            draws = {}
+            for t in cohort.trials:
+                draws.setdefault((t.key.participant, t.key.task, t.key.policy), set()).add(t.key.draw)
+            if len({t.weight for t in cohort.trials}) > 1 or len(set(map(frozenset, draws.values()))) > 1:
+                raise ValueError(f"{name} is not uniform: every body needs the same weight and draws")
     if holdout is None:
         return
     if holdout.seed != experiment.population.holdout_seed:
@@ -168,6 +172,15 @@ def _validate(experiment, space, study, holdout):
         wanted = {x for t in study.trials for x in have(t)}
         if wanted - {x for t in holdout.trials for x in have(t)}:
             raise ValueError(f"holdout does not cover every searched {what}")
+
+
+def _independent_bodies(cohort, policies):
+    """Per policy, the fewest independent units any searched task has."""
+    units = {}
+    for t in cohort.trials:
+        units.setdefault((t.key.policy, t.key.task), set()).add(t.cluster)
+    tasks = {task for _, task in units}
+    return {p: min(len(units.get((p, task), ())) for task in tasks) for p in policies}
 
 
 def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None, screen=None,
@@ -324,12 +337,17 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
 
         def perturbed(edits):
             out = {n: confirmed(edits, n) for n in NUISANCES}
+            for n, ledger in out.items():
+                if scenes.setdefault((n, ledger.revision), edits) != edits:
+                    raise ValueError(f"two designs share a scene revision in the {n} confirmation")
             nominal = [(r.key, r.evidence) for _, r in out[NUISANCES[0]].rows()]
             for n in NUISANCES[1:]:
                 if [(r.key, r.evidence) for _, r in out[n].rows()] == nominal:
                     reasons.append(f"{design_id(edits)}: every {n} result is identical to nominal; "
                                    "check that the evaluator applied it")
             return out
+
+        scenes = {}  # (nuisance, revision) -> design
 
         references = perturbed(())
         errors += [f"base/{n}" for n, ledger in references.items() if not summarize(ledger)["publishable"]]
@@ -349,13 +367,21 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
             if ok:
                 qualified.append(c)
 
-    # every declared policy needs the declared number of bodies, not the study as a whole
-    bodies = {p.id: len({t.key.participant for t in study.trials if t.key.policy == p.id})
-              for p in experiment.policies}
-    short = {name: n for name, n in bodies.items() if n < experiment.population.identities}
-    if short:
-        reasons.append(f"too few bodies to recommend: {short} of "
-                       f"{experiment.population.identities} declared identities per policy")
+    # enough independent bodies in every declared policy, both searched and held out
+    declared_policies = [p.id for p in experiment.policies]
+    held_out_size = getattr(experiment.population, "holdout_identities", None)
+    sizes = [("search", study, experiment.population.identities), ("held-out", holdout, held_out_size)]
+    bodies = {name: _independent_bodies(cohort, declared_policies) if cohort else {}
+              for name, cohort, _ in sizes}
+    short = []
+    if held_out_size is None:
+        short.append("no edit can be recommended: the experiment declares no held-out size "
+                     "(population.holdout_identities, which the v1 contract does not have yet)")
+    for name, _, needed in sizes:
+        few = {p: n for p, n in bodies[name].items() if needed is not None and n < needed}
+        if few:
+            short.append(f"too few {name} bodies to recommend: {few} of {needed} declared per policy")
+    reasons += short
 
     decision, recommended = "abstain", None
     if errors:
@@ -384,11 +410,11 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
                            "or lie outside declared bounds")
     if not any(t.groups for t in study.trials):
         reasons.append("no prespecified groups: losses were limited by policy only")
-    cohort = {"declared": experiment.population.identities,
-              "search_by_policy": bodies,
-              "holdout_by_policy": {p.id: len({t.key.participant for t in holdout.trials
-                                               if t.key.policy == p.id})
-                                    for p in experiment.policies} if holdout else {}}
+    cohort = {"declared": experiment.population.identities, "declared_holdout": held_out_size,
+              "search_by_policy": bodies["search"], "holdout_by_policy": bodies["held-out"]}
+
+    if not enumerated:
+        reasons.append("the search did not cover the whole grid; a better edit may exist")
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
     return {

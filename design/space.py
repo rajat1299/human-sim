@@ -105,10 +105,12 @@ class DesignSpace(Record):
             variable = self.by_name.get(name)
             if variable and variable.locked:
                 raise ValueError(f"{name} is locked")
+            if not isinstance(value, str):
+                value = round(value, 9)  # one edit, one spelling
             if value != (variable.noop if variable else 0.0):
                 out.append((name, value))
         return tuple(out)
 
 
 def design_id(edits):
-    return ";".join(f"{n}={v if isinstance(v, str) else format(v, '+g')}" for n, v in edits) or "base"
+    return ";".join(f"{n}={v if isinstance(v, str) else format(v, '+.12g')}" for n, v in edits) or "base"
