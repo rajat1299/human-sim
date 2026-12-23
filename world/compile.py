@@ -12,11 +12,17 @@ PARAMS_SCHEMA = "human-sim.kitchen-params.draft-1"
 ARGUMENTS = {  # "node.parameter" -> builder argument
     "workstation": {"desk.height": "desk_height", "monitor.distance": "monitor_distance"},
     "aisle": {"aisle.width": "width", "aisle.bay_depth": "bay_depth"},
+    "loading": {"rack.top_y": "rack_top_y", "part.rest_z": "part_rest_z",
+                "bench.top_y": "bench_top_y", "bench.depth": "bench_depth",
+                "guard.hinge_side": "hinge_side"},
 }
+BUILDERS = {"workstation": "workstation", "aisle": "shared_aisle", "loading": "loading_station"}
+FACTS = {"aisle": ("parcel.",), "loading": ("part.",), "workstation": ()}
 REGISTRY = {
     "registry://kitchen/adjustable": "kitchen",
     "registry://workstation/desk": "workstation",
     "registry://aisle/shared": "aisle",
+    "registry://workstation/loading": "loading",
 }
 
 
@@ -57,8 +63,12 @@ def compile_scene(source, overrides=None) -> CompiledScene:
             raise KeyError(f"no registered scene: {source}")
         if kind == "kitchen":
             return _kitchen(builders.KitchenParams(), overrides)
-        build = builders.workstation if kind == "workstation" else builders.shared_aisle
-        return build(**{ARGUMENTS[kind][name]: value for name, value in overrides.items()})
+        facts = {name: overrides.pop(name) for name in list(overrides)
+                 if name not in ARGUMENTS[kind] and name.startswith(FACTS[kind])}
+        arguments = {ARGUMENTS[kind][name]: value for name, value in overrides.items()}
+        if FACTS[kind]:
+            arguments["facts"] = facts
+        return getattr(builders, BUILDERS[kind])(**arguments)
 
     path = Path(source)
     suffix = path.suffix.lower()

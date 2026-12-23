@@ -2,6 +2,7 @@
 
 The source is never modified.
 """
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -10,9 +11,20 @@ from contracts import Patch
 
 from . import kitchen as builders
 from .compile import compile_scene, load_params, params_document
-from .frames import apply, from_transform, to_transform
+from .frames import from_transform, to_transform
+from .geometry import distance
 from .records import Constraint, PatchReport
-from .scene import SUPPORT_TOLERANCE, bounds, subtree, tessellate, validate, world_transforms
+from .scene import (
+    SUPPORT_TOLERANCE,
+    _near,
+    bounds,
+    colliders,
+    meshes,
+    rests_over,
+    subtree,
+    validate,
+    world_transforms,
+)
 
 MOVABLE = {"top_y": 1, "rest_x": 0, "rest_z": 2}  # IFC edits that are pure translations
 TOLERANCE = 1e-5
@@ -80,18 +92,20 @@ def _compare(expected, actual):
     return tuple(issues)
 
 
-def _resting(cs):
-    """(upper, lower) node pairs where a part of one sits on top of a part of the other."""
-    transforms = world_transforms(cs)
-    boxes = []
-    for node in cs.scene.nodes:
-        for name in node.collision:
-            v = apply(transforms[node.id], tessellate(cs.assets[name])[0])
-            boxes.append((node.id, v.min(0), v.max(0)))
-    return {(a, b) for a, a_low, a_high in boxes for b, b_low, b_high in boxes
-            if a != b and abs(a_low[1] - b_high[1]) <= SUPPORT_TOLERANCE
-            and all(min(a_high[i], b_high[i]) - max(a_low[i], b_low[i]) > TOLERANCE
-                    for i in (0, 2))}
+def _holding(cs):
+    """What holds what: ("touches", a, b) for any contact, and ("on", a, b) when b is
+    directly under the middle of a."""
+    shapes = {}
+    for c in colliders(cs):
+        shapes.setdefault(c.node, []).append(c.shape)
+    surfaces = meshes(cs)
+    out = set()
+    for a, b in combinations(sorted(shapes), 2):
+        if any(distance(x, y) <= SUPPORT_TOLERANCE for x in shapes[a] for y in shapes[b]
+               if _near(*x.aabb(), y, SUPPORT_TOLERANCE)):
+            out.add(("touches", a, b))
+            out |= {("on", u, v) for u, v in ((a, b), (b, a)) if rests_over(surfaces[u], surfaces[v])}
+    return out
 
 
 # facts that change geometry or motion; masses and friction do not affect these checks
@@ -107,9 +121,15 @@ def _constraints(base, candidate, kitchen):
                       detail="; ".join(f"{c.name}: {c.detail}" for c in problems) or "ok")]
     if kitchen:
         out += builders.kitchen_constraints(candidate)
-    lost = sorted(f"{a} was on {b}" for a, b in _resting(base) - _resting(candidate))
-    out.append(Constraint(name="resting_contents", status="unknown" if lost else "pass",
-                          detail="no longer touching: " + "; ".join(lost) if lost else "ok"))
+    before, after = _holding(base), _holding(candidate)
+    lost = sorted(f"{a} {how} {b}" for how, a, b in before - after)
+    touching = {n for _, a, b in after for n in (a, b)}
+    adrift = sorted(n for n in _changed_nodes(base, candidate) - touching
+                    if n in meshes(candidate))
+    problems = ([f"no longer true: {'; '.join(lost)}"] if lost else []) + [
+        f"{n} touches nothing" for n in adrift]
+    out.append(Constraint(name="support_contacts", status="unknown" if problems else "pass",
+                          detail="; ".join(problems) or "ok"))
     facts = sorted(f"{u.node}.{u.fact}" for u in candidate.unresolved)
     blocking = any(u.fact.rpartition(".")[2].startswith(BLOCKING_FACTS)
                    for u in candidate.unresolved)
@@ -122,6 +142,15 @@ def _constraints(base, candidate, kitchen):
                           detail=f"structural nodes changed: {sorted(moved)}" if moved else "ok"))
     out.append(Constraint(name="within_budget", status="unknown", detail="no cost model supplied"))
     return tuple(out)
+
+
+def _plain(value):
+    """numpy arrays and scalars as ordinary Python, so results compare to one bool."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value.tolist() if hasattr(value, "tolist") else value
 
 
 def _new_value(name, spec, current, change):
@@ -248,14 +277,15 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
     outcome = "not_run"
     if rerun is not None:
         try:
-            first, second = rerun(intended), rerun(reimported)
+            first, second = _plain(rerun(intended)), _plain(rerun(reimported))
+            if first != second:
+                outcome = "mismatched"
+            elif not (first is None or first is False
+                      or isinstance(first, (list, tuple, dict, str)) and not first):
+                outcome = "matched"  # an empty answer shows nothing
         except Exception:
             target.unlink()  # a copy with no verdict must not linger
             raise
-        if first != second:
-            outcome = "mismatched"
-        elif first is not None:
-            outcome = "matched"
     impacted = sorted(_changed_nodes(base, reimported))
     has_kitchen = ({"wall_cabinet", "shelf", "cup"} <= {n.id for n in base.scene.nodes}
                    and "width" in base.node("wall_cabinet").parameters)

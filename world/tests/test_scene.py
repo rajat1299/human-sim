@@ -157,12 +157,12 @@ def test_nearest_reports_signed_clearance():
 @pytest.mark.parametrize("ref", ["registry://workstation/desk", "registry://aisle/shared"])
 def test_other_scenes_compile_and_validate(ref):
     scene = compile_scene(ref)
-    assert {c.status for c in validate(scene)} == {"pass"}, validate(scene)
+    assert {c.status for c in validate(scene) if c.name != "missing_facts"} == {"pass"}
 
 
 def test_passing_bay_widens_the_aisle_locally():
     scene = compile_scene("registry://aisle/shared", {"aisle.width": 0.8, "aisle.bay_depth": 0.6})
-    assert {c.status for c in validate(scene)} == {"pass"}
+    assert {c.status for c in validate(scene) if c.name != "missing_facts"} == {"pass"}
     assert nearest(scene, g.sphere((0, 1, 1.1), 0.1))[0] > 0.1
     assert nearest(scene, g.sphere((2, 1, 0.85), 0.01))[0] <= 0
 
@@ -363,3 +363,107 @@ def test_crossed_thin_sheets_intersect():
     crossed = scene.model_copy(update={"assets": assets})
     check = {c.name: c for c in validate(crossed, sweeps=False)}["intersecting_solids"]
     assert check.status == "fail" and "floor x table" in check.detail
+
+
+def test_door_swinging_into_an_open_surface_is_not_clear():
+    from world.records import Shape
+    from world.scene import tessellate
+    from world.frames import flat
+    scene = compile_scene(KITCHEN)
+    size = (1.0, 1.2, 0.55)
+    v, t = tessellate(Shape(kind="box", size=size))
+    # open toward the door, so the leaf passes in through the hole and touches nothing
+    faces = tuple(tuple(map(int, tri)) for tri in t if not all(v[i][2] < 0 for i in tri))
+    basket = Shape(kind="mesh", vertices=tuple(tuple(map(float, p)) for p in v), triangles=faces,
+                   transform=flat(pose((-1.4, 1.8, 0.025))))  # table-local: world (-0.1, 1.8, 1.025)
+    changed = scene.model_copy(update={"assets": {**scene.assets, "table/top": basket}})
+    status, found = sweep_joint(changed, "door_hinge")
+    assert status == "unknown", found
+
+
+def test_joint_that_cannot_rest_at_zero_is_unknown_not_a_crash():
+    data = json.loads(compile_scene(KITCHEN).model_dump_json())
+    data["scene"]["joints"][0].update(limits=[0.2, 1.0], initial=0.2)
+    scene = CompiledScene.model_validate_json(json.dumps(data))
+    check = {c.name: c.status for c in validate(scene)}
+    assert check[f"sweep:{data['scene']['joints'][0]['id']}"] == "unknown"
+
+
+def test_visibility_is_uncertain_with_unconverted_elements():
+    from world.scene import UNCERTAIN
+    scene = compile_scene(KITCHEN)
+    partial = scene.model_copy(update={"missing_elements": ("GHOST",)})
+    assert first_blocker(partial, (0, 2.4, 1.5), (0, 2.4, 1.0)) == UNCERTAIN
+    assert first_blocker(scene, (0, 2.4, 1.5), (0, 2.4, 1.0)) is None
+
+
+def test_cup_hung_under_its_shelf_is_not_supported():
+    data = json.loads(compile_scene(KITCHEN).model_dump_json())
+    for node in data["scene"]["nodes"]:
+        if node["id"] == "cup":
+            node["local"]["translation"][1] -= 0.118
+    hung = CompiledScene.model_validate_json(json.dumps(data))
+    assert {c.name: c.status for c in validate(hung, sweeps=False)}["supported"] == "fail"
+
+
+def roles_and_sites(scene):
+    return {n.id: (set(n.roles), set(scene.sites.get(n.id, {}))) for n in scene.scene.nodes}
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"guard.hinge_side": "right"}, {"bench.depth": 0.4, "bench.top_y": 0.7},
+    {"bench.depth": 0.8, "bench.top_y": 1.1}, {"rack.top_y": 1.4, "part.rest_z": 0.29},
+    {"rack.top_y": 0.6, "part.rest_z": 0.06},
+])
+def test_loading_station_has_what_the_parts_task_needs(overrides):
+    scene = compile_scene("registry://workstation/loading", overrides)
+    result = {c.name: c for c in validate(scene)}
+    assert result.pop("missing_facts").status == "unknown"
+    assert {c.status for c in result.values()} == {"pass"}, result
+    found = roles_and_sites(scene)
+    for node, role, site_name in [("rack", "support", "place"), ("part", "graspable", "grasp"),
+                                  ("bench", "support", "place"),
+                                  ("guard_handle", "graspable", "grip"),
+                                  ("start_button", "operable", "press"),
+                                  ("entry", "frame", "pose")]:
+        assert role in found[node][0] and site_name in found[node][1]
+    assert scene.node("part").parent == "rack" and scene.node("guard_handle").parent == "guard"
+    assert scene.node("bench").parameters["task.requires"] == "guard.open"
+    assert scene.node("guard").parameters["task.handle"] == "guard_handle"
+    assert scene.node("start_button").parameters["task.requires"] == "guard.closed"
+    assert set(scene.parameter_specs) == {"rack.top_y", "part.rest_z", "bench.top_y",
+                                          "bench.depth", "guard.hinge_side"}
+    assert {"part.mass_kg", "part.friction"} <= {f"{u.node}.{u.fact}" for u in scene.unresolved}
+    grip = "guard_handle.grip"
+    assert site(scene, grip, {"guard_hinge": 1.4})[2] > site(scene, grip)[2] + 0.4
+
+
+@pytest.mark.parametrize("overrides", [
+    {}, {"aisle.width": 0.7}, {"aisle.width": 0.8, "aisle.bay_depth": 0.6},
+    {"aisle.width": 2.0, "aisle.bay_depth": 1.2},
+])
+def test_shared_aisle_has_what_the_handoff_needs(overrides):
+    scene = compile_scene("registry://aisle/shared", overrides)
+    result = {c.name: c for c in validate(scene)}
+    assert result.pop("missing_facts").status == "unknown"
+    assert {c.status for c in result.values()} == {"pass"}, result
+    found = roles_and_sites(scene)
+    assert {"graspable"} <= found["parcel"][0] and {"grasp", "receive"} == found["parcel"][1]
+    for node in ("shelf_west", "table_west"):
+        assert "support" in found[node][0] and "place" in found[node][1]
+    assert {"end_west", "end_east", "passing_bay"} <= found.keys()
+    assert scene.node("parcel").parent == "shelf_west"
+    meet = site(scene, "passing_bay.pose")[2]
+    if overrides.get("aisle.bay_depth"):
+        assert meet > overrides["aisle.width"]
+
+
+def test_parcel_and_part_masses_only_exist_when_supplied():
+    for ref, node in (("registry://aisle/shared", "parcel"),
+                      ("registry://workstation/loading", "part")):
+        assert "mass_kg" not in compile_scene(ref).node(node).parameters
+        supplied = compile_scene(ref, {f"{node}.mass_kg": 0.4})
+        assert supplied.node(node).parameters["mass_kg"] == 0.4
+        assert supplied.digest != compile_scene(ref).digest
+        with pytest.raises(KeyError):
+            compile_scene(ref, {f"{node}.colour": 1.0})

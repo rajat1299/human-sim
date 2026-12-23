@@ -70,6 +70,15 @@ class Builder:
         for fact in ("damping", "friction", "latch"):
             self.missing(child, f"{joint_id}.{fact}", "no measurement supplied")
 
+    def measured(self, node, facts):
+        """Pop "node.mass_kg" and "node.friction" from `facts`; list the absent ones."""
+        found = {k: facts.pop(f"{node}.{k}") for k in ("mass_kg", "friction")
+                 if f"{node}.{k}" in facts}
+        for fact in ("mass_kg", "friction"):
+            if fact not in found:
+                self.missing(node, fact, "no measurement supplied")
+        return found
+
     def missing(self, node, fact, reason, choices=()):
         self.unresolved.append(Unresolved(node=node, fact=fact, reason=reason, choices=choices))
 
@@ -212,12 +221,12 @@ def kitchen(params=None, facts=None):
 
     ax = p.appliance_x
     b.add("appliance", (ax + 0.3, 0, 0), roles=("appliance",), material="steel", deps=("floor",),
-          boxes=[("body", (ax + 0.002, 0.1, 0.02), (ax + 0.598, under - 0.002, front - 0.02)),
-                 ("plinth", (ax + 0.002, 0, 0.02), (ax + 0.598, 0.1, front - 0.095))],
+          boxes=[("body", (ax + 0.003, 0.1, 0.02), (ax + 0.597, under - 0.002, front - 0.02)),
+                 ("plinth", (ax + 0.003, 0, 0.02), (ax + 0.597, 0.1, front - 0.095))],
           **node_params("appliance"))
     b.add("appliance_door", (ax + 0.3, 0.1, front), parent="appliance", roles=("door", "panel", "openable"),
           material="steel",
-          boxes=[("panel", (ax + 0.002, 0.1, front - 0.02), (ax + 0.598, under - 0.002, front))])
+          boxes=[("panel", (ax + 0.003, 0.1, front - 0.02), (ax + 0.597, under - 0.002, front))])
     b.joint("appliance_hinge", "appliance_door", (ax + 0.3, 0.1, front), (1, 0, 0),
             (0, np.pi / 2))
 
@@ -266,15 +275,12 @@ def kitchen(params=None, facts=None):
           boxes=[("board", (left + t, s - t, t), (rt - t, s, t + p.shelf_depth))],
           **node_params("shelf", **{"task.requires": "door.open"}))
     cx, cz = p.cup_rest_x, p.cup_rest_z
-    cup_facts = {k: facts.pop(f"cup.{k}") for k in ("mass_kg", "friction") if f"cup.{k}" in facts}
+    cup_facts = b.measured("cup", facts)
     b.add("cup", (cx, s, cz), parent="shelf", roles=("cup", "graspable", "container", "rests"),
           material="ceramic", deps=("shelf",),
           cylinders=[("body", (cx, s + 0.05, cz), 0.035, 0.1, "y")],
           sites={"grasp": (cx, s + 0.05, cz), "rim": (cx, s + 0.1, cz)},
           **node_params("cup", **cup_facts))
-    for fact in ("mass_kg", "friction"):
-        if fact not in cup_facts:
-            b.missing("cup", fact, "no measurement supplied")
 
     dz = cd + PANEL
     b.add("door", (0, cy, cd), parent="wall_cabinet", roles=("door", "panel", "openable"),
@@ -394,15 +400,19 @@ def workstation(desk_height=0.74, monitor_distance=0.6):
                  ("neck", (-0.02, y + 0.012, z - 0.02), (0.02, y + 0.15, z)),
                  ("panel", (-0.3, y + 0.15, z - 0.02), (0.3, y + 0.5, z + 0.01))],
           sites={"screen_center": (0, y + 0.325, z + 0.01)})
-    b.add("keyboard", (0, y, 0.63), parent="desk", roles=("keyboard", "control", "rests"),
+    b.add("keyboard", (0, y, 0.63), parent="desk",
+          roles=("keyboard", "control", "operable", "rests"),
           deps=("desk",), boxes=[("body", (-0.22, y, 0.56), (0.22, y + 0.03, 0.70))],
           sites={"home_row": (0, y + 0.03, 0.63)})
     b.add("entry", (-1.2, 0, 1.5), roles=("frame",), sites={"pose": (-1.2, 0, 1.5)})
     return b.build(sha256(canonical_json([desk_height, monitor_distance])))
 
 
-def shared_aisle(width=1.2, bay_depth=0.0, bay_length=1.2):
-    """registry://aisle/shared. Runs along x; `bay_depth` > 0 adds a passing bay on the +z side."""
+def shared_aisle(width=1.2, bay_depth=0.0, bay_length=1.2, facts=None):
+    """registry://aisle/shared. Runs along x; `bay_depth` > 0 adds a passing bay on the +z side.
+
+    A parcel waits on a shelf at the west end, behind end_west, above a table.
+    """
     _bounded("width", width, AISLE_SPECS["width"])
     _bounded("bay_depth", bay_depth, AISLE_SPECS["bay_depth"])
     b = Builder("shared_aisle", evidence="parametric aisle; design assumptions")
@@ -426,7 +436,103 @@ def shared_aisle(width=1.2, bay_depth=0.0, bay_length=1.2):
           specs=AISLE_SPECS, boxes=boxes)
     for name, x in (("end_west", -2.5), ("end_east", 2.5)):
         b.add(name, (x, 0, width / 2), roles=("frame",), sites={"pose": (x, 0, width / 2)})
-    return b.build(sha256(canonical_json([width, bay_depth, bay_length])))
+    meet = far + bay_depth / 2 if bay_depth else width / 2
+    b.add("passing_bay", (0, 0, meet), roles=("frame",), sites={"pose": (0, 0, meet)})
+
+    facts = dict(facts or {})
+    legs = [(f"leg{i}", (x, 0, z), (x + 0.03, 0.72, z + 0.03))
+            for i, (x, z) in enumerate(((-3, 0), (-2.78, 0), (-3, far - 0.03),
+                                        (-2.78, far - 0.03)))]
+    b.add("table_west", (-2.875, 0, far / 2), roles=("table", "support"), material="wood",
+          deps=("floor",), boxes=[("top", (-3, 0.72, 0), (-2.75, 0.75, far)), *legs],
+          sites={"place": (-2.875, 0.75, far / 2)})
+    b.add("shelf_west", (-2.875, 1.3, 0), roles=("shelf", "support"), material="board",
+          deps=("wall",), boxes=[("board", (-3, 1.28, 0), (-2.75, 1.3, 0.25))],
+          sites={"place": (-2.875, 1.3, 0.125)})
+    b.add("parcel", (-2.875, 1.3, 0.125), parent="shelf_west",
+          roles=("parcel", "graspable", "rests"), material="card", deps=("shelf_west",),
+          boxes=[("body", (-2.975, 1.3, 0.025), (-2.775, 1.42, 0.225))],
+          params=b.measured("parcel", facts),
+          # two hands at once: the giver holds the aisle face, the receiver takes the top
+          sites={"grasp": (-2.775, 1.36, 0.125), "receive": (-2.875, 1.42, 0.125)})
+    if facts:
+        raise KeyError(f"unknown facts: {sorted(facts)}")
+    given = [width, bay_depth, bay_length]
+    return b.build(sha256(canonical_json(given + [dict(b.nodes[-1].parameters)])))
+
+
+LOADING_SPECS = {
+    "rack_top_y": _m(0.6, 1.4), "part_rest_z": _m(0.06, 0.29),
+    "bench_top_y": _m(0.7, 1.1), "bench_depth": _m(0.4, 0.8),
+    "hinge_side": ParamSpec(unit="side", choices=("left", "right")),
+}
+
+
+def loading_station(rack_top_y=1.0, part_rest_z=0.2, bench_top_y=0.9, bench_depth=0.6,
+                    hinge_side="left", facts=None):
+    """registry://workstation/loading. Load a part from a rack onto a guarded bench."""
+    given = dict(rack_top_y=rack_top_y, part_rest_z=part_rest_z, bench_top_y=bench_top_y,
+                 bench_depth=bench_depth)
+    for name, value in given.items():
+        _bounded(name, value, LOADING_SPECS[name])
+    if hinge_side not in LOADING_SPECS["hinge_side"].choices:
+        raise ValueError(f"hinge_side = {hinge_side!r} must be 'left' or 'right'")
+    facts = dict(facts or {})
+    b = Builder("loading_station", evidence="parametric loading station; design assumptions")
+    ry, y, d = rack_top_y, bench_top_y, bench_depth
+    b.add("floor", (0, 0, 0), roles=("floor", "structural", "support"),
+          boxes=[("slab", (-1.5, -0.05, -0.1), (1.8, 0, 2))])
+    b.add("wall", (0, 0, 0), roles=("wall", "structural"), deps=("floor",),
+          boxes=[("slab", (-1.5, 0, -0.1), (1.8, 2.5, 0))])
+    b.add("rack", (-0.8, ry, 0), roles=("rack", "support"), material="steel", deps=("floor",),
+          params={"top_y": ry}, specs={"top_y": LOADING_SPECS["rack_top_y"]},
+          boxes=[("board", (-1.0, ry - 0.02, 0), (-0.6, ry, 0.35)),
+                 ("post_left", (-1.0, 0, 0), (-0.97, ry - 0.02, 0.35)),
+                 ("post_right", (-0.63, 0, 0), (-0.6, ry - 0.02, 0.35))],
+          sites={"place": (-0.8, ry, part_rest_z)})
+    z = part_rest_z
+    b.add("part", (-0.8, ry, z), parent="rack", roles=("part", "graspable", "rests"),
+          material="steel", deps=("rack",),
+          boxes=[("body", (-0.86, ry, z - 0.05), (-0.74, ry + 0.08, z + 0.05))],
+          params={"rest_z": z, **b.measured("part", facts)},
+          specs={"rest_z": LOADING_SPECS["part_rest_z"]},
+          sites={"grasp": (-0.8, ry + 0.08, z)})
+    under = y - 0.04
+    legs = [(f"leg{i}", (x, 0, zz), (x + 0.04, under, zz + 0.04))
+            for i, (x, zz) in enumerate(((0, 0), (1.16, 0), (0, d - 0.04), (1.16, d - 0.04)))]
+    posts = [(f"post_{side}", (x, y, d - 0.03), (x + 0.03, y + 0.52, d))
+             for side, x in (("left", 0.17), ("right", 1.0))]
+    b.add("bench", (0.6, y, d / 2), roles=("bench", "support"), material="steel", deps=("floor",),
+          params={"top_y": y, "depth": d, "task.requires": "guard.open"},
+          specs={"top_y": LOADING_SPECS["bench_top_y"], "depth": LOADING_SPECS["bench_depth"]},
+          boxes=[("top", (0, under, 0), (1.2, y, d)), *legs, *posts],
+          sites={"place": (0.6, y, d / 2)})
+    low, high, face = y + 0.02, y + 0.5, d + 0.012
+    b.add("guard", (0.6, low, d), parent="bench", roles=("guard", "panel", "openable"),
+          material="polycarbonate", boxes=[("panel", (0.17, low, d), (1.03, high, face))],
+          params={"hinge_side": hinge_side, "task.handle": "guard_handle"},
+          specs={"hinge_side": LOADING_SPECS["hinge_side"]})
+    left = hinge_side == "left"
+    hx, hy = (0.99 if left else 0.21), y + 0.12
+    b.add("guard_handle", (hx, hy, face), parent="guard", roles=("handle", "graspable"),
+          material="steel", deps=("guard",),
+          cylinders=[("bar", (hx, hy, face + 0.03), 0.008, 0.12, "y")],
+          boxes=[("post_low", (hx - 0.005, hy - 0.05, face), (hx + 0.005, hy - 0.04, face + 0.023)),
+                 ("post_high", (hx - 0.005, hy + 0.04, face),
+                  (hx + 0.005, hy + 0.05, face + 0.023))],
+          sites={"grip": (hx, hy, face + 0.03)})
+    b.joint("guard_hinge", "guard", (0.17 if left else 1.03, low, d),
+            (0, -1 if left else 1, 0), (0, 1.9))
+    bz = d - 0.07
+    b.add("start_button", (1.13, y, bz), parent="bench", roles=("button", "control", "operable"),
+          material="plastic", deps=("bench",), params={"task.requires": "guard.closed"},
+          boxes=[("cap", (1.1, y, bz - 0.03), (1.16, y + 0.03, bz + 0.03))],
+          sites={"press": (1.13, y + 0.03, bz)})
+    b.add("entry", (-1.2, 0, 1.5), roles=("frame",), sites={"pose": (-1.2, 0, 1.5)})
+    if facts:
+        raise KeyError(f"unknown facts: {sorted(facts)}")
+    supplied = [b.nodes[3].parameters]
+    return b.build(sha256(canonical_json([given, hinge_side, supplied])))
 
 
 def load_device(path=None):

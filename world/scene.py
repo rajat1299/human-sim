@@ -9,6 +9,7 @@ from .frames import apply, axis_angle, from_transform, mat, pose
 from .records import Constraint
 
 CONTACT_TOLERANCE = 0.001  # touching faces closer than this are not intersections
+UNCERTAIN = "?"  # first_blocker: nothing seen in the way, but elements are missing
 SUPPORT_TOLERANCE = 0.002
 HINGE_REACH = 0.03
 MAX_EDGES = 128  # beyond this, penetration depth uses sampled directions only
@@ -173,17 +174,19 @@ def first_blocker(cs, eye, target, q=None, ignore=()):
     """Node id of the first surface between eye and target, or None when the point is visible.
 
     Rays are exact against the tessellated proxies and do not widen them by their error.
+    Returns UNCERTAIN instead of None when some elements were never converted.
     """
     owners, triangles = [], []
     for node_id, (v, t) in meshes(cs, q).items():
         if node_id not in ignore:
             triangles.append(v[t])
             owners += [node_id] * len(t)
+    clear = UNCERTAIN if cs.missing_elements else None
     if not owners:
-        return None
+        return clear
     eye, target = np.asarray(eye, float), np.asarray(target, float)
     hit = g.BVH(np.vstack(triangles)).raycast(eye, target - eye, 1 - 1e-6)
-    return owners[hit[1]] if hit else None
+    return owners[hit[1]] if hit else clear
 
 
 def _inside_mesh(vertices, triangles, point):
@@ -242,9 +245,9 @@ class Contact:
     result: g.Sweep
 
 
-def _near(box_low, box_high, shape):
+def _near(box_low, box_high, shape, pad=0.0):
     low, high = shape.aabb()
-    return not ((low > box_high).any() or (high < box_low).any())
+    return not ((low > box_high + pad).any() or (high < box_low - pad).any())
 
 
 def _verdict(contacts):
@@ -334,8 +337,14 @@ def sweep_joint(cs, joint_id, q0=None, q1=None, q=None, margin=0.0):
     # a static part enclosed by a moving non-convex one, or the reverse, at the start
     for inner, outer in ((carried, fixed), (fixed, carried)):
         for c in inner:
-            for node_id, asset, _ in _enclosures(cs, base, c.shape.points.mean(0),
-                                                 c.shape.aabb(), outer):
+            # a carried part can reach an open surface anywhere along its path
+            if c.node not in moving:
+                region = c.shape.aabb()
+            elif cs.joint_kinds[joint_id] == "revolute":
+                region = g.hinge(c.shape, pivot, axis, q0, q1).swept_aabb()
+            else:
+                region = g.slide(c.shape, axis, q0, q1).swept_aabb()
+            for node_id, asset, _ in _enclosures(cs, base, c.shape.points.mean(0), region, outer):
                 found.append((joint.child, Contact(node_id, asset, g.Sweep(
                     "unknown", 0.0, None, "enclosure"))))
     unchecked = [f"{joint.child} carries no geometry"] if not carried else []
@@ -348,6 +357,19 @@ def sweep_joint(cs, joint_id, q0=None, q1=None, q=None, margin=0.0):
 
 def _clearance(a, b):
     return min(g.distance(x.shape, y.shape) for x in a for y in b)
+
+
+def rests_over(upper, lower):
+    """Is something of `lower` directly under the middle of `upper`'s underside?
+
+    `upper` and `lower` are (world vertices, triangles). A ray, not a bounding box, so
+    rotated supports, cutouts and offsets are judged by their real footprint.
+    """
+    vertices = upper[0]
+    low, high = vertices.min(0), vertices.max(0)
+    start = np.array([(low[0] + high[0]) / 2, low[1] + SUPPORT_TOLERANCE, (low[2] + high[2]) / 2])
+    hit = g.BVH(lower[0][lower[1]]).raycast(start, (0.0, -1.0, 0.0), 2 * SUPPORT_TOLERANCE)
+    return hit is not None
 
 
 def validate(cs, q=None, sweeps=True):
@@ -378,8 +400,9 @@ def validate(cs, q=None, sweeps=True):
                 # depth is only an upper bound here; prove it with exactly shrunk cylinders
                 if d - error >= -tolerance:
                     continue
+                first, second = ((a.shape, b.shape) if a.shape.disk else (b.shape, a.shape))
                 if (not (a.shape.inexact or b.shape.inexact) and error == 0 and
-                        g.distance(g.eroded(a.shape, tolerance), b.shape) < 0):
+                        g.distance(g.eroded(first, tolerance), second) < 0):
                     failures.append(pair)
                 elif a.shape.inexact or b.shape.inexact or error:
                     unknowns.append(f"{pair}: depth not bounded")
@@ -410,6 +433,7 @@ def validate(cs, q=None, sweeps=True):
     report("hinges_attached", failures, unknowns)
 
     failures, unknowns = [], []
+    shapes = meshes(cs, q)
     for node in cs.scene.nodes:
         if "rests" in node.roles and not node.dependencies:
             unknowns.append(f"{node.id}: nothing is known to hold it up")
@@ -421,18 +445,17 @@ def validate(cs, q=None, sweeps=True):
             gap = _clearance(by_node[node.id], by_node[support])
             if gap > SUPPORT_TOLERANCE:
                 failures.append(f"{node.id} is {gap * 1000:.1f} mm from its support {support}")
-            elif "rests" in node.roles:
-                v = np.vstack([c.shape.points for c in by_node[node.id]])
-                center = (v.min(0) + v.max(0)) / 2
-                if not any((c.shape.aabb()[0][[0, 2]] <= center[[0, 2]]).all()
-                           and (center[[0, 2]] <= c.shape.aabb()[1][[0, 2]]).all()
-                           for c in by_node[support]):
-                    failures.append(f"{node.id} overhangs {support}")
+            elif "rests" in node.roles and not rests_over(shapes[node.id], shapes[support]):
+                failures.append(f"{node.id} overhangs {support}")
     report("supported", failures, unknowns)
 
     if sweeps:
         for joint in cs.scene.joints:
-            status, found = sweep_joint(cs, joint.id, q=q)
+            try:
+                status, found = sweep_joint(cs, joint.id, q=q)
+            except ValueError as problem:
+                report(f"sweep:{joint.id}", [], [str(problem)])
+                continue
             text = [f"{m} {'hits' if c.result.status == 'hit' else 'may hit'} {c.node}"
                     f" at {joint.limits[0] + c.result.time * (joint.limits[1] - joint.limits[0]):.3f}"
                     for m, c in found]

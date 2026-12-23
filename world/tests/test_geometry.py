@@ -146,3 +146,26 @@ def test_cylinder_depth_bound_is_not_a_proof():
     peg = g.cylinder(pose(), 0.035, 0.1)
     assert g.distance(g.eroded(peg, 0.001), g.box(pose((0.0849, 0, 0)), (0.1, 0.1, 0.1))) > 0
     assert g.distance(g.eroded(peg, 0.001), g.box(pose((0.08, 0, 0)), (0.1, 0.1, 0.1))) < 0
+
+
+@pytest.mark.parametrize("size,panel,allowance", [((0.10, 0.08, 0.008), 0.003, 0.006),
+                                                  ((0.18, 0.09, 0.02), 0.018, 0.020)])
+def test_oblique_plate_without_faces_cannot_use_an_allowance_to_pass(size, panel, allowance):
+    turned = pose(rotation=axis_angle((0, 1, 0), .5) @ axis_angle((1, 0, 0), .3))
+    normal = turned[:3, 2]
+    wall = g.static(g.box(turned, (1, 1, panel)))
+    corners = g.box(turned, size).points
+    frames = np.stack([corners - 0.3 * normal, corners + 0.3 * normal])
+    window = [g.Window(0, 1, allowance)]
+    for motion in (g.deforming(frames, convex=True),
+                   g.rigid(g.hull(corners), pose(-0.3 * normal), pose(0.3 * normal))):
+        assert g.sweep(motion, wall, windows=window).status != "clear"
+
+
+def test_width_is_never_overstated():
+    rng = np.random.default_rng(17)
+    for _ in range(100):
+        points = rng.uniform(-1, 1, (8, 3))
+        assert g.inradius(g.hull(points)) == 0
+    box = g.box(pose(rotation=axis_angle((1, 1, 1), 1)), (0.2, 0.1, 0.02))
+    assert g.inradius(box) == pytest.approx(0.01)
