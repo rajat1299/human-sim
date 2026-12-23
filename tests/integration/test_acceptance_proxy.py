@@ -23,7 +23,9 @@ import pytest
 from test_acceptance import CRITERIA  # the strict ledger these checks point at
 
 from contracts.inputs import Experiment
-from design import CostModel, DesignSpace, Variable, optimize
+from contracts.provenance import canonical_digest, evidence_digest, make_trial
+from contracts.records import Outcome
+from design import Compiled, CostModel, DesignSpace, Variable, optimize
 from engine.motion import plan
 from engine.motion.diagnostic import evaluate_fixture
 from engine.motion.examples import scenarios
@@ -398,17 +400,19 @@ def arm_study(people):
                  trials=tuple(trials)), bodies
 
 
-def arm_ledger(study, bodies, design, target_y, target_z=-0.3):
-    """Statuses come from the planar engine, not from a table written here."""
-    results = []
-    for trial in study.trials:
-        shoulder, segment = bodies[trial.key]
-        raw = arm([("base", target_y, target_z)], shoulder=(0.0, shoulder, 0.0), a=segment, b=segment)
-        rows = evaluate_fixture(raw)
-        assert verify_fixture(raw, rows)["status"] == "pass"
-        results.append(Result(key=trial.key, status=rows["base"]["reach"],
-                              evidence=f"{design}:{trial.key.participant}:{trial.key.policy}"))
-    return Ledger(study=study, design=design, revision=f"rev-{design}", results=tuple(results))
+def arm_status(body, target_y):
+    """Reach from the planar engine, not from a table written here."""
+    shoulder, segment = body
+    raw = arm([("base", target_y, -0.3)], shoulder=(0.0, shoulder, 0.0), a=segment, b=segment)
+    rows = evaluate_fixture(raw)
+    assert verify_fixture(raw, rows)["status"] == "pass"
+    return rows["base"]["reach"]
+
+
+def arm_ledger(study, bodies, design, target_y):
+    results = tuple(Result(key=t.key, status=arm_status(bodies[t.key], target_y),
+                           evidence=f"{design}:{t.key.participant}:{t.key.policy}") for t in study.trials)
+    return Ledger(study=study, design=design, revision=f"rev-{design}", results=results)
 
 
 def test_proxy_paired_design_comparison():
@@ -441,6 +445,41 @@ def test_proxy_paired_design_comparison():
     assert lost["assigned"] == 16 and lost["count"]["error"] == 1 and not lost["publishable"]
 
 
+BASE_SCENE = canonical_digest("planar base scene")
+TASK = canonical_digest("planar reach task")
+
+
+def arm_trial(human, policy, posture):
+    """The base design's trial record for one body under one policy."""
+    return make_trial(
+        input_digest=canonical_digest("planar proxy input"), scene=EXPERIMENT.scene,
+        scene_revision=BASE_SCENE, base_scene_revision=BASE_SCENE, design="base", edits={}, task="reach",
+        humans=[human], policy=policy, cohort="search", draw=0, weight=1.0, cluster=human,
+        groups=[f"posture={posture}"], nuisance=None, uncertainty_draw={},
+        seeds={"cohort": EXPERIMENT.seed}, fidelity="planar", solver_config={}, validation_scope="proxy",
+        asset_hashes={"scene": BASE_SCENE, "task": TASK, "humans": {human: canonical_digest(human)}})
+
+
+def compile_shelf(edits, geometry):
+    """Stand-in compiler: no scene is built. The shelf height is the arm's target height."""
+    values = {name: 1.85 + value if name == "shelf.top_y" else value for name, value in edits}
+    revision = canonical_digest([values, geometry]) if values or geometry else BASE_SCENE
+    return Compiled(scene_revision=revision, edits=values, tasks={"reach": TASK})
+
+
+def arm_outcome(trial, status):
+    reference = evidence_digest(trial.trial_key, status)
+    check = dict(schema="human-sim.check.v1", predicate="reach", scope="proxy", interval=[0, 0], measured=None,
+                 threshold=None, units="boolean", margin=None, involved_ids=[], evidence=reference,
+                 status=status, reason="planar_reach")
+    return Outcome.model_validate_json(json.dumps(dict(
+        schema="human-sim.outcome.v1", trial=trial.model_dump(mode="json"), trial_key=trial.trial_key,
+        status=status, attempts=[], witness=reference if status == "pass" else None,
+        certificate=reference if status == "fail" else None,
+        reasons=[] if status in ("pass", "fail") else ["planar_reach"], checks=[check],
+        elapsed_s=None, resources={}, validation=None)))
+
+
 def test_proxy_edit_harms_subgroup():
     """Net gain, but the one standing body (two identical rows) loses.
 
@@ -449,21 +488,25 @@ def test_proxy_edit_harms_subgroup():
     group-loss limit alone removes the edit from the candidates for recommendation.
     """
     people = [(SEATED, 0.32, "seated")] * 3 + [(STANDING, 0.32, "standing")]
-    study, bodies = arm_study(people)
-    cohort = EXPERIMENT.population.model_copy(update={"identities": 4})
-    target = lambda edits: 1.85 + dict(edits).get("shelf.top_y", 0.0)
-    space = DesignSpace(base_revision="rev-base", variables=(
+    bodies = {f"p{i}": (shoulder, segment) for i, (shoulder, segment, _) in enumerate(people)}
+    trials = [arm_trial(f"p{i}", policy.id, posture)
+              for i, (_, _, posture) in enumerate(people) for policy in EXPERIMENT.policies]
+    population = EXPERIMENT.population.model_copy(update={"identities": 4})
+    space = DesignSpace(base_revision=BASE_SCENE, variables=(
         Variable(name="shelf.top_y", element="shelf", values=(-1.03, 0.0), original=1.85),))
     cost = CostModel(currency="USD", budget=500.0, rates=(("shelf.top_y", 100.0, 0.0),))
     checks = lambda edits: dict.fromkeys(("valid_assembly", "preserve_storage", "fixed_structure"), "pass")
     nothing_qualifies = "no candidate has a positive conservative improvement with every constraint met"
 
+    def evaluate_arms(wanted):
+        return [arm_outcome(t, arm_status(bodies[t.humans[0]], t.edits.get("shelf.top_y", 1.85)))
+                for t in wanted]
+
     def run(max_group_loss):
         experiment = EXPERIMENT.model_copy(update={
-            "population": cohort,
+            "population": population,
             "search": EXPERIMENT.search.model_copy(update={"max_group_loss": max_group_loss})})
-        return optimize(experiment, space, study,
-                        lambda design, edits, s: arm_ledger(s, bodies, design, target(edits)),
+        return optimize(experiment, space, trials, evaluate_arms, compile_shelf,
                         check=checks, cost_model=cost, replicates=200)
 
     strict = run(0.0)
@@ -474,8 +517,7 @@ def test_proxy_edit_harms_subgroup():
     assert edit["objectives"]["worst_group_loss"] == 1
     assert nothing_qualifies in strict["reasons"] and strict["recommended"] is None
     # control: with the limit lifted the same edit does qualify
-    lenient = run(1.0)
-    assert nothing_qualifies not in lenient["reasons"]
+    assert nothing_qualifies not in run(1.0)["reasons"]
 
 
 # --- invariance ------------------------------------------------------------------------

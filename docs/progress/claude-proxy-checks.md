@@ -1,6 +1,7 @@
 # Claude: proxy checks for the strict acceptance failures
 
-23 December 2026. Branch `claude/project-thread-wca071`, from main at `b14352c`.
+23 December 2026. Branch `claude/project-thread-wca071`, from main at `b14352c`, then updated to `3458dcd` (the `optimize()` rebuild); the design
+check was rewritten for its trial-record interface.
 
 ## What this is
 
