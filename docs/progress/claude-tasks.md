@@ -14,6 +14,8 @@ code it describes. Depends on world/ (PR 5) at `7f87df9`, which includes Codex's
 | Kitchen scenario | implemented and tested at task level | `docs/human-sim/experiment.json` on `registry://kitchen/adjustable`. No motion was planned |
 | Workstation scenario | implemented and tested at task level | Look at the monitor and use the keyboard at `registry://workstation/desk` |
 | Shared aisle, narrow and with bay | implemented and tested at task level | Two actors cross a 0.8 m aisle, without and with a 0.6 m bay. Deadlock and passing are geometric and unchecked |
+| Parts loading at a workstation (guard, part, start button) | absent | No world/ scene has its objects. Removed in this branch; the earlier fixture version is in commit `e11a040`. Requested from world/ |
+| Parcel handoff in the shared aisle | absent | No world/ scene has its objects. The `handoff` op and its unit tests remain; no shipped scenario uses it. Requested from world/ |
 | `contracts.Scene` input | implemented and tested | Same kitchen steps and gates as the unit test inventory |
 | `contracts.Task` export | implemented, unverified against a consumer | No runtime code reads it yet |
 | Capabilities, materials, initial poses, cost model, solver budgets, validation domains | externally blocked | No sourced data. Reported `missing`, so every scenario is `unresolved` |
@@ -59,9 +61,9 @@ agreed with the compiler on 48,000 graphs. It shares the author's reading of tho
 - Recovery covers only failures that change nothing. A dropped cup is not expressible.
 - `uses` (exclusive resources) and overlap in time are left to the planner.
 - `contracts.Task.loads` is exported empty. Measured masses are not carried yet.
-- The workstation and aisle tasks were rewritten for what world/'s scenes contain. The
-  earlier part-loading workstation and parcel handoff are gone (commit `e11a040` has them).
-  No shipped scenario now uses `handoff` or exclusive resources; unit tests cover handoff.
+- Two tasks are absent until world/ has their objects: parts loading and parcel handoff
+  (see the table). The acceptance demonstration's object transfer between people is one of
+  them. No shipped scenario uses exclusive resources either.
 - world/'s keyboard has the role `control` but not `operable`; `tasks.inventory` treats a
   control as operable.
 - Initial facts are checked against the scene only for what a graspable object rests on.
@@ -84,4 +86,5 @@ Each schema gap has a failing example in `studies/scenarios/tests/test_scenarios
 
 ## Next dependency
 
-A consumer of the compiled task or `contracts.Task` in the planner.
+1. world/ scenes for parts loading and parcel handoff; then restore both tasks.
+2. A consumer of the compiled task or `contracts.Task` in the planner.
