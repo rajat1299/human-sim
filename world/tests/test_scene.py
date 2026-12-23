@@ -517,3 +517,30 @@ def test_things_holding_only_each_other_are_not_supported():
     result = boxed(("shelf", ("shelf", "support"), (), ((0, 1.5, 0), (0.6, 1.52, 0.3))),
                    ("cup", ("cup", "rests"), ("shelf",), ((0.2, 1.52, 0.1), (0.26, 1.62, 0.16))))
     assert result.status == "unknown" and "shelf" in result.detail and "cup" in result.detail
+
+
+TABLE = ("table", ("support",), ("floor",), ((-0.5, 0, -0.5), (0.5, 0.7, 0.5)))
+
+
+def cup_at(name, x, *extra):
+    return (name, ("rests",), ("table",), ((x, 0.7, 0), (x + 0.08, 0.8, 0.08)), *extra)
+
+
+def test_touching_neighbours_do_not_hold_each_other_over_an_edge():
+    result = boxed(TABLE, cup_at("a", 0.47), ("b", ("rests",), ("table",),
+                                              ((0.47, 0.7, 0.08), (0.55, 0.8, 0.16))))
+    assert result.status == "fail" and "a overhangs" in result.detail, result
+
+
+def test_side_walls_do_not_hold_a_floating_object():
+    walls = [(f"side{i}", ("support",), ("floor",), ((x, 0, 0), (x + 0.05, 2, 0.3)))
+             for i, x in enumerate((0.0, 0.25))]
+    result = boxed(*walls, ("parcel", ("rests",), (), ((0.05, 1.0, 0), (0.25, 1.2, 0.3))))
+    assert result.status != "pass", result
+
+
+def test_a_long_handle_does_not_make_a_pan_fail():
+    pan = ("pan", ("rests",), ("table",), ((0, 0.7, 0), (0.2, 0.75, 0.2)),
+           ((0.2, 0.72, 0.09), (0.45, 0.74, 0.11)))
+    result = boxed(TABLE, pan)
+    assert result.status == "unknown", result  # centres disagree: it depends on the weight

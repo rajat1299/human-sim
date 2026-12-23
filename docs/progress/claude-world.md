@@ -4,7 +4,7 @@ Owner paths: `world/`, `assets/scenes/`. Date: 2026-12-23.
 
 ## Commit and dependency
 
-Code at `b0ce6c6` on `claude/project-thread-tu4yiv`, built on `codex/engine` `3f460b6`.
+Code at `587d4ff` on `claude/project-thread-tu4yiv`, built on `codex/engine` `3f460b6`.
 
 ## Affected contracts
 
@@ -32,34 +32,37 @@ in the parent frame; `Node.local` is the pose at joint value 0; `Node.parameters
 
 ## Known wrong answers (open)
 
-Review round 4 found these on `b0ce6c6`, and each was rerun by the author. None is fixed. Each
-gives a confident answer that is wrong. None showed up in the authored scenes' geometry checks.
+Review round 5 found S1 to S3 on `587d4ff`, and each was rerun by the author. All three were
+introduced by the support rebuild in that commit, and in several of these cases the older
+`b0ce6c6` answered `fail` or `unknown` correctly. Do not rely on `supported` or on accepted
+patches until they are fixed.
 
-| id | input | wrong answer | where |
+| id | input | wrong answer | narrow fix |
 |---|---|---|---|
-| S1 | IFC element with a `Clearance`, `Reference` or `Lighting` solid beside its `Body` | the extra solid is a real obstacle: `nearest` -0.15 m, certain | `world/ifc.py`, geometry loop ignores `NOT_SOLID` |
-| S2 | IFC wall whose opening does not convert, or with an `IfcProjectionElement` | doorway reads solid; a sweep through the pilaster is `clear`; nothing marked missing | `world/ifc.py`, features never reconciled |
-| S3 | one solid with a sealed cavity (hollow room in OBJ or IFC) | the cavity reads as solid: cup on the floor `fail`, `nearest` in mid-room certain | `world/mesh.py` `components`, outer shell becomes a filled proxy |
-| S4 | cup across two slats, board across two trestles | `supported: fail`, patches rejected | `world/scene.py` `rests_over`, one ray per support |
-| S5 | shelf 3 mm off its uprights with a cup on it, edit `shelf.top_y` | patch `accepted` with the shelf in mid-air | `world/patch.py`, shelf and cup count as holding each other |
+| S1 | a lid, saucer or spoon on a cup; edit `cup.rest_x` | patch `accepted` with the lid held by a few mm of its edge | `world/patch.py` `_holding`: also compare `stands` before and after |
+| S2 | two touching cups past a table edge, a parcel against a side panel, a cup floating in a corner | `supported: pass` (side and bottom faces count as support) | `world/scene.py` `contact_points`: only upward-facing triangles |
+| S3 | a pan or long-handled measuring cup in the middle of a table | `supported: fail` "overhangs", so patches on the scene are rejected | `world/scene.py` `stands`: use the volume centroid, `unknown` when unsure |
 
-Smaller ones from the same round: moving a shelf that another is placed against is rejected on
-derived parameters; a georeferenced file is rejected if the edit moves the lowest point past a
-whole metre; many `basin.x` or `appliance.x` kitchen edits end `unverified` ("counter on
-base_cabinet"); `mass_kg` accepts negative or non-numeric values; `validate` is quadratic in
-triangles (two 1152-triangle concave meshes take 12 s); a floating base object with no
-recognised role is not reported.
+Smaller ones from round 5: a sealed cavity still reads solid when a glTF splits inside and
+outside by material; an inward-wound solid core now reads as hollow; an opening with two body
+representations, a missing face, or a `Clearance` shape listed first is cut wrongly without
+being reported; a `Reference`-only opening marks its wall missing although it was cut; furniture
+3 mm above the floor is `unknown`; a floating shelf passes if the cup on it touches a wall; a
+jar hanging by its rim is `fail`. From round 4, still open: moving a shelf that another is placed
+against is rejected on derived parameters; a georeferenced file is rejected if the edit moves
+the lowest point past a whole metre; `mass_kg` accepts negative or non-numeric values;
+`validate` is quadratic in triangles (two 1152-triangle concave meshes take 11 s).
 
 ## Tests run
 
 | command | result |
 |---|---|
-| `uv run --no-sync python -m pytest tests world` | 252 passed, 6 skipped, 1 warning |
+| `uv run --no-sync python -m pytest tests world` | 272 passed, 6 skipped, 1 warning |
 | `./ci/check.sh` | 114 passed, 6 skipped. It does not collect `world/tests` |
 | `python3 docs/human-sim/oracle.py` | matches `expected.json` |
 
-The 6 skips are Codex tests that need GNM weights or mujoco. `world/tests` alone holds 138 tests.
-They do not cover S1 to S5. Environment: Python 3.13.18, numpy 2.5.5, pydantic 2.14.4,
+The 6 skips are Codex tests that need GNM weights or mujoco. `world/tests` alone holds 158 tests.
+They do not cover S1 to S3. Environment: Python 3.13.18, numpy 2.5.5, pydantic 2.14.4,
 ifcopenshell 0.9.0.post1. Python 3.12, which Codex's log uses, was not run. Python 3.11.18 was
 last run at 104 world tests, not at this commit.
 
@@ -67,24 +70,18 @@ IFC tests need `uv pip install -r world/requirements-ifc.txt`; without it they s
 
 ## Review
 
-Four read-only passes by an Opus 5.6 subagent. The last one was the limit set for this work.
+Five read-only passes by an Opus 5.6 subagent.
 
 | round | reviewed | serious findings | fixed in |
 |---|---|---|---|
 | 1 | `d78e497` | 5 blockers, 15 should-fix | `b7f9a66` |
 | 2 | `b7f9a66` | 4 blockers | `d44f883` |
 | 3 | `d44f883` | 7 | `beb8f42` |
-| 4 | `b0ce6c6` | 5 (S1 to S5) | open |
+| 4 | `b0ce6c6` | 5 | `587d4ff`, by rebuilding support, IFC completeness and cavity handling |
+| 5 | `587d4ff` | 3 (S1 to S3 above), all in the support rebuild | open |
 
-Round 4 reproduced no false `clear` from the swept tests themselves (2,652 random pass-through
-sweeps and 824 deforming ones). The other three classes keep coming back, each from one design
-choice:
-
-| class | cause | change that would end it |
-|---|---|---|
-| IFC partly or wrongly converted | conversion and the completeness check are separate code with different rules | one list per element of bodies, openings and projections, used by both; anything unknown marks it missing |
-| support and patch acceptance | support is inferred from local tests (touching, one ray, "was true before") | one contact graph in which everything must trace to a floor or wall; `accepted` needs that proof |
-| containment | solids are judged after splitting into connected pieces | keep the source solid whole; filled convex proxy only for a single convex shell |
+Round 5 found no serious bug in the IFC, cavity or loading station changes. No further round
+was run, as agreed beforehand.
 
 ## Artifact digests
 
@@ -97,7 +94,7 @@ choice:
 | compiled kitchen, design `lower` | `4ecfdf91f17dbdb3d04dae237985c628a87434cb5d8f32f668c3c69127cc6882` |
 | compiled kitchen, design `forward` | `c9a00bf88c9abb3ba2afdf903cb39ec7204537554c8c96993a70ee6b9c456fd9` |
 
-All three designs pass every geometric check and report `missing_facts: unknown` (9 facts:
+The loading station digest changed with its new side screens and roof. All three designs pass every geometric check and report `missing_facts: unknown` (9 facts:
 masses, friction, damping, latch, faucet flow).
 
 ## Status by system
@@ -108,13 +105,13 @@ masses, friction, damping, latch, faucet flow).
 | Diagnostic fixture scene | implemented and tested | sight results match `expected.json`; reach margins are the engine's job |
 | Convex distance, swept tests, contact windows | implemented and tested | curved and many-edged meshes give depth bounds, so can report unknown |
 | Visibility rays (triangle BVH) | implemented and tested | ignores proxy error; BVH is rebuilt per call |
-| Pre-trial validation | implemented but unverified | S3, S4; hinge and support checks are proximity tests |
+| Pre-trial validation | implemented but unverified | S2, S3 (support); hinge checks are proximity tests |
 | Devices in scenes | implemented and tested with an invented envelope | measured chair envelope is externally blocked |
 | OBJ, STL, glTF import; GLB export | implemented and tested on synthetic files | GLB carries no joints or proxy error; concave OBJ faces are refused |
-| IFC import, export, reimport | implemented but unverified | S1, S2; no export from a real design tool (externally blocked); IFC2X3 untested |
+| IFC import, export, reimport | implemented and tested on files we authored | openings can be cut wrongly in odd cases; no export from a real design tool (externally blocked); IFC2X3 untested |
 | IFC mapped items with a non-zero `MappingOrigin` | implemented but unverified | needs a known-good export to settle the convention |
 | Georeferencing | implemented and tested for recording and origin shift | the map conversion is recorded, never applied |
-| Copy-only patches | implemented but unverified | S4, S5; IFC supports translations only (`top_y`, `rest_x`, `rest_z`); other edits become instructions |
+| Copy-only patches | implemented but unverified | S1; IFC supports translations only (`top_y`, `rest_x`, `rest_z`); other edits become instructions |
 | Budget constraint | externally blocked | no cost model, so always `unknown` |
 | Escalation to finer geometry | absent | unbounded separation is reported `unknown` |
 | Sweeping against a moving scene object | absent | `sweep_link` holds the scene at fixed joint values |
@@ -139,7 +136,7 @@ Please also document the frame of `Joint.pivot` and `axis`.
 - `pyproject.toml`: add an extra `ifc = ["ifcopenshell==0.9.0.post1"]` and lock it.
   Failing example: after `uv sync --locked`, `python -m world.assets` raises `ImportError`.
 - `pyproject.toml`: add `world` to `testpaths`. Failing example: `ci/check.sh` passes without
-  running any of the 138 world tests.
+  running any of the 158 world tests.
 
 ## Next dependency
 

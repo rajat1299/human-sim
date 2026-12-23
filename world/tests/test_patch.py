@@ -356,3 +356,18 @@ def test_shelf_and_cup_left_in_mid_air_are_not_accepted(tmp_path):
 
     report = accepted_or_not(tmp_path, build, {"shelf.top_y": 0.2}, ["shelf", "cup"])
     assert report.status == "unverified", report
+
+
+@pytest.mark.parametrize("shift", [0.035, 0.055])
+def test_lid_left_hanging_by_its_edge_is_not_accepted(tmp_path, shift):
+    pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"table": block(m, "table", (0, 0, 0), (1, 1, 0.5)),
+                 "cup": block(m, "cup", (0.4, 0.4, 0.5), (0.06, 0.06, 0.1))}
+        block(m, "lid", (0.4, 0.4, 0.6), (0.06, 0.06, 0.01))
+        m.element("IfcSlab", "floor", m.place((-1, -1, -0.1)), m.shape(m.box((3, 3, 0.1))))
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"cup.rest_x": shift}, ["table", "cup"])
+    assert report.status == "unverified", report
