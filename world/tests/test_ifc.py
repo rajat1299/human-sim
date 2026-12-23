@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
 
-from world import compile_scene, meshes, validate
+from world import compile_scene, meshes, nearest, validate
+from world import geometry as g
 from world.kitchen import ASSETS
 
 ifcopenshell = pytest.importorskip("ifcopenshell")
@@ -305,3 +306,75 @@ def test_site_terrain_is_an_obstacle_not_an_omission(tmp_path):
     site = m.element("IfcSite", "ground", m.place((0, 0, -1)), m.shape(m.box((5, 5, 0.5))))
     scene = load_ifc(m.save(tmp_path / "a.ifc"))
     assert site.GlobalId in meshes(scene)
+
+
+@pytest.mark.parametrize("identifier", ["Clearance", "Reference", "Lighting", "CoG"])
+def test_a_non_body_representation_is_not_an_obstacle(tmp_path, identifier):
+    m = Model()
+    zone = m.box((0.6, 1.0, 1.0))
+    zone.Position = m.axes((0, -1.0, 0))
+    element = with_representations(m, "wc", body(m, [m.box((0.6, 0.5, 0.4))]),
+                                   body(m, [zone], identifier))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    z = meshes(scene)[element.GlobalId][0][:, 2]
+    assert (z.min(), z.max()) == pytest.approx((-0.5, 0.0))
+    assert not scene.missing_elements
+
+
+def test_an_unrecognised_representation_is_reported(tmp_path):
+    m = Model()
+    element = with_representations(m, "wc", body(m, [m.box((0.6, 0.5, 0.4))]),
+                                   body(m, [m.box((1, 1, 1))], "Surface"))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert element.GlobalId in scene.missing_elements
+
+
+def relate(m, kind, **ends):
+    m.f.create_entity(kind, GlobalId=ifcopenshell.guid.new(), **ends)
+
+
+@pytest.mark.parametrize("case", ["flat", "empty", "projection", "whole"])
+def test_a_feature_that_is_not_applied_marks_its_host(tmp_path, case):
+    m = Model()
+    wall = m.element("IfcWall", "wall", m.place((0, 0, 0)), m.shape(m.box((3, 0.1, 2.5))))
+    host = wall
+    if case == "whole":  # the opening belongs to an aggregate, the geometry to its part
+        host = m.element("IfcWall", "whole", m.place((0, 0, 0)))
+        relate(m, "IfcRelAggregates", RelatingObject=host, RelatedObjects=[wall])
+    if case == "projection":
+        feature = m.element("IfcProjectionElement", "pilaster", m.place((1, -0.4, 0)),
+                            m.shape(m.box((0.3, 0.4, 2.5))))
+        relate(m, "IfcRelProjectsElement", RelatingElement=host, RelatedFeatureElement=feature)
+    else:
+        shape = None if case == "empty" else m.shape(m.box((0.9, 0.2, 0.0)))
+        opening = m.element("IfcOpeningElement", "door", m.place((1, -0.05, 0)), shape)
+        relate(m, "IfcRelVoidsElement", RelatingBuildingElement=host,
+               RelatedOpeningElement=opening)
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert wall.GlobalId in scene.missing_elements
+
+
+def test_a_working_opening_leaves_the_wall_complete(tmp_path):
+    m = Model()
+    wall = m.element("IfcWall", "wall", m.place((0, 0, 0)), m.shape(m.box((3, 0.1, 2.5))))
+    opening = m.element("IfcOpeningElement", "door", m.place((1, -0.05, 0)),
+                        m.shape(m.box((0.9, 0.2, 2.1))))
+    relate(m, "IfcRelVoidsElement", RelatingBuildingElement=wall, RelatedOpeningElement=opening)
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert not scene.missing_elements
+    assert nearest(scene, g.sphere((1.45, 1, -0.05), 0.05)).clearance > 0.3
+
+
+def test_a_sealed_cavity_is_not_solid(tmp_path):
+    m = Model()
+    inner = m.box((3.8, 3.8, 2.8))
+    inner.Position = m.axes((0.1, 0.1, 0.1))
+    room = m.element("IfcFurniture", "room", m.place((0, 0, 0)), m.shape(m.f.create_entity(
+        "IfcBooleanResult", Operator="DIFFERENCE", FirstOperand=m.box((4, 4, 3)),
+        SecondOperand=inner), "CSG"))
+    cup = m.element("IfcFurniture", "cup", m.place((2, 2, 0.1)), m.shape(m.box((0.06, 0.06, 0.1))))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert not scene.missing_elements
+    middle = nearest(scene, g.sphere((2, 1.5, -2), 0.05), ignore=(cup.GlobalId,))
+    assert middle.node == room.GlobalId and middle.clearance > 1
+    assert {c.name: c.status for c in validate(scene)}["intersecting_solids"] == "unknown"

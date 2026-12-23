@@ -1,5 +1,6 @@
 """Poses, meshes, spatial queries and pre-trial validity checks over a CompiledScene."""
 from dataclasses import dataclass
+from itertools import combinations
 from typing import NamedTuple
 
 import numpy as np
@@ -359,17 +360,95 @@ def _clearance(a, b):
     return min(g.distance(x.shape, y.shape) for x in a for y in b)
 
 
-def rests_over(upper, lower):
-    """Is something of `lower` directly under the middle of `upper`'s underside?
+def contacts(cs, q=None):
+    """Node pairs with surfaces within SUPPORT_TOLERANCE of each other."""
+    shapes = {}
+    for c in colliders(cs, q):
+        shapes.setdefault(c.node, []).append(c.shape)
+    return {(a, b) for a, b in combinations(sorted(shapes), 2)
+            if any(g.distance(x, y) <= SUPPORT_TOLERANCE for x in shapes[a] for y in shapes[b]
+                   if _near(*x.aabb(), y, SUPPORT_TOLERANCE))}
 
-    `upper` and `lower` are (world vertices, triangles). A ray, not a bounding box, so
-    rotated supports, cutouts and offsets are judged by their real footprint.
+
+def grounded(cs, touching):
+    """Nodes joined to a floor or wall through a chain of contacts or joints."""
+    links = touching | {(j.parent, j.child) for j in cs.scene.joints}
+    links |= {(b, a) for a, b in links}
+    held = {n.id for n in cs.scene.nodes if "structural" in n.roles and n.collision}
+    while True:
+        more = {b for a, b in links if a in held} - held
+        if not more:
+            return held
+        held |= more
+
+
+def _clip(polygon, height):
+    """The part of a convex polygon (points in space) where `height(point)` is not negative."""
+    out = []
+    for i, p in enumerate(polygon):
+        r = polygon[(i + 1) % len(polygon)]
+        a, b = height(p), height(r)
+        if a >= -1e-9:
+            out.append(p)
+        if min(a, b) < -1e-9 and max(a, b) > 1e-9:
+            out.append(p + (r - p) * (a / (a - b)))
+    return out
+
+
+def contact_points(upper, lowers):
+    """Where `upper`'s flat underside lies on `lowers`, as (x, z) points.
+
+    `upper` and `lowers` are (world vertices, triangles). None when `upper` has no flat
+    underside, so this cannot tell what it stands on.
     """
+    vertices, triangles = upper
+    base = vertices[:, 1].min()
+    low, high = base - SUPPORT_TOLERANCE, base + SUPPORT_TOLERANCE
+    feet = []
+    for tri in vertices[triangles]:
+        if (tri[:, 1] <= high).all():
+            u, v = (tri[1] - tri[0])[[0, 2]], (tri[2] - tri[0])[[0, 2]]
+            turn = u[0] * v[1] - u[1] * v[0]
+            if abs(turn) > 1e-10:
+                feet.append(tri if turn > 0 else tri[::-1])
+    if not feet:
+        return None
+    points = []
+    for lower_vertices, lower_triangles in lowers:
+        tops = lower_vertices[lower_triangles]
+        lows, highs = tops.min(1), tops.max(1)
+        near = ((lows[:, 1] <= high) & (highs[:, 1] >= low)
+                & (lows[:, [0, 2]] <= vertices[:, [0, 2]].max(0)).all(1)
+                & (highs[:, [0, 2]] >= vertices[:, [0, 2]].min(0)).all(1))
+        for top in tops[near]:
+            for foot in feet:
+                polygon = list(top)
+                for start, end in zip(foot, np.roll(foot, -1, 0)):
+                    ex, ez = (end - start)[[0, 2]]
+                    polygon = _clip(polygon, lambda p: ex * (p[2] - start[2]) - ez * (p[0] - start[0]))
+                polygon = _clip(polygon, lambda p: p[1] - low)
+                polygon = _clip(polygon, lambda p: high - p[1])
+                points += [p[[0, 2]] for p in polygon]
+    return points
+
+
+def stands(upper, lowers):
+    """Is the middle of `upper` over the region where its underside is in contact?
+
+    Contacts from every support count together. None when it cannot be told.
+    """
+    points = contact_points(upper, lowers)
+    if points is None:
+        return None
+    if not points:
+        return False
     vertices = upper[0]
-    low, high = vertices.min(0), vertices.max(0)
-    start = np.array([(low[0] + high[0]) / 2, low[1] + SUPPORT_TOLERANCE, (low[2] + high[2]) / 2])
-    hit = g.BVH(lower[0][lower[1]]).raycast(start, (0.0, -1.0, 0.0), 2 * SUPPORT_TOLERANCE)
-    return hit is not None
+    away = np.array(points) - (vertices.min(0) + vertices.max(0))[[0, 2]] / 2
+    if np.linalg.norm(away, axis=1).min() < 1e-6:
+        return True
+    # inside the points' convex hull: seen from the middle, no gap wider than half a turn
+    angles = np.sort(np.arctan2(away[:, 1], away[:, 0]))
+    return bool(np.diff(angles, append=angles[0] + 2 * np.pi).max() <= np.pi + 1e-6)
 
 
 def validate(cs, q=None, sweeps=True):
@@ -382,12 +461,14 @@ def validate(cs, q=None, sweeps=True):
                                   detail="; ".join(sorted(set(failures or unknowns))) or "ok"))
 
     exact = colliders(cs, q)
-    failures, unknowns = [], []
+    failures, unknowns, touching = [], [], set()
     for i, a in enumerate(exact):
         for b in exact[i + 1:]:
-            if a.node == b.node or not _near(*a.shape.aabb(), b.shape):
+            if a.node == b.node or not _near(*a.shape.aabb(), b.shape, SUPPORT_TOLERANCE):
                 continue
             d, error = g.distance(a.shape, b.shape), a.shape.error + b.shape.error
+            if d <= SUPPORT_TOLERANCE:
+                touching.add((a.node, b.node))
             pair = " x ".join(sorted((a.node, b.node)))
             if not (a.solid and b.solid):
                 if d - error <= 0:
@@ -434,19 +515,32 @@ def validate(cs, q=None, sweeps=True):
 
     failures, unknowns = [], []
     shapes = meshes(cs, q)
+    held = grounded(cs, touching)
     for node in cs.scene.nodes:
-        if "rests" in node.roles and not node.dependencies:
-            unknowns.append(f"{node.id}: nothing is known to hold it up")
+        if node.id not in by_node:
+            continue
         for support in node.dependencies:
-            if node.id not in by_node or support not in by_node:
-                if node.id in by_node:
-                    unknowns.append(f"{node.id}: support {support} has no geometry")
+            if support not in by_node:
+                unknowns.append(f"{node.id}: support {support} has no geometry")
                 continue
             gap = _clearance(by_node[node.id], by_node[support])
             if gap > SUPPORT_TOLERANCE:
                 failures.append(f"{node.id} is {gap * 1000:.1f} mm from its support {support}")
-            elif "rests" in node.roles and not rests_over(shapes[node.id], shapes[support]):
-                failures.append(f"{node.id} overhangs {support}")
+        if node.id not in held:
+            unknowns.append(f"{node.id}: nothing joins it to a floor or wall")
+        if "rests" not in node.roles:
+            continue
+        under = {b for a, b in touching if a == node.id} | {a for a, b in touching if b == node.id}
+        under |= set(node.dependencies) & by_node.keys()
+        if not under:
+            continue  # already reported: nothing holds it
+        steady = stands(shapes[node.id], [shapes[n] for n in sorted(under)])
+        if steady is None:
+            unknowns.append(f"{node.id}: no flat underside, cannot tell whether it is steady")
+        elif not steady:
+            # an element that was never converted might be what holds it
+            (unknowns if cs.missing_elements else failures).append(
+                f"{node.id} overhangs {', '.join(node.dependencies) or 'what it touches'}")
     report("supported", failures, unknowns)
 
     if sweeps:

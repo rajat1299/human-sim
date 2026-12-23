@@ -115,6 +115,12 @@ def test_unsupported_ifc_edit_is_left_as_an_instruction(tmp_path, ifc_file):
     assert patched.parameter("shelf.depth") == 0.3
 
 
+def room(m):
+    """A floor and a back wall (mm), so that a shelf on the wall traces to structure."""
+    m.element("IfcSlab", "floor", m.place((-1000, -1000, -100)), m.shape(m.box((4000, 2000, 100))))
+    m.element("IfcWall", "back", m.place((-1000, 300, 0)), m.shape(m.box((3000, 100, 2500))))
+
+
 def test_foreign_ifc_shelf_moves_with_what_rests_on_it(tmp_path):
     pytest.importorskip("ifcopenshell")
     from .test_ifc import Model
@@ -124,6 +130,7 @@ def test_foreign_ifc_shelf_moves_with_what_rests_on_it(tmp_path):
     cup = m.element("IfcFurniture", "cup", m.place((200, 100, 1520)),  # not nested in the shelf
                     m.shape(m.box((60, 60, 100))))
     other = m.element("IfcFurniture", "crate", m.place((2000, 0, 0)), m.shape(m.box((100, 100, 100))))
+    room(m)
     source = m.save(tmp_path / "foreign.ifc")
     ids = {"bindings": {"shelf": shelf.GlobalId, "cup": cup.GlobalId}}
     base = compile_scene(source, ids)
@@ -219,6 +226,7 @@ def test_moving_a_shelf_out_from_under_something_is_not_accepted(tmp_path, name)
     shelf = m.element("IfcFurniture", "shelf", m.place((0, 0, 1500)),
                       m.shape(m.box((600, 300, 20))))
     m.element("IfcFurniture", name, m.place((200, 100, 1520)), m.shape(m.box((60, 60, 100))))
+    room(m)
     source = m.save(tmp_path / "f.ifc")
     ids = {"bindings": {"shelf": shelf.GlobalId}}
     base = compile_scene(source, ids)
@@ -333,3 +341,18 @@ def test_rerun_may_return_arrays(tmp_path, params_file):
     report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
                           rerun=lambda s: site(s, "cup.grasp"))
     assert report.status == "accepted"
+
+
+def test_shelf_and_cup_left_in_mid_air_are_not_accepted(tmp_path):
+    pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"shelf": block(m, "shelf", (0, 0, 1.5), (0.6, 0.3, 0.02)),
+                 "cup": block(m, "cup", (0.2, 0.1, 1.52), (0.06, 0.06, 0.1))}
+        m.element("IfcSlab", "floor", m.place((-1, -1, -0.1)), m.shape(m.box((3, 3, 0.1))))
+        block(m, "left", (-0.053, 0, 0), (0.05, 0.3, 2))  # 3 mm modelling gaps
+        block(m, "right", (0.603, 0, 0), (0.05, 0.3, 2))
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"shelf.top_y": 0.2}, ["shelf", "cup"])
+    assert report.status == "unverified", report

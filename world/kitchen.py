@@ -502,12 +502,16 @@ def loading_station(rack_top_y=1.0, part_rest_z=0.2, bench_top_y=0.9, bench_dept
             for i, (x, zz) in enumerate(((0, 0), (1.16, 0), (0, d - 0.04), (1.16, d - 0.04)))]
     posts = [(f"post_{side}", (x, y, d - 0.03), (x + 0.03, y + 0.52, d))
              for side, x in (("left", 0.17), ("right", 1.0))]
+    low, high, face = y + 0.02, y + 0.5, d + 0.012
+    # sides and roof back onto the wall, so the closed guard is the only way in
+    screens = [(f"screen_{side}", (x, y, 0), (x + 0.012, high, d))
+               for side, x in (("left", 0.17), ("right", 1.018))]
+    screens.append(("screen_top", (0.17, high, 0), (1.03, high + 0.012, d)))
     b.add("bench", (0.6, y, d / 2), roles=("bench", "support"), material="steel", deps=("floor",),
           params={"top_y": y, "depth": d, "task.requires": "guard.open"},
           specs={"top_y": LOADING_SPECS["bench_top_y"], "depth": LOADING_SPECS["bench_depth"]},
-          boxes=[("top", (0, under, 0), (1.2, y, d)), *legs, *posts],
+          boxes=[("top", (0, under, 0), (1.2, y, d)), *legs, *posts, *screens],
           sites={"place": (0.6, y, d / 2)})
-    low, high, face = y + 0.02, y + 0.5, d + 0.012
     b.add("guard", (0.6, low, d), parent="bench", roles=("guard", "panel", "openable"),
           material="polycarbonate", boxes=[("panel", (0.17, low, d), (1.03, high, face))],
           params={"hinge_side": hinge_side, "task.handle": "guard_handle"},

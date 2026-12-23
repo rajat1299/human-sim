@@ -9,7 +9,7 @@ from world import (Allowance, KitchenParams, apply_design, compile_scene, first_
                    sweep_link, validate, world_transforms)
 from world import geometry as g
 from world.frames import pose
-from world.kitchen import FIELD_OF
+from world.kitchen import FIELD_OF, Builder
 from world.records import CompiledScene
 
 KITCHEN = "registry://kitchen/adjustable"
@@ -273,6 +273,7 @@ def test_floating_object_with_no_support_is_not_a_pass():
     for node in data["scene"]["nodes"]:
         if node["id"] == "cup":
             node["dependencies"] = []
+            node["local"]["translation"][1] += 0.1
     floating = CompiledScene.model_validate_json(json.dumps(data))
     assert {c.name: c.status for c in validate(floating, sweeps=False)}["supported"] == "unknown"
 
@@ -438,6 +439,17 @@ def test_loading_station_has_what_the_parts_task_needs(overrides):
     assert site(scene, grip, {"guard_hinge": 1.4})[2] > site(scene, grip)[2] + 0.4
 
 
+@pytest.mark.parametrize("start", [(0.6, 1.1, 1.2), (-0.1, 1.1, 0.3), (1.35, 1.1, 0.3),
+                                   (0.6, 2.0, 0.3)], ids=["front", "left", "right", "above"])
+def test_the_closed_loading_guard_leaves_no_way_in(start):
+    scene = compile_scene("registry://workstation/loading")
+    hand = g.sphere((0, 0, 0), 0.06)
+    into = g.rigid(hand, pose(start), pose((0.6, 0.98, 0.3)))
+    assert sweep_link(scene, "hand", into)[0] == "hit"
+    opened = sweep_link(scene, "hand", into, q={"guard_hinge": 1.9})[0]
+    assert opened == ("clear" if start[2] > 1 else "hit")
+
+
 @pytest.mark.parametrize("overrides", [
     {}, {"aisle.width": 0.7}, {"aisle.width": 0.8, "aisle.bay_depth": 0.6},
     {"aisle.width": 2.0, "aisle.bay_depth": 1.2},
@@ -467,3 +479,41 @@ def test_parcel_and_part_masses_only_exist_when_supplied():
         assert supplied.digest != compile_scene(ref).digest
         with pytest.raises(KeyError):
             compile_scene(ref, {f"{node}.colour": 1.0})
+
+
+def boxed(*nodes):
+    """(id, roles, dependencies, low, high) boxes over a floor."""
+    b = Builder("boxed")
+    b.add("floor", (0, 0, 0), roles=("floor", "structural"),
+          boxes=[("top", (-2, -0.1, -2), (2, 0, 2))])
+    for node_id, roles, deps, *boxes in nodes:
+        b.add(node_id, boxes[0][0], roles=roles, deps=deps,
+              boxes=[(f"b{i}", low, high) for i, (low, high) in enumerate(boxes)])
+    return {c.name: c for c in validate(b.build("0" * 64))}["supported"]
+
+
+def test_cup_across_two_slats_is_supported():
+    slats = [((0, 0, z), (0.6, 1.5, z + 0.02)) for z in (0, 0.05, 0.1)]
+    cup = ((0.2, 1.5, 0.04), (0.26, 1.6, 0.1))  # its middle is over the gap
+    result = boxed(("shelf", ("shelf", "support"), ("floor",), *slats),
+                   ("cup", ("cup", "rests"), ("shelf",), cup))
+    assert result.status == "pass", result
+
+
+def test_board_across_two_trestles_is_supported():
+    result = boxed(("l", ("support",), ("floor",), ((0, 0, 0), (0.1, 0.7, 0.5))),
+                   ("r", ("support",), ("floor",), ((0.9, 0, 0), (1, 0.7, 0.5))),
+                   ("board", ("rests",), ("l", "r"), ((0, 0.7, 0), (1, 0.72, 0.5))))
+    assert result.status == "pass", result
+
+
+def test_board_past_one_trestle_overhangs():
+    result = boxed(("l", ("support",), ("floor",), ((0, 0, 0), (0.1, 0.7, 0.5))),
+                   ("board", ("rests",), ("l",), ((0, 0.7, 0), (1, 0.72, 0.5))))
+    assert result.status == "fail", result
+
+
+def test_things_holding_only_each_other_are_not_supported():
+    result = boxed(("shelf", ("shelf", "support"), (), ((0, 1.5, 0), (0.6, 1.52, 0.3))),
+                   ("cup", ("cup", "rests"), ("shelf",), ((0.2, 1.52, 0.1), (0.26, 1.62, 0.16))))
+    assert result.status == "unknown" and "shelf" in result.detail and "cup" in result.detail
