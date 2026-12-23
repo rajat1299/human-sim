@@ -5,7 +5,9 @@
 
 The ledger records the registration, every import and deletion, and every look at
 the locked split. It cannot stop someone deleting it and starting again from the
-raw exports, so keep it under version control or other append-only storage.
+raw exports, so keep it under version control or other append-only storage. Because
+of this no metric is `eligible` until something outside the tool vouches for the
+ledger, and nothing does yet (PROTOCOL.md).
 """
 import argparse
 import json
@@ -22,6 +24,11 @@ BOOTSTRAP_DRAWS = 2000
 BOOTSTRAP_SEED = 230126
 MIN_PROBABILITY = 1e-12  # floor for log loss; zero-probability observations are counted
 MIN_GROUP_PARTICIPANTS = 5  # smaller groups are not reported, to limit re-identification
+# Unfilled requirement: something outside this tool must show that the ledger is the only
+# one ever used for the registration and has lost nothing. There is no way to show that
+# yet, so this stays False; setting it True does not meet the requirement.
+# Coordinator's call, 2026-12-23.
+LEDGER_VOUCHED = False
 FALSE_RATES = ("false_feasible_rate", "false_infeasible_rate")
 # Metrics in [0, 1], where a bootstrap over all-zero errors would claim certainty.
 BOUNDED = (*FALSE_RATES, "abstention_rate", "brier_score", "design_ranking_discordance")
@@ -404,7 +411,8 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
     # None of these can be shown not to have helped a model, so no metric is eligible after one.
     withheld = ("not_eligible_after_deletion" if deleted
                 else "not_eligible_after_replacement" if replaced
-                else "not_eligible_split_reused" if reused(earlier, entry) else None)
+                else "not_eligible_split_reused" if reused(earlier, entry)
+                else None if LEDGER_VOUCHED else "not_eligible_ledger_not_vouched")
 
     domain = [t for t in trials if in_domain(registration.validated_domain, t)]
     warnings = []
@@ -423,8 +431,7 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
         "data_sha256": data_digests,
         "evidence_source": registration.evidence_source,
         "locked_run_number": run,
-        "eligibility_assumes": "this is the only ledger ever used for this registration; "
-                               "the tool cannot check that",
+        "ledger_vouched": LEDGER_VOUCHED,
         "warnings": warnings,
         "trials": {"locked": len(trials), "in_validated_domain": len(domain),
                    "outside_validated_domain": len(trials) - len(domain),
