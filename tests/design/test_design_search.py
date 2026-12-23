@@ -93,14 +93,16 @@ def outcome(trial, status, effort=None, time_s=None):
              "measured": None, "threshold": None, "units": "boolean", "margin": None, "involved_ids": [],
              "evidence": None, "status": "unknown", "reason": "fixture"}
     made = Check.model_validate_json(json.dumps(check)).model_copy(update={"status": status})
-    reference = outcome_reference(trial.trial_key, status, [made], [])
+    reasons = [] if status in ("pass", "fail") else ["fixture"]
+    reference = outcome_reference(trial.trial_key, status, [made], [], effort=effort, task_time_s=time_s,
+                                  reasons=reasons)
     check.update(evidence=reference, status=status)
     return Outcome.model_validate_json(json.dumps({
         "schema": "human-sim.outcome.v1", "trial": trial.model_dump(mode="json"),
         "trial_key": trial.trial_key, "status": status, "effort": effort, "task_time_s": time_s,
         "attempts": [], "witness": reference if status == "pass" else None,
         "certificate": reference if status == "fail" else None,
-        "reasons": [] if status in ("pass", "fail") else ["fixture"], "checks": [check],
+        "reasons": reasons, "checks": [check],
         "elapsed_s": None, "resources": {}, "validation": None}))
 
 

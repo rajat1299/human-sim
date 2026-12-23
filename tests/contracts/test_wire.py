@@ -95,7 +95,10 @@ def cite(row):
                 "checks": [{**c, "status": "unknown", "evidence": None} for c in row["checks"]]}
     draft = Outcome.model_validate_json(json.dumps(unsigned))
     checks = [c.model_copy(update={"status": row["checks"][i]["status"]}) for i, c in enumerate(draft.checks)]
-    reference = outcome_reference(row["trial_key"], row["status"], checks, draft.attempts)
+    reference = outcome_reference(
+        row["trial_key"], row["status"], checks, draft.attempts, row.get("evidence_sha256"),
+        reasons=row["reasons"], **{k: row.get(k) for k in (
+            "effort", "task_time_s", "elapsed_s", "resources", "validation")})
     row["checks"] = [{**c, "evidence": reference} for c in row["checks"]]
     return reference
 
@@ -167,12 +170,14 @@ def decided(design, clearance):
     row.update(trial_key=trial.trial_key, trial=trial.model_dump(mode="json"), attempts=[],
                status="pass", reasons=[])
     row["checks"][0].update(status="pass", measured=clearance)
+    row.update(effort=clearance, task_time_s=clearance, elapsed_s=clearance, validation=design)
     row["witness"] = cite(row)
     assert Outcome.model_validate_json(json.dumps(row)).status == "pass"
     return row
 
 
-@pytest.mark.parametrize("borrowed", [("witness",), ("checks",), ("witness", "checks")])
+@pytest.mark.parametrize("borrowed", [("witness",), ("checks",), ("witness", "checks"),
+                                      ("effort",), ("task_time_s",), ("elapsed_s",), ("validation",)])
 def test_an_outcome_cannot_carry_another_trials_evidence(borrowed):
     mine, theirs = decided("base", 0.01), decided("lower", 0.02)
     mine.update({name: theirs[name] for name in borrowed})

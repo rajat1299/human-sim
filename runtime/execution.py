@@ -243,17 +243,19 @@ def record(result, row):
         else:
             checks, attempts = motion_records(result["input"], trial, row, ref)
     raw_digest = digest(evidence) if evidence else None
+    reasons = [reason] if status in ("error", "unknown") else []
     if evidence:
         ref = outcome_reference(trial.trial_key, status,
                                 [Check.model_validate_json(encode(c)) for c in checks],
-                                [Attempt.model_validate_json(encode(a)) for a in attempts], raw_digest)
+                                [Attempt.model_validate_json(encode(a)) for a in attempts], raw_digest,
+                                reasons=reasons)
         checks = [{**c, "evidence": ref} for c in checks]
     data = {"schema": "human-sim.outcome.v1",
             "trial": trial.model_dump(mode="json"), "trial_key": trial.trial_key,
             "status": status, "attempts": attempts,
             "witness": ref if status == "pass" else None,
             "certificate": ref if status == "fail" else None, "evidence_sha256": raw_digest,
-            "reasons": [reason] if status in ("error", "unknown") else [], "checks": checks,
+            "reasons": reasons, "checks": checks,
             "elapsed_s": None, "resources": {}, "validation": None}
     return Outcome.model_validate_json(encode(data)).model_dump(mode="json")
 

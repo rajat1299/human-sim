@@ -6,9 +6,25 @@ fixed" in `claude-verification.md`.
 | fault | now | what is still not covered |
 | --- | --- | --- |
 | Replaying a patch's reverse edits as deltas gave a wrong scene marked accepted | `world.export_patch` has no default for `edit_semantics`, so every caller states it | a caller that states `delta_from_base` for absolute values is still obeyed |
-| A standalone `Outcome` accepted another design's evidence | a witness, certificate or check reference must equal `outcome_reference` of the outcome's own trial, status, checks, attempts and `evidence_sha256` | a producer that computes a new reference over borrowed work passes; only `runtime` re-verification catches that |
-| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, and after any earlier run on other data or predictions | deleting the ledger itself still resets it; keep it in append-only storage |
-| A file missing a whole policy showed as complete | bundles list the policies asked for; a missing one counts, and a file that lists none is "not checked" | a file that attaches no run experiment and lists too few policies is believed |
+| A standalone `Outcome` accepted another design's evidence | a witness, certificate or check reference must equal `outcome_reference` over the outcome's own trial and every other field | a producer that computes a new reference over borrowed work passes; an outcome that cites nothing (no pass or fail can) is not checked |
+| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, after a trial id is imported again with other content, and after any earlier run on other data or predictions | **a second or emptied ledger is not detected** and reads as a first look (below) |
+| A file missing a whole policy showed as complete | bundles list the policies asked for; a missing one counts, and a file that lists none is "not checked" | a file that attaches no run experiment and lists too few policies is believed; missing designs or bodies are not looked for |
+
+## Open: a second ledger
+
+Registering the same study into a new ledger and importing the same exports gives run 1 with no
+warning, so a metric can be `eligible` after someone has already seen the locked results. The
+tool has nothing outside the ledger to compare with. Each report now says it assumes this is the
+only ledger. The alternative is that no metric is ever `eligible` until something outside the
+tool vouches for the ledger. That was not chosen here: the fault listed re-runs and deletions,
+and an unreachable status would end the gate altogether.
+
+## Review
+
+Claude Opus 5.6, medium effort, read only, on `7d211eb`: 1 serious (a trial imported again with
+other content left the metric `eligible`), 2 medium (the second ledger; effort and time could be
+borrowed) and 4 minor. The serious one, the effort and time gap and the concurrent-run gap are
+fixed with tests in the following commit; the result of its review is on the pull request.
 
 ## Behaviour changes to know about
 
@@ -18,6 +34,7 @@ fixed" in `claude-verification.md`.
   code digest changed).
 - One withdrawal ends eligibility for that registration, even when it was not selective.
 - A run without predictions counts as a look at the locked split.
-- Repeating a run with the same data and predictions keeps its statuses.
+- Repeating a run with the same data and predictions keeps its statuses if no different run
+  came before it.
 - The invented browser bundle attaches an experiment with two policies and holds one. It now
   shows 7 of 16 trials, not 7 of 8.

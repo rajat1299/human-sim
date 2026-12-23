@@ -115,8 +115,12 @@ Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
 - The data must match the import ledger. Every run is logged; a second look at the locked
   split is flagged in the report.
 - No metric is `eligible` once any imported trial has been deleted
-  (`not_eligible_after_deletion`), or once an earlier run used other data or other predictions
+  (`not_eligible_after_deletion`) or imported again with different content
+  (`not_eligible_after_replacement`), or once an earlier run used other data or other predictions
   (`not_eligible_split_reused`). Predict with every model before the first run, and do not make a dry run without predictions. A withdrawal
   therefore ends eligibility for that registration, even when it was not selective: the tool
-  cannot tell. Exact repeats of a run stay eligible.
+  cannot tell. A run repeated with the same data and predictions, with no different run before it, keeps
+  its statuses. All of this holds for one ledger: **a second ledger for the same registration
+  is not detected** and would report a first look. Use one ledger per registration and keep it
+  in append-only storage.
 - Explaining the listed mismatches is a human task. The tool only finds them.
