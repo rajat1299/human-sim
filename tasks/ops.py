@@ -71,6 +71,14 @@ OPS = {
         needs=("via", "to"), contacts=(("{actor}.hand", "{target}"), ("{to}.hand", "{target}")),
         observe=("{target}",), controls=("joints", "object_pose"),
         verified=("receiver_grasp_verified",), failure=("collision", "reach", "drop", "timeout")),
+    "look": Op(
+        add=("{target}.seen",), observe=("{target}",), controls=("joints",),
+        failure=("visibility", "timeout"), roles=(("target", "display"),), reach=("target",)),
+    "use": Op(
+        add=("{target}.used", "{actor}.at_{target}"), delete=("{actor}.at_*",), hands=1,
+        contacts=(("{actor}.hand", "{target}"),), observe=("{target}",),
+        failure=("collision", "reach", "visibility", "timeout"),
+        roles=(("target", "operable"),), reach=("target",)),
     "activate": Op(
         pre=("{target}.off",), add=("{target}.on", "{actor}.at_{target}"),
         delete=("{target}.off", "{actor}.at_*"), hands=1,

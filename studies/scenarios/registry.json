@@ -8,15 +8,30 @@
     "task_tolerances": "tolerance values per predicate with units and source",
     "initial_poses": "body and chair start poses at the entry, which depend on the body model",
     "cost_model": "sourced intervention costs per edit variable",
-    "edit_bounds": "allowed range for every searched and edited parameter",
+    "edit_bounds": "limits for every searched and edited parameter, declared by the scene",
     "solver_budgets": "attempt, iteration and wall-time limits, owned by the solver",
     "validation_domains": "measured validation records; none exist yet"
   },
   "entries": {
-    "registry://kitchen/adjustable": {"status": "fixture", "scene": "scenes/kitchen.json", "note": "object inventory only, no geometry"},
-    "registry://workstation/bench": {"status": "fixture", "scene": "scenes/workstation.json", "note": "object inventory only, no geometry"},
-    "registry://shared-aisle/passing-bay": {"status": "fixture", "scene": "scenes/shared_aisle.json", "note": "object inventory only, no geometry"},
-    "registry://devices/powered-chair": {"status": "missing", "note": "no sourced chair envelope"},
+    "registry://kitchen/adjustable": {
+      "status": "provisional",
+      "world": "registry://kitchen/adjustable",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://workstation/desk": {
+      "status": "provisional",
+      "world": "registry://workstation/desk",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://aisle/shared": {
+      "status": "provisional",
+      "world": "registry://aisle/shared",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://devices/powered-chair": {
+      "status": "fixture",
+      "note": "invented envelope in assets/scenes/devices, not a measured product"
+    },
     "registry://tolerances/authored-v1": {
       "status": "provisional",
       "note": "authored defaults with no measurement behind them; sweep before relying on a result",
@@ -27,43 +42,17 @@
         "interpersonal_clearance_m": {"value": 0.05, "unit": "m", "sweep": [0.02, 0.05, 0.1]},
         "task_timeout_s": {"value": 300, "unit": "s", "sweep": [120, 300, 600]}
       }
-    },
-    "registry://edit-bounds/kitchen-authored-v1": {
-      "status": "provisional",
-      "note": "authored search ranges, not building or ergonomic limits",
-      "data": {
-        "shelf.top_y": {"delta_m": [-0.3, 0.15]},
-        "shelf.depth": {"delta_m": [-0.1, 0.1]},
-        "cup.rest_z": {"delta_m": [-0.15, 0.15]},
-        "door.hinge_side": {"choices": ["left", "right"]},
-        "handle.position": {"delta_m": [-0.2, 0.2]},
-        "counter.depth": {"delta_m": [-0.1, 0.1]},
-        "aisle.width": {"delta_m": [-0.2, 0.4]}
-      }
-    },
-    "registry://edit-bounds/workstation-authored-v1": {
-      "status": "provisional",
-      "note": "authored search ranges, not building or ergonomic limits",
-      "data": {
-        "rack.top_y": {"delta_m": [-0.3, 0.15]},
-        "part.rest_z": {"delta_m": [-0.15, 0.15]},
-        "bench.top_y": {"delta_m": [-0.2, 0.2]},
-        "bench.depth": {"delta_m": [-0.1, 0.2]},
-        "guard.hinge_side": {"choices": ["left", "right"]}
-      }
     }
   },
   "scenarios": {
     "kitchen-retrieve-fill-serve": {
-      "task_tolerances": "registry://tolerances/authored-v1",
-      "edit_bounds": "registry://edit-bounds/kitchen-authored-v1"
+      "task_tolerances": "registry://tolerances/authored-v1"
     },
-    "workstation-load-and-start": {
-      "task_tolerances": "registry://tolerances/authored-v1",
-      "edit_bounds": "registry://edit-bounds/workstation-authored-v1"
+    "workstation-look-and-type": {
+      "task_tolerances": "registry://tolerances/authored-v1"
     },
-    "shared-aisle-pass-and-deliver": {
-      "scene": "registry://shared-aisle/passing-bay",
+    "shared-aisle-pass": {
+      "scene": "registry://aisle/shared",
       "task_tolerances": "registry://tolerances/authored-v1"
     }
   }

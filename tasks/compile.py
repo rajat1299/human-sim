@@ -18,7 +18,7 @@ from .spec import CompiledStep, CompiledTask, SceneInventory, Step, TaskSpec
 
 # letters, digits, _ - $ (IFC GlobalIds use $). No dot: it splits subject from predicate.
 ID = re.compile(r"[A-Za-z0-9_$-]+")
-STATES = {"open", "closed", "on", "off", "empty", "contains_requested_volume"}
+STATES = {"open", "closed", "on", "off", "empty", "contains_requested_volume", "seen", "used"}
 RELATIONS = ("stable_on_", "on_", "at_", "holding_")
 OPPOSITES = (("open", "closed"), ("on", "off"), ("empty", "contains_requested_volume"))
 OPTIONAL_FIELDS = ("via", "to", "volume_m3")

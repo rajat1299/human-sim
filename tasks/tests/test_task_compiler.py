@@ -10,7 +10,7 @@ from tasks import (SceneInventory, SceneObject, TaskError, TaskSpec, compile_tas
 
 ROOT = Path(__file__).parents[2]
 KITCHEN = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
-SCENE = SceneInventory.model_validate_json((ROOT / "studies/scenarios/scenes/kitchen.json").read_text())
+SCENE = SceneInventory.model_validate_json((ROOT / "tasks/tests/kitchen_inventory.json").read_text())
 
 
 def step(id, op, target, after=(), **more):

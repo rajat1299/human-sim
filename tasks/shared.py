@@ -18,8 +18,10 @@ def inventory(scene: contracts.Scene, editable=None) -> SceneInventory:
             if key.startswith("task.") and (key not in HINTS or not isinstance(value, str)
                                             or not value.strip()):
                 raise TaskError(f"{node.id}: bad task hint {key}={value!r}")
+        # world/ calls the workstation keyboard a "control"; that is what operating needs
+        roles = (*node.roles, "operable") if "control" in node.roles else node.roles
         objects[node.id] = SceneObject(
-            roles=node.roles,
+            roles=tuple(dict.fromkeys(roles)),
             requires=tuple(node.parameters.get("task.requires", "").split()),
             handle=node.parameters.get("task.handle"),
             station=node.parameters.get("task.station"))

@@ -1,19 +1,13 @@
 {
   "schema": "human-sim.task-spec.v1",
-  "id": "shared-aisle-pass-and-deliver",
+  "id": "shared-aisle-pass",
   "actors": [{"id": "a"}, {"id": "b"}],
-  "initial": ["a.at_north_end", "b.at_south_end", "parcel.on_north_shelf"],
+  "initial": ["a.at_end_west", "b.at_end_east"],
   "steps": [
-    {"id": "a_fetch", "actor": "a", "op": "approach", "target": "north_shelf"},
-    {"id": "a_take", "actor": "a", "op": "grasp_and_remove", "target": "parcel", "after": ["a_fetch"]},
-    {"id": "a_to_bay", "actor": "a", "op": "navigate", "target": "passing_bay", "after": ["a_take"], "uses": ["aisle"]},
-    {"id": "b_to_bay", "actor": "b", "op": "navigate", "target": "passing_bay", "uses": ["aisle"]},
-    {"id": "transfer", "actor": "a", "op": "handoff", "target": "parcel", "to": "b", "via": "passing_bay", "after": ["a_to_bay", "b_to_bay"]},
-    {"id": "a_cross", "actor": "a", "op": "navigate", "target": "south_end", "after": ["transfer"], "uses": ["aisle"]},
-    {"id": "b_deliver", "actor": "b", "op": "place", "target": "parcel", "to": "north_table", "after": ["transfer"], "uses": ["aisle"]},
-    {"id": "b_finish", "actor": "b", "op": "navigate", "target": "north_end", "after": ["b_deliver"], "uses": ["aisle"]}
+    {"id": "a_cross", "actor": "a", "op": "navigate", "target": "end_east"},
+    {"id": "b_cross", "actor": "b", "op": "navigate", "target": "end_west"}
   ],
-  "goals": ["a.at_south_end", "b.at_north_end", "parcel.stable_on_north_table"],
-  "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "no_interpersonal_contact"],
+  "goals": ["a.at_end_east", "b.at_end_west"],
+  "invariants": ["allowed_contacts_only", "no_interpersonal_contact"],
   "deadline_s": 60.0
 }

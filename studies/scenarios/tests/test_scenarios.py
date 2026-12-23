@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+import world
 from contracts import Experiment, Task
 from studies.scenarios.load import ScenarioError, load
+from tasks import SceneInventory, compile_task
 
 ROOT = Path(__file__).parents[3]
 KITCHEN = ROOT / "docs/human-sim/experiment.json"
@@ -21,12 +23,15 @@ def test_scenarios_compile_and_report_missing_data(path):
     report = scenario.report()
     assert scenario.task.witness_order and report["status"] == "unresolved"
     assert report["requirements"]["capabilities"]["status"] == "missing"
-    assert report["requirements"]["scene"]["status"] == "fixture"
+    assert report["requirements"]["scene"]["status"] == "provisional"
+    assert report["scene_digest"] == scenario.scene.digest
     for requirement in report["requirements"].values():
         assert requirement["note"], requirement
-    # a fixture has no geometry, so nothing that needs the scene can be evaluated
-    assert report["unevaluable_invariants"]["allowed_contacts_only"] == ["scene"]
-    assert set(report["unevaluable_invariants"]) == set(scenario.task.invariants)
+    # real geometry exists, so only the unsourced inputs block an invariant
+    blocked = report["unevaluable_invariants"]
+    assert "allowed_contacts_only" not in blocked
+    assert blocked.get("no_drops", ["contact_materials"]) == ["contact_materials"]
+    assert blocked.get("within_capacity", ["capabilities"]) == ["capabilities"]
 
 
 def test_dropping_a_requirement_does_not_hide_it(tmp_path):
@@ -89,8 +94,11 @@ def variant(tmp_path, change):
 
 
 @pytest.mark.parametrize("change, match", [
-    (lambda d: d["designs"][1].update(edits_m=[["shelf.top_y", -0.9]]), "outside its bounds"),
+    (lambda d: d["designs"][1].update(edits_m=[["shelf.top_y", -0.9]]), "cannot be built"),
+    (lambda d: d["designs"][1].update(edits_m=[["shelf.top_y", -0.151]]), "cannot be built"),
     (lambda d: d["designs"][1].update(edits_m=[["shelf.color", 0.1]]), "unknown parameter"),
+    (lambda d: d["designs"][1].update(edits_m=[["door.hinge_side", 0.1]]), "is a choice"),
+    (lambda d: d["search"]["variables"].append("cup.mass_kg"), "not a scene parameter"),
     (lambda d: d["bindings"].append("oven"), "oven is not in the scene"),
     (lambda d: d["actions"][2].update(op="levitate"), "unknown op"),
     (lambda d: d["search"].update(primary="vibes"), "unknown objective"),
@@ -100,44 +108,26 @@ def test_contradictory_input_raises(tmp_path, change, match):
         load(variant(tmp_path, change))
 
 
-@pytest.mark.parametrize("name", ["aisle.width", "cup.rest_z"])  # searched, and only edited
-def test_a_parameter_without_bounds_leaves_edit_bounds_missing(tmp_path, name):
-    registry = json.loads((ROOT / "studies/scenarios/registry.json").read_text())
-    del registry["entries"]["registry://edit-bounds/kitchen-authored-v1"]["data"][name]
-    registry["entries"]["registry://kitchen/adjustable"]["scene"] = str(
-        ROOT / "studies/scenarios/scenes/kitchen.json")
-    other = tmp_path / "registry.json"
-    other.write_text(json.dumps(registry))
-    assert load(KITCHEN, other).requirements["edit_bounds"]["status"] == "missing"
+def test_the_world_kitchen_gives_the_same_steps_as_the_unit_test_inventory():
+    fixture = SceneInventory.model_validate_json(
+        (ROOT / "tasks/tests/kitchen_inventory.json").read_text())
+    spec = Experiment.model_validate_json(KITCHEN.read_text())
+    real = world.compile_scene(spec.scene)
+    assert compile_task(spec, real.scene).steps == compile_task(spec, fixture).steps
+
+
+def test_limits_come_from_the_scene_and_missing_facts_are_listed():
+    scenario = load(KITCHEN)
+    assert scenario.requirements["edit_bounds"]["status"] == "provisional"
+    assert "cup.mass_kg" in scenario.report()["unresolved_scene_facts"]
 
 
 def with_registry(tmp_path, change):
     registry = json.loads((ROOT / "studies/scenarios/registry.json").read_text())
-    for found in registry["entries"].values():
-        if "scene" in found:
-            found["scene"] = str(ROOT / "studies/scenarios" / found["scene"])
     change(registry)
     path = tmp_path / "registry.json"
     path.write_text(json.dumps(registry))
     return path
-
-
-def bounds(registry):
-    return registry["entries"]["registry://edit-bounds/kitchen-authored-v1"]["data"]
-
-
-@pytest.mark.parametrize("name, entry", [("aisle.width", {}), ("cup.rest_z", {"source": "tbd"})])
-def test_a_bounds_entry_that_says_nothing_is_missing(tmp_path, name, entry):
-    path = with_registry(tmp_path, lambda r: bounds(r).update({name: entry}))
-    assert load(KITCHEN, path).requirements["edit_bounds"]["status"] == "missing"
-
-
-@pytest.mark.parametrize("entry", [{"delta_m": None}, {"delta_m": 0.1}, {"delta_m": [1, 0]},
-                                   {"choices": []}])
-def test_a_malformed_bounds_entry_raises(tmp_path, entry):
-    path = with_registry(tmp_path, lambda r: bounds(r).update({"aisle.width": entry}))
-    with pytest.raises(ScenarioError, match="bounds for aisle.width"):
-        load(KITCHEN, path)
 
 
 @pytest.mark.parametrize("value", [None, "1cm", -1, float("nan"), float("inf")])
@@ -165,7 +155,7 @@ def test_the_least_available_device_is_the_one_reported(tmp_path):
 
     spec = variant(tmp_path, lambda d: d["policies"][0].update(device="registry://devices/known"))
     found = load(spec, with_registry(tmp_path, change)).requirements["device"]
-    assert found["ref"] == "registry://devices/powered-chair" and found["status"] == "missing"
+    assert found["ref"] == "registry://devices/powered-chair" and found["status"] == "fixture"
 
 
 def test_unknown_scene_is_unresolved_not_an_error(tmp_path):

@@ -16,13 +16,13 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+import world
 from contracts import Experiment
 from contracts.inputs import Record
-from tasks import CompiledTask, SceneInventory, TaskError, TaskSpec, compile_task, to_record
+from tasks import CompiledTask, TaskError, TaskSpec, compile_task, inventory, to_record
 from tasks.ops import INVARIANTS
 
-HERE = Path(__file__).parent
-REGISTRY = HERE / "registry.json"
+REGISTRY = Path(__file__).parent / "registry.json"
 # needed to run any task, whether or not an Experiment lists them in requires_registry
 TASK_REQUIRES = ("scene", "capabilities", "contact_materials", "task_tolerances",
                  "initial_poses", "solver_budgets", "validation_domains")
@@ -39,7 +39,7 @@ class ScenarioError(ValueError):
 class Entry(Record):
     status: Literal["resolved", "provisional", "fixture", "missing"]
     note: str | None = None
-    scene: str | None = None  # inventory file, relative to the registry
+    world: str | None = None  # reference world.compile_scene understands
     data: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
@@ -53,7 +53,7 @@ class Registry(Record):
 @dataclass(frozen=True)
 class Scenario:
     spec: Experiment | TaskSpec
-    scene: SceneInventory | None
+    scene: world.CompiledScene | None
     task: CompiledTask | None  # None when the scene itself is missing
     requirements: dict  # key -> {"status", "ref", "note"}
     tolerances: dict  # name_unit -> value, from the registry
@@ -86,6 +86,9 @@ class Scenario:
             "task_digest": self.task.digest() if self.task else None,
             "witness_order": list(self.task.witness_order) if self.task else None,
             "dead_end_order": list(self.task.dead_end_order) if self.task else None,
+            "scene_digest": self.scene.digest if self.scene else None,
+            "unresolved_scene_facts": [f"{u.node}.{u.fact}" for u in self.scene.unresolved]
+            if self.scene else None,
             "requirements": self.requirements,
             "unevaluable_invariants": {
                 name: sorted(absent & set(INVARIANTS[name]))
@@ -116,7 +119,7 @@ def load(path, registry=REGISTRY) -> Scenario:
     def requirement(key, ref):
         found = entry(ref)
         status = found.status
-        if key == "scene" and not found.scene:
+        if key == "scene" and not found.world:
             status = "missing"
         note = found.note if status != "missing" else book.needs.get(key)
         return {"status": status, "ref": ref, "note": note}
@@ -131,20 +134,19 @@ def load(path, registry=REGISTRY) -> Scenario:
     requirements = {key: requirement(key, refs.get(key)) for key in dict.fromkeys(keys)}
 
     scene = task = None
-    if file := entry(scene_ref).scene:
-        scene = SceneInventory.model_validate_json((registry.parent / file).read_text())
+    if source := entry(scene_ref).world:
+        scene = world.compile_scene(source)
         if experiment:
-            bounds = _bounds(entry(mapping.get("edit_bounds")).data)
-            _validate(experiment, scene, bounds)
+            _validate(experiment, scene, source)
             edited = [name for d in experiment.designs for name, _ in d.edits_m]
+            limits = scene.parameter_specs
             unbounded = [v for v in dict.fromkeys((*experiment.search.variables, *edited))
-                         if v not in bounds]
-            if unbounded:
-                requirements["edit_bounds"] = {
-                    "status": "missing", "ref": mapping.get("edit_bounds"),
-                    "note": f"no bounds for {unbounded}"}
+                         if v not in limits or not (limits[v].bounds or limits[v].choices)]
+            requirements["edit_bounds"] = {
+                "status": "missing" if unbounded else "provisional", "ref": scene_ref,
+                "note": f"no limits for {unbounded}" if unbounded else "limits declared by world/"}
         try:
-            task = compile_task(spec, scene)
+            task = compile_task(spec, scene.scene)
         except TaskError as error:
             raise ScenarioError(f"{spec.id}: {error}") from None
     tolerances = {}
@@ -156,45 +158,33 @@ def load(path, registry=REGISTRY) -> Scenario:
     return Scenario(spec, scene, task, requirements, tolerances)
 
 
-def _bounds(data):
-    """Entries that bound something. One that says nothing yet is left out, so reported."""
-    found = {}
-    for name, item in data.items():
-        if "delta_m" in item:
-            delta = item["delta_m"]
-            if not (isinstance(delta, list) and len(delta) == 2
-                    and all(type(v) in (int, float) and math.isfinite(v) for v in delta)
-                    and delta[0] <= delta[1]):
-                raise ScenarioError(f"bounds for {name}: delta_m must be [low, high], not {delta!r}")
-        elif "choices" in item:
-            if not (isinstance(item["choices"], list) and item["choices"]):
-                raise ScenarioError(f"bounds for {name}: choices must be a non-empty list")
-        else:
-            continue
-        found[name] = item
-    return found
-
-
-def _validate(experiment, scene, bounds):
+def _validate(experiment, scene, source):
     problems = []
+    names = inventory(scene.scene, editable=scene.parameter_specs)
     for name in (*experiment.bindings, *experiment.additional_bindings):
-        if name not in scene.objects:
+        if name not in names.objects:
             problems.append(f"binding {name} is not in the scene")
     search = experiment.search
     for name in search.variables:
-        if name not in scene.parameters:
+        if name not in names.parameters:
             problems.append(f"search variable {name} is not a scene parameter")
     problems += [f"unknown search constraint {c}" for c in search.constraints if c not in CONSTRAINTS]
     problems += [f"unknown objective {o}" for o in (search.primary, *search.secondary)
                  if o not in OBJECTIVES]
     for design in experiment.designs:
+        overrides = {}
         for name, delta in design.edits_m:
-            if name not in scene.parameters:
+            if name not in names.parameters:
                 problems.append(f"design {design.id} edits unknown parameter {name}")
-            elif name in bounds:
-                low, high = bounds[name].get("delta_m", (None, None))
-                if low is None or not low <= delta <= high:
-                    problems.append(f"design {design.id}: {name} {delta:+} m is outside its bounds")
+            elif isinstance(scene.parameter(name), str):
+                problems.append(f"design {design.id}: {name} is a choice, not a length")
+            else:
+                overrides[name] = round(scene.parameter(name) + delta, 9)
+        if overrides:
+            try:  # world/ owns the limits and the assembly rules
+                world.compile_scene(source, overrides)
+            except ValueError as error:
+                problems.append(f"design {design.id} cannot be built: {error}")
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))
 
