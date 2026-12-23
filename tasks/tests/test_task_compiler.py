@@ -5,8 +5,8 @@ import pytest
 
 import contracts
 from contracts import Experiment
-from tasks import (SceneInventory, TaskError, TaskSpec, compile_task, from_experiment, inventory,
-                   to_record)
+from tasks import (SceneInventory, SceneObject, TaskError, TaskSpec, compile_task, from_experiment,
+                   inventory, to_record)
 
 ROOT = Path(__file__).parents[2]
 KITCHEN = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
@@ -136,11 +136,81 @@ def test_grasping_leaves_the_holder_where_the_object_was():
                       actors=[{"id": "a"}, {"id": "b"}]), SCENE)
 
 
+TWO = {"actors": [{"id": "a"}, {"id": "b"}]}
+
+
 def test_recovery_verdict_ignores_the_order_recoveries_are_listed_in():
-    nominal = [step("p", "activate", "faucet"), step("go", "approach", "handle", ["p"])]
-    fixes = [step("r1", "approach", "table", recovers="go"), step("r2", "approach", "basin", recovers="p")]
+    nominal = [step("p", "activate", "faucet", actor="a"),
+               step("go", "approach", "basin", ["p"], actor="a")]
+    fixes = [step("r1", "open", "door", recovers="go", actor="b"),
+             step("r2", "approach", "handle", recovers="p", actor="b")]
     for listed in (fixes, fixes[::-1]):
-        compile_task(task(nominal + listed, ["actor.at_handle"], ["faucet.off"]), SCENE)
+        rejects(task(nominal + listed, ["a.at_basin"], ["faucet.off", "door.closed"], **TWO),
+                "recovery steps.*r1")
+
+
+def test_stranding_that_only_a_recovery_opens_up_is_reported():
+    steps = [step("s0", "approach", "basin"),
+             step("x", "approach", "entry", ["s0"], actor="b", choice="c"),
+             step("y", "approach", "entry", ["s0"], choice="c"),
+             step("fix", "approach", "table", actor="b", recovers="s0")]
+    both = {"actors": [{"id": "actor"}, {"id": "b"}]}
+    compiled = compile_task(task(steps, ["b.at_entry"], ["b.at_entry"], **both), SCENE)
+    assert compiled.dead_end_order == ("fix", "s0", "y")  # s0 failed, fix ran, s0 retried
+
+
+def test_a_blocked_retry_is_not_listed_as_a_step_that_ran():
+    steps = [step("t", "grasp_and_remove", "cup"), step("on", "activate", "faucet"),
+             step("fix", "grasp_and_remove", "basin", recovers="on")]
+    two_things = SCENE.model_copy(update={"objects": {
+        **SCENE.objects, "basin": SceneObject(roles=("graspable",))}})
+    compiled = compile_task(task(steps, ["faucet.on"],
+                                 ["cup.on_table", "basin.on_table", "faucet.off"]), two_things)
+    assert compiled.dead_end_order == ("t", "fix")
+
+
+def test_taking_from_a_held_tray_keeps_the_real_location_and_its_gate():
+    # `table` stands in for a tray: actor a holds it next to the gated shelf
+    start = ["a.holding_table", "a.at_shelf", "cup.on_table", "basin.on_table", "door.open"]
+    steps = [step("first", "grasp_and_remove", "cup", actor="a"),
+             step("shut", "close", "door", ["first"], actor="b"),
+             step("second", "grasp_and_remove", "basin", ["shut"], actor="b")]
+    two_things = SCENE.model_copy(update={"objects": {
+        **SCENE.objects, "basin": SceneObject(roles=("graspable",))}})
+    with pytest.raises(TaskError, match="door.open"):
+        compile_task(task(steps, ["b.holding_basin"], start, **TWO), two_things)
+
+
+def test_taking_from_a_tray_does_not_move_the_actor_onto_it():
+    steps = [step("take", "grasp_and_remove", "cup", actor="a"),
+             step("give", "handoff", "cup", ["take"], actor="a", to="b", via="shelf")]
+    start = ["cup.on_table", "table.on_shelf", "a.at_shelf", "b.at_shelf", "door.open"]
+    compile_task(task(steps, ["b.holding_cup"], start, **TWO), SCENE)
+
+
+def test_nothing_can_end_up_resting_on_itself():
+    rejects(task([step("x", "approach", "cup")], ["actor.at_cup"], ["table.on_table"]), "itself")
+    put = step("put", "place", "cup", to="table")
+    rejects(task([put], ["cup.stable_on_table"], ["actor.holding_cup", "table.on_cup"]),
+            "does not rest on")
+
+
+def test_an_actor_cannot_walk_to_what_is_in_their_hand():
+    rejects(task([step("x", "approach", "cup")], ["actor.at_cup"], ["actor.holding_cup"]),
+            "own hands")
+
+
+def test_the_handle_and_the_station_are_gated_too():
+    def gated(name):
+        return SCENE.model_copy(update={"objects": {**SCENE.objects, name: SCENE.objects[name]
+                                        .model_copy(update={"requires": ("faucet.on",)})}})
+
+    with pytest.raises(TaskError, match="faucet.on"):
+        compile_task(task(REACH, ["actor.holding_cup"]), gated("handle"))
+    fill = step("fill", "fill_and_stop", "cup", via="faucet", volume_m3=0.0002)
+    start = ["actor.holding_cup", "actor.at_basin", "cup.empty", "faucet.off"]
+    with pytest.raises(TaskError, match="faucet.on"):
+        compile_task(task([fill], ["cup.contains_requested_volume"], start), gated("basin"))
 
 
 def test_an_object_cannot_be_placed_on_itself():

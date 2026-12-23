@@ -8,6 +8,7 @@ reported unresolved (if_missing: report_unresolved).
 """
 
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,11 +134,11 @@ def load(path, registry=REGISTRY) -> Scenario:
     if file := entry(scene_ref).scene:
         scene = SceneInventory.model_validate_json((registry.parent / file).read_text())
         if experiment:
-            bounds = entry(mapping.get("edit_bounds")).data
+            bounds = _bounds(entry(mapping.get("edit_bounds")).data)
             _validate(experiment, scene, bounds)
             edited = [name for d in experiment.designs for name, _ in d.edits_m]
             unbounded = [v for v in dict.fromkeys((*experiment.search.variables, *edited))
-                         if not {"delta_m", "choices"} & set(bounds.get(v, ()))]
+                         if v not in bounds]
             if unbounded:
                 requirements["edit_bounds"] = {
                     "status": "missing", "ref": mapping.get("edit_bounds"),
@@ -149,10 +150,29 @@ def load(path, registry=REGISTRY) -> Scenario:
     tolerances = {}
     for name, item in entry(mapping.get("task_tolerances")).data.items():
         value = item.get("value")
-        if type(value) not in (int, float) or value < 0:
+        if type(value) not in (int, float) or not 0 <= value < math.inf:
             raise ScenarioError(f"tolerance {name} needs a non-negative number, not {value!r}")
         tolerances[name] = value
     return Scenario(spec, scene, task, requirements, tolerances)
+
+
+def _bounds(data):
+    """Entries that bound something. One that says nothing yet is left out, so reported."""
+    found = {}
+    for name, item in data.items():
+        if "delta_m" in item:
+            delta = item["delta_m"]
+            if not (isinstance(delta, list) and len(delta) == 2
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in delta)
+                    and delta[0] <= delta[1]):
+                raise ScenarioError(f"bounds for {name}: delta_m must be [low, high], not {delta!r}")
+        elif "choices" in item:
+            if not (isinstance(item["choices"], list) and item["choices"]):
+                raise ScenarioError(f"bounds for {name}: choices must be a non-empty list")
+        else:
+            continue
+        found[name] = item
+    return found
 
 
 def _validate(experiment, scene, bounds):
@@ -171,7 +191,7 @@ def _validate(experiment, scene, bounds):
         for name, delta in design.edits_m:
             if name not in scene.parameters:
                 problems.append(f"design {design.id} edits unknown parameter {name}")
-            elif bounds.get(name):
+            elif name in bounds:
                 low, high = bounds[name].get("delta_m", (None, None))
                 if low is None or not low <= delta <= high:
                     problems.append(f"design {design.id}: {name} {delta:+} m is outside its bounds")

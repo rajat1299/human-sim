@@ -161,8 +161,7 @@ def _compile_step(step, scene, actors):
     def fill(items):
         return tuple(item.format(**values) for item in items)
 
-    reaches = tuple(dict.fromkeys(
-        values[field] if field == "handle" else getattr(step, field) for field in op.reach))
+    reaches = tuple(dict.fromkeys(values[field] for field in op.reach))
     return CompiledStep(
         **step.model_dump(), preconditions=fill(op.pre), reaches=reaches,
         absent=fill(op.absent), add=fill(op.add),
@@ -204,6 +203,9 @@ def _check_initial(facts, actors):
     for found in (*places.values(), *holders.values()):
         if len(found) > 1:
             raise TaskError(f"initial state places one thing twice: {sorted(found)}")
+    for thing in places:
+        if thing in _chain(facts, thing)[1:]:
+            raise TaskError(f"initial state rests {thing} on itself")
     if both := set(places) & set(holders):
         raise TaskError(f"held objects take their location from the holder: {sorted(both)}")
     for actor, found in held_by.items():
@@ -225,17 +227,35 @@ def _places(facts, thing):
     return found
 
 
+def _chain(facts, start):
+    """`start`, what it is on or at, what that is on or at, and so on. A repeat ends it."""
+    chain = [start]
+    while (places := _places(facts, chain[-1])) and chain[-1] not in chain[:-1]:
+        chain.append(places[0])
+    return chain
+
+
+def _ground(facts, start):
+    """The fixed place under `start`, or None if there is only something in a hand."""
+    bottom = _chain(facts, start)[-1]
+    return None if _matches(facts, f"*.holding_{bottom}") else bottom
+
+
 def _unmet(step, facts, actors, gates):
     missing = [f for f in step.preconditions if f not in facts]
-    under, todo = set(), list(step.reaches)
-    while todo:
-        thing = todo.pop()
-        if thing not in under:
-            under.add(thing)
-            todo += _places(facts, thing)
+    under = {thing for reached in step.reaches for thing in _chain(facts, reached)}
     missing += [need for thing, need in gates if thing in under and need not in facts]
     if OPS[step.op].takes and not _places(facts, step.target):
         missing.append(f"{step.target} is on or at something")
+    if step.op == "place":
+        if step.target in _chain(facts, step.to):
+            missing.append(f"{step.to} does not rest on {step.target}")
+    else:
+        for fact in step.add:
+            subject, _, place = fact.partition(".at_")
+            if subject == step.actor and any(
+                    f"{subject}.holding_{thing}" in facts for thing in _chain(facts, place)):
+                missing.append(f"{place} is not in {subject}'s own hands")
     missing += [f"not {p}" for p in step.absent if _matches(facts, p)]
     for actor, hands in ((step.actor, step.free_hands), (step.to, int(step.op == "handoff"))):
         if hands:
@@ -257,9 +277,19 @@ def _carry(facts):
 
 def _apply(step, facts):
     kept = {f for f in facts if not any(fnmatchcase(f, p) for p in step.delete)}
-    if OPS[step.op].takes:  # the holder ends up where the object was
-        kept |= {f"{step.actor}.at_{place}" for place in _places(facts, step.target)[:1]}
-    return _carry(kept | set(step.add))
+    added = set(step.add)
+    # grasp and place leave the holder at the fixed place under the object
+    under = None
+    if OPS[step.op].takes:
+        under = _places(facts, step.target)[0]
+    elif step.op == "place":
+        under = step.to
+        added.discard(f"{step.actor}.at_{step.to}")
+    if under and (ground := _ground(facts, under)):
+        added.add(f"{step.actor}.at_{ground}")
+    elif step.op == "place":  # onto something in an unlocated hand: nobody moved
+        added |= {f for f in facts if f.startswith(f"{step.actor}.at_")}
+    return _carry(kept | added)
 
 
 def _search(spec, steps, actors, gates):
@@ -275,7 +305,6 @@ def _search(spec, steps, actors, gates):
     goals = set(spec.goals)
     memo, attempts = {}, []
     stuck = [-1, "no step can start"]
-    dead_end = []
 
     def dead_steps(done):
         """Steps that can no longer run: another alternative was taken, here or upstream."""
@@ -288,7 +317,8 @@ def _search(spec, steps, actors, gates):
         return dead
 
     def visit(done, facts, path):
-        """Return (useful step ids, one order) from here, or None if goals are unreachable."""
+        """(useful step ids, one order, one way to get stranded or None) from here, or None
+        if the goals are unreachable."""
         key = (done, facts)
         if key in memo:
             return memo[key]
@@ -298,11 +328,11 @@ def _search(spec, steps, actors, gates):
         dead = dead_steps(done)
         if all(done.intersection(m) or dead.issuperset(m) for m in groups.values()):
             if goals <= facts:
-                result = (frozenset(), ())
+                result = (frozenset(), (), None)
             elif len(done) > stuck[0]:
                 stuck[:] = len(done), f"all steps run but goals unmet: {sorted(goals - facts)}"
         else:
-            useful, order, blocked, moved = set(), None, {}, False
+            useful, order, strand, blocked, moved = set(), None, None, {}, False
             for step in main:
                 if step.id in done or step.id in dead or not all(
                         done.intersection(choices.get(d, [d])) for d in step.after):
@@ -315,13 +345,14 @@ def _search(spec, steps, actors, gates):
                     attempts.append((done, facts, step, path))
                 rest = visit(done | {step.id}, _apply(step, facts), (*path, step.id))
                 if rest is None:
-                    if not dead_end:
-                        dead_end.extend((*path, step.id))
+                    strand = strand or (step.id,)
                     continue
                 useful |= {step.id} | rest[0]
                 order = order or (step.id, *rest[1])
+                if rest[2] is not None:
+                    strand = strand or (step.id, *rest[2])
             if order:
-                result = (frozenset(useful), order)
+                result = (frozenset(useful), order, strand)
             elif not moved and len(done) > stuck[0]:
                 stuck[:] = len(done), f"blocked after {sorted(done)}: {blocked}"
         memo[key] = result
@@ -333,7 +364,7 @@ def _search(spec, steps, actors, gates):
         raise TaskError(f"goals are unreachable; {stuck[1]}")
     if never := [s.id for s in main if s.id not in found[0]]:
         raise TaskError(f"steps that can never succeed: {never}")
-    hazard = tuple(dead_end)
+    hazard = found[2] or ()
     nominal = list(attempts)  # recoveries are judged on these only, whatever their order
 
     # A recovery covers a failure that leaves the symbolic state unchanged (a miss, a blocked
@@ -345,11 +376,19 @@ def _search(spec, steps, actors, gates):
             if step.id != fix.recovers or _unmet(fix, facts, actors, gates):
                 continue
             fixed = _apply(fix, facts)
-            if not _unmet(step, fixed, actors, gates) and visit(
-                    done | {step.id}, _apply(step, fixed), (*path, step.id)) is not None:
-                works = True
-            elif not hazard:
-                hazard = (*path, fix.id, step.id)
+            used = (*path, fix.id)
+            if _unmet(step, fixed, actors, gates):
+                if visit(done, fixed, used) is None:
+                    hazard = hazard or used
+                continue
+            used = (*used, step.id)
+            rest = visit(done | {step.id}, _apply(step, fixed), used)
+            if rest is None:
+                hazard = hazard or used
+                continue
+            works = True
+            if rest[2] is not None:
+                hazard = hazard or (*used, *rest[2])
         if not works:
             raise TaskError(f"recovery steps that cannot run and allow a retry: {[fix.id]}")
     return found[1], hazard

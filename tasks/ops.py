@@ -20,7 +20,7 @@ class Op:
     verified: tuple = ()  # termination conditions beyond the added facts
     failure: tuple = ("collision", "reach", "timeout")
     roles: tuple = ()  # (step field, role the object must have)
-    reach: tuple = ()  # step fields (or "handle") whose gates, and supports' gates, apply
+    reach: tuple = ()  # fields, "handle" or "station" whose gates, and supports' gates, apply
     takes: bool = False  # lifts the target from where it rests
 
 
@@ -57,7 +57,7 @@ OPS = {
         contacts=(("{actor}.hand", "{target}"), ("{actor}.hand", "{via}")),
         observe=("{target}",), controls=("joints", "object_pose", "faucet_state"),
         verified=("flow_stopped",), failure=("collision", "reach", "spill", "timeout"),
-        roles=(("target", "container"), ("via", "water_source")), reach=("via",)),
+        roles=(("target", "container"), ("via", "water_source")), reach=("via", "station")),
     "place": Op(
         pre=("{actor}.holding_{target}",), add=("{target}.stable_on_{to}", "{actor}.at_{to}"),
         delete=("{actor}.holding_{target}", "{actor}.at_*", "{target}.at_*"), needs=("to",),

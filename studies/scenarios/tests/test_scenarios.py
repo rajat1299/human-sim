@@ -111,6 +111,63 @@ def test_a_parameter_without_bounds_leaves_edit_bounds_missing(tmp_path, name):
     assert load(KITCHEN, other).requirements["edit_bounds"]["status"] == "missing"
 
 
+def with_registry(tmp_path, change):
+    registry = json.loads((ROOT / "studies/scenarios/registry.json").read_text())
+    for found in registry["entries"].values():
+        if "scene" in found:
+            found["scene"] = str(ROOT / "studies/scenarios" / found["scene"])
+    change(registry)
+    path = tmp_path / "registry.json"
+    path.write_text(json.dumps(registry))
+    return path
+
+
+def bounds(registry):
+    return registry["entries"]["registry://edit-bounds/kitchen-authored-v1"]["data"]
+
+
+@pytest.mark.parametrize("name, entry", [("aisle.width", {}), ("cup.rest_z", {"source": "tbd"})])
+def test_a_bounds_entry_that_says_nothing_is_missing(tmp_path, name, entry):
+    path = with_registry(tmp_path, lambda r: bounds(r).update({name: entry}))
+    assert load(KITCHEN, path).requirements["edit_bounds"]["status"] == "missing"
+
+
+@pytest.mark.parametrize("entry", [{"delta_m": None}, {"delta_m": 0.1}, {"delta_m": [1, 0]},
+                                   {"choices": []}])
+def test_a_malformed_bounds_entry_raises(tmp_path, entry):
+    path = with_registry(tmp_path, lambda r: bounds(r).update({"aisle.width": entry}))
+    with pytest.raises(ScenarioError, match="bounds for aisle.width"):
+        load(KITCHEN, path)
+
+
+@pytest.mark.parametrize("value", [None, "1cm", -1, float("nan"), float("inf")])
+def test_a_bad_tolerance_raises(tmp_path, value):
+    def change(registry):
+        registry["entries"]["registry://tolerances/authored-v1"]["data"]["place_position_m"] = {
+            "value": value}
+
+    with pytest.raises(ScenarioError, match="place_position_m"):
+        load(KITCHEN, with_registry(tmp_path, change))
+
+
+def test_a_value_the_shared_record_rejects_raises_scenario_error(tmp_path):
+    def change(registry):
+        registry["entries"]["registry://tolerances/authored-v1"]["data"]["task_timeout_s"] = {
+            "value": 0}
+
+    with pytest.raises(ScenarioError, match="timeout_s"):
+        load(KITCHEN, with_registry(tmp_path, change)).task_record()
+
+
+def test_the_least_available_device_is_the_one_reported(tmp_path):
+    def change(registry):
+        registry["entries"]["registry://devices/known"] = {"status": "provisional"}
+
+    spec = variant(tmp_path, lambda d: d["policies"][0].update(device="registry://devices/known"))
+    found = load(spec, with_registry(tmp_path, change)).requirements["device"]
+    assert found["ref"] == "registry://devices/powered-chair" and found["status"] == "missing"
+
+
 def test_unknown_scene_is_unresolved_not_an_error(tmp_path):
     scenario = load(variant(tmp_path, lambda d: d.update(scene="registry://kitchen/nowhere")))
     assert scenario.task is None and scenario.status == "unresolved"

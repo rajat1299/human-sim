@@ -75,7 +75,10 @@ class CompiledStep(Step):
 
 class CompiledTask(Record):
     """State rules the step effects assume:
-    - a held object is wherever its holder is, and after a grasp the holder is where it was;
+    - a held object is wherever its holder is;
+    - after a grasp or a place the holder is at the fixed place under the object, not on a
+      movable thing such as a tray;
+    - nothing rests on itself, and no actor walks to what is in their own hands;
     - an object can only be taken while it is on or at something;
     - a step needs the `gates` of each object in `reaches`, and of everything under it
       (followed through on_, stable_on_ and at_ facts).
@@ -92,7 +95,8 @@ class CompiledTask(Record):
     gates: tuple[tuple[Name, Name], ...]  # (object, fact needed to reach it)
     steps: tuple[CompiledStep, ...]
     witness_order: Names  # one symbolically valid order, not a motion witness
-    # an order, possibly using a recovery, that meets every precondition yet cannot finish
+    # An order, with at most one recovery, that meets every precondition yet cannot finish.
+    # A recovery id in it means the step it recovers had just failed. () if none was found.
     dead_end_order: Names
     deadline_s: PositiveFloat | None = None
 

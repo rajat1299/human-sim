@@ -1,6 +1,6 @@
 # Evidence log: tasks and scenarios (Claude)
 
-Code at commit `5ef29b4` on `claude/project-thread-50wyw1`, 23 December 2026.
+Branch `claude/project-thread-50wyw1`, 23 December 2026. This file is committed with the code it describes.
 Depends on Codex's `codex/engine` at `3f460b6`.
 
 ## Status by system
@@ -28,18 +28,20 @@ Local formats: `human-sim.task-spec.v1`, `human-sim.compiled-task.v1`,
 
 ```sh
 uv sync --frozen
-uv run pytest tasks studies    # 73 passed
+uv run pytest tasks studies    # 93 passed
 uv run pytest                  # 114 passed, 6 skipped (Codex's suite; GNM weights and mujoco not installed)
 uv run python -m studies.scenarios.load docs/human-sim/experiment.json
 ```
 
-Two read-only reviews by Claude Opus 5.6 (medium effort). The first ran on the initial
-commit, the second on the fixes. Findings from the second were fixed and covered by tests,
-and the reviewer did not look at those last fixes.
+Three read-only reviews by Claude Opus 5.6 (medium effort): the initial commit, then each
+round of fixes. The third found that some second-round fixes had no test that would fail
+without them; tests were added with the third-round fixes, which were not reviewed again.
+The third reviewer's random-graph checker, updated by the author for the new location rules,
+then agreed with the compiler on 60,000 graphs.
 
 ## Task digests
 
-- kitchen `1a81c72fa91f77bbef3bc18821ae73bd4d241c66205caf25061aef785a8f5091`
+- kitchen `a3803642c2011da3c2c993e6c357ba971af68a6303f4b27e679c4f4a3db7c6ae`
 - workstation `08e6100e6b5203560aee9e6597a05b980ee545618507b669d4b682c5bd25c812`
 - shared aisle `766668fae5fe234ff22b19021915aa8c1af383935c3bf9951afff0295d58189e`
 
