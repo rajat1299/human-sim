@@ -104,7 +104,7 @@ def ranking_terms(trials, predictions):
     Only participants who tried both designs count, so the comparison is paired.
     A missing or abstaining prediction becomes NaN, which counts as misordered: a
     model cannot improve its ranking score by skipping hard trials.
-    Returns (shared participants, trials of design a, trials of design b).
+    Returns (shared participants, trials of design a, trials of design b, cell, a, b).
     """
     cells = {}
     for trial in trials:
@@ -119,20 +119,20 @@ def ranking_terms(trials, predictions):
         cells.setdefault(key, {}).setdefault(trial.design_id, {}).setdefault(
             trial.participant_id, []).append((float(trial.outcome == "completed"), value))
     pairs = []
-    for designs in cells.values():
+    for cell, designs in cells.items():
         names = sorted(designs)
         for i, a in enumerate(names):
             for b in names[i + 1:]:
                 shared = sorted(designs[a].keys() & designs[b].keys())
                 if shared:
-                    pairs.append((shared, designs[a], designs[b]))
+                    pairs.append((shared, designs[a], designs[b], cell, a, b))
     return pairs
 
 
 def discordance(pairs, weights):
     """Fraction of observably different design pairs that the model ties or reverses."""
     terms = []
-    for shared, a, b in pairs:
+    for shared, a, b, *_ in pairs:
         shared = [p for p in shared if weights.get(p, 0)]  # 0 * NaN would leak NaN
         total = sum(weights[p] for p in shared)
         if not total:
@@ -179,7 +179,7 @@ def summarize(trials, predictions):
             # only participants in observably different pairs inform the ranking
             informative = [pair for pair in pairs
                            if discordance([pair], dict.fromkeys(pair[0], 1)) is not None]
-            people = sorted({p for shared, _, _ in informative for p in shared})
+            people = sorted({p for pair in informative for p in pair[0]})
             scored = scorable = len(informative)
             value = discordance(informative, dict.fromkeys(people, 1))
             statistic = lambda w: discordance(informative, w)
@@ -197,19 +197,42 @@ def summarize(trials, predictions):
                 return sum(w.get(p, 0) * sum(v) for p, v in by_person.items()) / n if n else None
 
             value = statistic(dict.fromkeys(people, 1))
-        result[metric] = {"value": value, "scored": scored, "scorable": scorable}
+        result[metric] = summary = {"value": value, "scored": scored, "scorable": scorable}
+        evidence = len(people)  # observations behind the Wilson bound
+        if metric in FALSE_RATES and scorable:
+            # For the bound an undecided trial is an error, so abstaining is never better
+            # than being wrong. Set even when nothing was decided, for the group gate.
+            worst_by_person = {}
+            for person, row in rows:
+                if metric in row:
+                    worst_by_person.setdefault(person, []).append(
+                        1.0 if row[metric] is None else row[metric])
+            summary["worst_case"] = worst = (
+                sum(map(sum, worst_by_person.values())) / scorable)
+        else:
+            worst = value
         if value is None:
             continue
-        worst = value
-        if metric in FALSE_RATES:  # every trial the model would not decide counts as an error
-            errors = sum(map(sum, by_person.values()))
-            worst = (errors + scorable - scored) / scorable
-            result[metric]["worst_case"] = worst
-        bounds = interval(people, statistic)
+        summary["participants"] = len(people)
+        if metric in FALSE_RATES:
+            bound_people, evidence = sorted(worst_by_person), len(worst_by_person)
+
+            def statistic(w, by_person=worst_by_person):
+                n = sum(w.get(p, 0) * len(v) for p, v in by_person.items())
+                return sum(w.get(p, 0) * sum(v) for p, v in by_person.items()) / n if n else None
+        else:
+            bound_people = people
+        if metric == "design_ranking_discordance":
+            # Pairs sharing a design are not independent, and each needs its own people.
+            designs = {}
+            for _, _, _, cell, x, y in informative:
+                designs.setdefault(cell, set()).update((x, y))
+            summary["participants"] = min(len(pair[0]) for pair in informative)
+            evidence = min(summary["participants"], sum(len(d) - 1 for d in designs.values()))
+        bounds = interval(bound_people, statistic)
         if bounds and metric in BOUNDED:
-            # ranking is scored per design pair, so few pairs must not look like much evidence
-            bounds[1] = max(bounds[1], wilson_upper(worst, min(len(people), scored)))
-        result[metric] |= {"participants": len(people), "interval_95": bounds}
+            bounds[1] = max(bounds[1], wilson_upper(worst, evidence))
+        summary["interval_95"] = bounds
     return result
 
 
@@ -273,11 +296,14 @@ def reconcile(data, ledger):
     for line in log.read_text().splitlines() if log.exists() else []:
         entry = json.loads(line)
         if entry["op"] == "import":
-            expected[entry["file"]] = entry["sha256"]
+            expected[entry["trial_id"]] = entry["sha256"]
         else:
-            expected.pop(entry["file"], None)
+            expected.pop(entry["trial_id"], None)
             deleted += 1
-    present = {p.name: digest(p) for p in Path(data).glob("trials/*.json")}
+    paths = list(Path(data).glob("trials/*.json"))
+    present = {p.stem.split("__", 1)[-1]: digest(p) for p in paths}
+    if len(present) != len(paths):
+        raise ValueError("data does not match the import ledger: a trial id appears twice")
     if present != expected:
         differing = sorted(k for k in present.keys() | expected.keys() if present.get(k) != expected.get(k))
         raise ValueError(f"data does not match the import ledger: {differing}")

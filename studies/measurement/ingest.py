@@ -160,7 +160,7 @@ def import_export(export, registration_path, consents_path, out, ledger):
         raise ValueError(f"duplicate trial_id {trial.trial_id}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(trial.model_dump_json())
-    log_data(ledger, op="import", file=target.name, sha256=digest(target))
+    log_data(ledger, op="import", trial_id=trial.trial_id, sha256=digest(target))
     return target
 
 
@@ -180,7 +180,7 @@ def delete_participant(out, ledger, participant):
     if (out / "reports").exists():
         shutil.rmtree(out / "reports")  # raises on a symlink or a permission problem
     for path in paths:
-        log_data(ledger, op="delete", file=path.name, sha256=digest(path))
+        log_data(ledger, op="delete", trial_id=path.stem.split("__", 1)[1], sha256=digest(path))
         path.unlink()
     return len(paths)
 

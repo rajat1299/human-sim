@@ -95,17 +95,21 @@ Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
   abandonments are excluded because not completing does not prove impossibility; they
   count in strategy log loss and calibration.
 - False infeasible: predicted fail, participant completed.
-- Both false rates are reported over trials the model decided (pass or fail). For
-  eligibility every undecided or missing trial counts as an error (`worst_case`), so
-  abstaining cannot help.
+- Both false rates are reported over trials the model decided (pass or fail). For the
+  interval every undecided or missing trial counts as an error (`worst_case`), so
+  abstaining is never better than being wrong.
 - Every other metric is eligible only if the model covered every trial that could inform it,
   so eligible values of different models are over identical trials.
 - Intervals are bootstrap over participants. For metrics between 0 and 1 the upper end is
-  at least the Wilson bound with one observation per participant (for design ranking, per
-  participant or per design pair, whichever is fewer).
+  at least the Wilson bound with one observation per participant. For design ranking the
+  observations are the independent comparisons (designs minus one in each layout, task and
+  policy) and `min_participants` applies to every design pair, so a study with few designs
+  cannot establish a ranking.
 - A metric is eligible only if the data is measured, it has a predeclared budget, enough
   participants, the upper end of the interval is inside the budget, and no reported group
-  is outside it, on its bound or on its point estimate. Trials outside the validated domain
+  is outside it. A group is judged on its bound when it has enough participants for one and
+  always on its point estimate (`worst_case` for the false rates); a small group whose
+  bound alone exceeds the budget does not block. Trials outside the validated domain
   do not count. Groups under five participants are suppressed. Each metric lists the groups
   it could not assess, and can be eligible while that list is not empty: read it.
 - The data must match the import ledger. Every run is logged; a second look at the locked

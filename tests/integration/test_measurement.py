@@ -274,11 +274,88 @@ def test_one_design_pair_is_little_evidence(tmp_path):
     assert metric["value"] == 0 and metric["status"] == "outside_error_budget"
 
 
-def test_copied_trial_files_are_refused(tmp_path):
+def false_feasible(study, verdicts):
+    return linked_arm(study, verdicts)["metrics"]["false_feasible_rate"]
+
+
+def test_group_the_model_skips_entirely_still_blocks(tmp_path):
+    study = Study(tmp_path, source="measured",
+                  error_budgets=[budget("false_feasible_rate", 0.7)])
+    trials(study, ["failed"] * 12, band=lambda i: "x" if i > 5 else "y")
+    verdicts = {f"t{i}": "unknown" if i <= 5 else "fail" for i in range(1, 13)}
+    metric = false_feasible(study, verdicts)
+    assert metric["value"] == 0
+    assert metric["status"] != "eligible"
+    assert metric.get("failing_groups", ["band=y"]) == ["band=y"]
+
+
+def test_abstaining_is_never_better_than_being_wrong(tmp_path):
+    study = Study(tmp_path, source="measured", error_budgets=[budget("false_feasible_rate", 0.5)])
+    for i in range(1, 41):
+        study.add(f"a{i}", "p001", outcome="failed")
+    for i in range(2, 11):
+        study.add(f"b{i}", f"p{i:03}", outcome="failed")
+    right = {f"a{i}": "fail" for i in range(1, 41)} | {f"b{i}": "fail" for i in range(2, 11)}
+    wrong = false_feasible(study, right | dict.fromkeys(("b2", "b3", "b4"), "pass"))
+    skipped = false_feasible(study, right | dict.fromkeys(("b2", "b3", "b4"), "unknown"))
+    assert wrong["status"] == skipped["status"] == "outside_error_budget"
+    assert skipped["interval_95"][1] == wrong["interval_95"][1]
+
+
+@pytest.mark.parametrize("designs, people, min_participants, status", [
+    (2, 12, 2, "outside_error_budget"),  # one comparison
+    (5, 12, 2, "outside_error_budget"),  # ten overlapping pairs are four comparisons
+    (9, 12, 2, "eligible"),
+    (9, 12, 13, "insufficient_sample"),
+])
+def test_ranking_evidence_is_independent_comparisons(tmp_path, monkeypatch, designs, people,
+                                                     min_participants, status):
+    monkeypatch.setattr(ev, "BOOTSTRAP_DRAWS", 50)  # only the Wilson bound matters here
+    study = Study(tmp_path, source="measured", error_budgets=[
+        budget("design_ranking_discordance", 0.35, min_participants)])
+    verdicts = {}
+    for p in range(1, people + 1):
+        for d in range(designs):
+            # design d is completed by the participants numbered above d
+            done = p > d
+            study.add(f"t{p}-{d}", f"p{p:03}", f"design{d}", "completed" if done else "failed")
+            verdicts[f"t{p}-{d}"] = "pass" if done else "fail"
+    path = study.predict(verdicts)
+    predictions = json.loads(path.read_text())
+    for item in predictions:  # predicted completion falls with the design number, as observed
+        item["p_completion"] = 1 - int(item["trial_id"].split("-")[1]) / designs
+    path.write_text(json.dumps(predictions))
+    metric = study.run(path)["models"]["linked_arm"]["metrics"]["design_ranking_discordance"]
+    assert (metric["value"], metric["status"]) == (0, status)
+
+
+def test_ledger_holds_no_pseudonym(tmp_path):
+    study = Study(tmp_path)
+    study.add("t1", "p001")
+    delete_participant(study.data, study.ledger, "p001")
+    assert "p001" not in (study.ledger / "data.jsonl").read_text()
+
+
+def test_failed_report_removal_keeps_trials_so_it_can_be_rerun(tmp_path):
+    study = Study(tmp_path)
+    path = study.add("t1", "p001")
+    (tmp_path / "elsewhere").mkdir()
+    (study.data / "reports").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        delete_participant(study.data, study.ledger, "p001")
+    assert path.exists()
+
+
+@pytest.mark.parametrize("name, message", [("p002__t1.json", "does not match its record"),
+                                           (None, "appears twice")])
+def test_renamed_or_copied_trial_files_are_refused(tmp_path, name, message):
     study = Study(tmp_path)
     path = study.add("t1")
-    path.with_name("p002__t1.json").write_text(path.read_text())
-    with pytest.raises(ValueError, match="ledger"):
+    if name:
+        path.rename(path.with_name(name))
+    else:
+        path.with_name("p002__t1.json").write_text(path.read_text())
+    with pytest.raises(ValueError, match=message):
         study.run()
 
 

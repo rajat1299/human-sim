@@ -1,4 +1,4 @@
-"""Cross-team checks through the installed `hs` command and the recorded bundles.
+"""Cross-team checks through the `hs` entry function (cli.main:main) and the recorded bundles.
 
 PROXY LEVEL ONLY. Codex's engine here is translating spheres, a planar two-link arm and an
 experiment ledger with no solver. A pass in this file does not satisfy any criterion in
@@ -15,6 +15,7 @@ import pytest
 from engine.motion import plan
 from engine.motion.examples import scenarios
 from engine.verify import verify
+from runtime.execution import save, serialize
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs/human-sim"
@@ -87,6 +88,15 @@ def test_recorded_runs_verify_and_replay_without_the_planner(tmp_path):
     cli(tmp_path, "scenario", "step", "--output", "run")
     assert cli(tmp_path, "verify", "run", block=["engine.motion"])["verified_witnesses"] == 1
     assert cli(tmp_path, "replay", "run", block=["engine.motion"])["outcomes"][0]["status"] == "pass"
+
+
+def test_verify_rejects_a_forged_pass(tmp_path):
+    """A blocked run relabelled as a pass, with every digest and record recomputed."""
+    cli(tmp_path, "scenario", "blocked", "--output", "run")
+    forged = bundle(tmp_path / "run")
+    forged["outcomes"][0].update(status="pass", reason="pass")
+    save(tmp_path / "forged", serialize(forged))
+    assert "missing witness" in cli(tmp_path, "verify", "forged", ok=False)
 
 
 def test_experiment_without_a_scene_is_unknown_never_pass(tmp_path):
