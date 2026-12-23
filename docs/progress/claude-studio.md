@@ -1,6 +1,6 @@
 # Claude studio evidence
 
-Owns studio/, reports/ and tests/browser/. Code commit 8f9afc9, based on
+Owns studio/, reports/ and tests/browser/. Code commit 473451a, based on
 main 8dfa3fa. It runs only together with codex/engine 3f460b6. Paired analysis also needs
 `claude/project-thread-4zq6l4` at fa3f4af (PR #2); without it the studio runs and omits those
 figures.
@@ -16,9 +16,9 @@ Requests to Codex, with failing examples: [schema-requests.md](../../reports/sch
 
 | Suite | With 3f460b6 | With 3f460b6 and fa3f4af |
 | --- | --- | --- |
-| `pytest tests/browser` (adapters, exports, server, api round trip) | 35 passed, 1 skipped (needs PR #2) | all passed |
-| `tests/browser: npm test` (Chromium) | 39 passed | 39 passed |
-| `pytest` on the whole merged repository | 149 passed, 7 skipped | 232 passed, 6 skipped, 1 expected failure (PR #2's) |
+| `pytest tests/browser` (adapters, exports, server, api round trip) | 42 passed, 1 skipped (needs PR #2) | all passed |
+| `tests/browser: npm test` (Chromium) | 39 passed, 1 skipped (needs PR #2) | 40 passed |
+| `pytest` on the whole merged repository | 156 passed, 7 skipped | 239 passed, 6 skipped, 1 expected failure (PR #2's) |
 | `npm run check` in studio/ | clean | clean |
 
 `oracle.py | diff expected.json` matched when the studio was first built.
@@ -39,19 +39,20 @@ The connection to PR #2, written after that:
 2. 1 serious: an unresolved verdict was replaced by "none could be lost".
 3. 1 serious: a real loss was rounded to 0.000 beside a recommendation.
 
-**The loop was stopped here, as the coordinator set it, without a clean review.** The third
-round's findings are fixed and tested; no reviewer has checked those fixes. What kept
-recurring: the studio condenses a loosely typed search result into short wording, and each
-time a qualifier was lost or softened. Treat the search record panel as the least proven part.
-A typed record from design/ would remove most of that guesswork.
+The loop was stopped there. The cause was the studio's own summaries of the design records, so
+they were removed: each record is now shown field by field under its own names, and the
+studio no longer checks whether a recommendation in a file is supported. One more review of
+that view found 1 serious problem (deep values pushed out of view), 4 medium and 3 smaller.
+**The fixes for that review are not re-reviewed**, and neither are those for the third studio
+review above.
 
 Still open:
 
 - The 3D camera is framed from the first trial shown.
 - A run loaded from a file may claim a pass with a margin far past the limit. It is shown
   with that margin and marked unverified, not rejected.
-- A hand-edited search record can still hold contradictions, such as a held-out verdict that
-  disagrees with its own figures.
+- A search record file is shown as written, including one that contradicts itself.
+- A record's names that look like whole numbers are listed first, in number order.
 - `/bundle.json` and `/checks.csv` on the server always serve the run it started with.
 
 ## Reproduce
@@ -85,8 +86,8 @@ merged; the screenshots are from commit d8cf9d0, before the third review.
 | 3D cutaway, plan, eye view | Implemented and tested | Boxes, spheres, capsules, meshes and a planar arm. No human surface exists to show. |
 | Timeline and replay | Implemented and tested | Synthetic motion only. Poses are interpolated between stored samples. Violation times are the engine's recorded times, not first contact. |
 | Evidence inspector | Implemented and tested | Numbers name their check and source. The run records no engine version. Body measurements and descriptive angles name a source but no check. |
-| Paired comparison | Implemented and tested | Counts per check or outcome, refusal to pair unpaired runs, bounds from the runtime. With PR #2, its verdict, lost and gained shares, worst group and sampling interval. |
-| Design search record | Implemented and tested on fixture evaluators only | `--design` shows a `design.optimize` result as that file's claim. Nothing ties it to the run shown. No real simulation has produced one. |
+| Paired comparison | Implemented and tested | Counts per check or outcome, refusal to pair unpaired runs, bounds from the runtime. With PR #2, its whole record is listed below the comparison. |
+| Design records | Implemented and tested | Every field of the paired analysis and of a `--design` file, on the page and in the offline report, not in the CSV. Search records have come from fixture evaluators only. |
 | Draft authoring | Implemented and tested | Design edits, identities, seed and raw JSON, validated by the contract. A draft run on the service returns only unknown results. |
 | Offline report and CSV | Implemented and tested | One HTML file that makes no network requests. |
 | Accessibility | Implemented and tested, partly | axe-core reports no violations and keyboard paths are tested. Nobody has tried it with a screen reader. |
