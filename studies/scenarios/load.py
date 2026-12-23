@@ -29,10 +29,21 @@ TASK_REQUIRES = ("scene", "capabilities", "contact_materials", "task_tolerances"
 AVAILABLE = {"resolved", "provisional"}  # a fixture is a stand-in, so it is not
 # measured facts an invariant needs from the scene, as world/ names them when unresolved
 SCENE_FACTS = {
+    "allowed_contacts_only": ("geometry",),
+    "support_valid": ("geometry",),
+    "no_interpersonal_contact": ("geometry",),
     "spill_screen_passed": ("flow_m3_s",),
     "no_drops": ("mass_kg", "friction"),
     "within_capacity": ("mass_kg",),
 }
+# assembly checks an invariant rests on: undecided means it cannot be judged either
+SCENE_CHECKS = {
+    "allowed_contacts_only": ("intersecting_solids",),
+    "support_valid": ("intersecting_solids", "supported"),
+    "no_interpersonal_contact": ("intersecting_solids",),
+}
+LIFTS = ("grasp_and_remove", "transport", "place", "handoff")
+QUOTAS = ("preserve_storage", "clear_opening")  # world.kitchen_constraints
 # names the optimiser is expected to implement; a typo here must not pass silently
 CONSTRAINTS = {"valid_assembly", "preserve_storage", "clear_opening", "fixed_structure",
                "within_budget"}
@@ -88,17 +99,33 @@ class Scenario:
             return {}
         absent = {k for k, r in self.requirements.items() if r["status"] not in AVAILABLE}
         moved = {s.target for s in self.task.steps if s.op in ("open", "close")}
+        nodes = {n.id: n for n in self.scene.scene.nodes}
+        # an importer need not list what it lacks, so also ask what the task will touch
+        touched = [s.target for s in self.task.steps if s.op in LIFTS]
+        poured = [s.via for s in self.task.steps if s.op == "fill_and_stop"]
+        lacking = [(thing, fact)
+                   for things, facts in ((touched, ("mass_kg", "friction")), (poured, ("flow_m3_s",)))
+                   for thing in things for fact in facts if fact not in nodes[thing].parameters]
+        unjointed = moved - {j.child for j in self.scene.scene.joints}
+        unsure = {check for found in self.unchecked_assembly.values() for check in found}
         found = {}
         for name in self.task.invariants:
+            facts = SCENE_FACTS.get(name, ())
             why = sorted(absent & set(INVARIANTS[name]))
             why += [f"scene:{u.node}.{u.fact}" for u in self.scene.unresolved
-                    if u.fact in SCENE_FACTS.get(name, ())
+                    if u.fact in facts
                     # a door or guard the task moves needs its hinge to judge the effort
                     or (name == "within_capacity" and u.node in moved
                         # "<joint>.<fact>" from world/ scenes, "hinge_*" from imported ones
                         and ("." in u.fact or u.fact.startswith("hinge_")))]
+            why += [f"scene:{thing}.{fact}" for thing, fact in lacking if fact in facts]
+            if name == "within_capacity":
+                why += [f"scene:{thing}.joint" for thing in sorted(unjointed)]
+            if "geometry" in facts:
+                why += [f"scene:{element}.geometry" for element in self.scene.missing_elements]
+            why += [f"check:{c}" for c in SCENE_CHECKS.get(name, ()) if c in unsure]
             if why:
-                found[name] = why
+                found[name] = list(dict.fromkeys(why))
         return found
 
     @property
@@ -166,18 +193,14 @@ def load(path, registry=REGISTRY) -> Scenario:
     unchecked, warnings = {}, {}
     if source := entry(scene_ref).world:
         overrides = entry(scene_ref).overrides
-        for name, value in overrides.items():
-            if (name.endswith(".mass_kg") and value <= 0) or (name.endswith(".friction") and value < 0):
-                raise ScenarioError(f"{spec.id}: {name} cannot be {value}")
         try:
             scene = world.compile_scene(source, overrides)
-            _check_initial_supports(spec, scene)
-            listed = experiment.search.constraints if experiment else ()
-            unchecked["(scene)"], warnings["(scene)"] = _assembly(spec.id, "base scene", scene, listed)
-        except ScenarioError:
-            raise
         except Exception as error:  # importers raise their own types, so wrap them all
-            raise ScenarioError(f"{spec.id}: cannot build {source}: {error}") from None
+            raise ScenarioError(f"{spec.id}: cannot build {source}: {error}") from error
+        _check_measurements(spec.id, scene)
+        _check_initial_supports(spec, scene)
+        listed = experiment.search.constraints if experiment else ()
+        unchecked["(scene)"], warnings["(scene)"] = _assembly(spec.id, "base scene", scene, listed)
         if experiment:
             built = _validate(experiment, scene, source, overrides)
             unchecked.update({name: found[0] for name, found in built.items()})
@@ -203,6 +226,15 @@ def load(path, registry=REGISTRY) -> Scenario:
     return Scenario(spec, scene, task, requirements, tolerances, unchecked, warnings)
 
 
+def _check_measurements(scenario_id, scene):
+    """A mass or friction that cannot be true must not count as supplied."""
+    for node in scene.scene.nodes:
+        for name, least in (("mass_kg", math.ulp(0)), ("friction", 0)):
+            value = node.parameters.get(name)
+            if value is not None and not (type(value) in (int, float) and least <= value < math.inf):
+                raise ScenarioError(f"{scenario_id}: {node.id}.{name} cannot be {value!r}")
+
+
 def _check_initial_supports(spec, scene):
     """An authored starting support must not contradict what the scene rests it on."""
     nodes = {n.id: n for n in scene.scene.nodes}
@@ -221,17 +253,26 @@ def _assembly(scenario_id, what, scene, listed):
     """world/ owns the assembly rules. A failed geometry check raises. Its kitchen
     constraints rest on assumed quotas, so they raise only if the study lists them.
     Returns (checks it could not decide, assumed limits missed)."""
-    checks = world.validate(scene)
+    judged = ()
+    try:
+        checks = world.validate(scene)
+        if {"wall_cabinet", "shelf", "cup"} <= {n.id for n in scene.scene.nodes}:
+            try:
+                judged = world.kitchen_constraints(scene)
+            except KeyError:  # a foreign scene may lack the parametric kitchen's dimensions
+                pass
+    except Exception as error:
+        raise ScenarioError(f"{scenario_id}: cannot check {what}: {error}") from error
     failed = [c for c in checks if c.status == "fail"]
     missed = []
-    if {"wall_cabinet", "shelf", "cup"} <= {n.id for n in scene.scene.nodes}:
-        for check in world.kitchen_constraints(scene):
-            if check.status == "fail":
-                (failed if check.name in listed else missed).append(check)
+    for check in judged:
+        if check.status == "fail":
+            (failed if check.name in listed else missed).append(check)
     if failed:
         why = "; ".join(f"{c.name} ({c.detail})" for c in failed)
         raise ScenarioError(f"{scenario_id}: {what} cannot be assembled: {why}")
-    return ([c.name for c in checks if c.status == "unknown"],
+    unjudged = set(listed) & set(QUOTAS) - {c.name for c in judged}
+    return ([c.name for c in checks if c.status == "unknown"] + sorted(unjudged),
             [f"{c.name}: {c.detail}" for c in missed])
 
 
@@ -260,12 +301,14 @@ def _validate(experiment, scene, source, base):
         if overrides:
             try:
                 candidate = world.compile_scene(source, {**base, **overrides})
+            except Exception as error:
+                problems.append(f"design {design.id} cannot be built: {error}")
+                continue
+            try:
                 built[design.id] = _assembly(experiment.id, f"design {design.id}", candidate,
                                              search.constraints)
             except ScenarioError as error:
                 problems.append(str(error))
-            except Exception as error:
-                problems.append(f"design {design.id} cannot be built: {error}")
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))
     return built

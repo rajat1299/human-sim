@@ -176,7 +176,7 @@ def test_the_hand_clearance_quota_can_be_listed(tmp_path):
         tight(data)
         data["search"]["constraints"].append("clear_opening")
 
-    with pytest.raises(ScenarioError, match="clear_opening"):
+    with pytest.raises(ScenarioError, match="cannot be assembled: clear_opening"):
         load(variant(tmp_path, listed))
 
 
@@ -204,6 +204,51 @@ def test_an_importer_error_reaches_the_caller_as_a_scenario_error(monkeypatch):
     monkeypatch.setattr(world, "compile_scene", broken)
     with pytest.raises(ScenarioError, match="cannot build"):
         load(KITCHEN)
+
+
+def test_a_design_an_importer_cannot_build_raises_scenario_error(tmp_path, monkeypatch):
+    build = world.compile_scene
+
+    def broken_design(source, overrides=None):
+        if overrides:
+            raise IndexError("missing node")
+        return build(source, overrides)
+
+    monkeypatch.setattr(world, "compile_scene", broken_design)
+    with pytest.raises(ScenarioError, match="design lower cannot be built: missing node"):
+        load(KITCHEN)
+
+
+def test_the_handoff_lift_needs_the_parcel_mass():
+    assert "scene:parcel.mass_kg" in load(HANDOFF).blocked["within_capacity"]
+
+
+def test_what_the_task_touches_is_needed_even_if_the_scene_lists_nothing():
+    scenario = load(KITCHEN)
+    bare = scenario.scene.scene.model_copy(update={"joints": ()})
+    silent = scenario.scene.model_copy(update={"unresolved": (), "scene": bare})
+    blocked = replace(scenario, scene=silent).blocked
+    assert "scene:cup.mass_kg" in blocked["within_capacity"]
+    assert "scene:door.joint" in blocked["within_capacity"]
+    assert "scene:cup.friction" in blocked["no_drops"]
+    assert "scene:faucet.flow_m3_s" in blocked["spill_screen_passed"]
+
+
+def test_missing_geometry_and_undecided_checks_block():
+    scenario = load(KITCHEN)
+    holed = scenario.scene.model_copy(update={"missing_elements": ("opening",)})
+    assert "scene:opening.geometry" in replace(scenario, scene=holed).blocked["allowed_contacts_only"]
+    unsure = replace(scenario, unchecked_assembly={"(scene)": ["supported"]}).blocked
+    assert "check:supported" in unsure["support_valid"]
+    assert "allowed_contacts_only" not in unsure
+
+
+def test_a_quota_that_cannot_be_judged_is_listed_as_unchecked(tmp_path):
+    data = json.loads(LOADING.read_text())
+    data["search"]["constraints"].append("clear_opening")
+    path = tmp_path / "experiment.json"
+    path.write_text(json.dumps(data))
+    assert "clear_opening" in load(path).report()["unchecked_assembly"]["(scene)"]
 
 
 def test_an_unbuildable_base_scene_raises(tmp_path):
@@ -337,3 +382,11 @@ def test_command_line_report():
     out = subprocess.run([sys.executable, "-W", "error", "-m", "studies.scenarios.load", str(KITCHEN)],
                          cwd=ROOT, capture_output=True, text=True, check=True).stdout
     assert json.loads(out)["id"] == "kitchen-retrieve-fill-serve"
+
+
+def test_a_foreign_kitchen_without_quota_dimensions_still_loads(monkeypatch):
+    def unmeasurable(scene):
+        raise KeyError("width")
+
+    monkeypatch.setattr(world, "kitchen_constraints", unmeasurable)
+    assert "preserve_storage" in load(KITCHEN).unchecked_assembly["(scene)"]
