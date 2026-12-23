@@ -371,3 +371,22 @@ def test_lid_left_hanging_by_its_edge_is_not_accepted(tmp_path, shift):
 
     report = accepted_or_not(tmp_path, build, {"cup.rest_x": shift}, ["table", "cup"])
     assert report.status == "unverified", report
+
+
+def test_ladle_that_would_tip_off_the_moved_cup_is_not_accepted(tmp_path):
+    """Before the edit its steadiness cannot be proven; after it, it provably tips."""
+    pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"table": block(m, "table", (0, 0, 0), (1, 1, 0.5)),
+                 "cup": block(m, "cup", (0.4, 0.4, 0.5), (0.06, 0.06, 0.1))}
+        m.element("IfcSlab", "floor", m.place((-1, -1, -0.1)), m.shape(m.box((3, 3, 0.1))))
+        bowl, handle = m.box((0.05, 0.05, 0.02)), m.box((0.15, 0.01, 0.01))
+        handle.Position = m.axes((0.05, 0.02, 0.01))
+        shape = m.shape(bowl)
+        shape.Representations[0].Items = [bowl, handle]
+        m.element("IfcFurniture", "ladle", m.place((0.4, 0.4, 0.6)), shape)
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"cup.rest_x": -0.02}, ["table", "cup"])
+    assert report.status == "unverified", report

@@ -90,7 +90,8 @@ def _compare(expected, actual):
 
 
 def _holding(cs):
-    """(what holds what, nodes whose steadiness cannot be proven, neighbours by node).
+    """(what holds what, nodes whose steadiness cannot be proven, nodes proven not steady,
+    neighbours by node).
 
     The first holds ("touches", a, b) for any contact, ("on", a, b) when a's flat
     underside lies on b, and ("is", a, "steady") when a is proven to rest steadily.
@@ -103,14 +104,16 @@ def _holding(cs):
         near.setdefault(b, set()).add(a)
         out |= {("on", u, v) for u, v in ((a, b), (b, a))
                 if contact_points(surfaces[u], [surfaces[v]])}
-    unsure = set()
+    unsure, tipping = set(), set()
     for node_id, others in near.items():
         steady = stands(surfaces[node_id], [surfaces[n] for n in sorted(others)])
         if steady:
             out.add(("is", node_id, "steady"))
         elif steady is None:
             unsure.add(node_id)
-    return out, unsure, near
+        else:
+            tipping.add(node_id)
+    return out, unsure, tipping, near
 
 
 # facts that change geometry or motion; masses and friction do not affect these checks
@@ -126,14 +129,15 @@ def _constraints(base, candidate, kitchen):
                       detail="; ".join(f"{c.name}: {c.detail}" for c in problems) or "ok")]
     if kitchen:
         out += builders.kitchen_constraints(candidate)
-    (before, _, near), (after, unsure, _) = _holding(base), _holding(candidate)
+    (before, _, tipped, near), (after, unsure, tipping, _) = _holding(base), _holding(candidate)
     lost = sorted(f"{a} {how} {b}" for how, a, b in before - after)
     changed = _changed_nodes(base, candidate)
     problems = [f"no longer true: {'; '.join(lost)}"] if lost else []
     # only things that rest, or that say nothing about what holds them, need this proof
     loose = {n.id for n in candidate.scene.nodes if "structural" not in n.roles
              and ("rests" in n.roles or not n.dependencies)}
-    problems += [f"cannot prove {n} is still steady" for n in sorted(unsure & loose)
+    doubtful = unsure | (tipping - tipped)  # "cannot tell" may have become "falls"
+    problems += [f"cannot prove {n} is still steady" for n in sorted(doubtful & loose)
                  if changed & {n, *near.get(n, ())}]
     out.append(Constraint(name="support_contacts", status="unknown" if problems else "pass",
                           detail="; ".join(problems) or "ok"))

@@ -157,12 +157,11 @@ def test_old_and_new_support_rules_on_generated_layouts():
         # nothing declared to hold it: old said unknown, but nothing is under it at all
         ("edge", "new right", "old unknown"), ("neighbours", "new right", "old unknown"),
         ("wall", "new right", "old unknown"), ("corner", "new right", "old unknown"),
-        ("slats", "new right", "old unknown"), ("floating", "new right", "old unknown"),
+        ("floating", "new right", "old unknown"),
         ("handle", "new right", "old unknown"), ("mallet", "new right", "old unknown"),
         # the old rule judged the middle of the bounding box, which a handle or a head
         # moves away from the weight: new answers only when both agree
         ("handle", "new unknown", "old pass"), ("handle", "new unknown", "old fail"),
         ("mallet", "new unknown", "old pass"), ("mallet", "new unknown", "old fail"),
-        ("handle", "new unknown", "old unknown"), ("mallet", "new unknown", "old unknown"),
     }
-    assert set(differ) <= explained, set(differ) - explained
+    assert set(differ) == explained, set(differ) ^ explained

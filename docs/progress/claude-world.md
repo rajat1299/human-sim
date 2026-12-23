@@ -4,7 +4,7 @@ Owner paths: `world/`, `assets/scenes/`. Date: 2026-12-23.
 
 ## Commit and dependency
 
-Code at `587d4ff` on `claude/project-thread-tu4yiv`, built on `codex/engine` `3f460b6`.
+Code at `01c4c95` on `claude/project-thread-tu4yiv`, built on `codex/engine` `3f460b6`.
 
 ## Affected contracts
 
@@ -32,37 +32,58 @@ in the parent frame; `Node.local` is the pose at joint value 0; `Node.parameters
 
 ## Known wrong answers (open)
 
-Review round 5 found S1 to S3 on `587d4ff`, and each was rerun by the author. All three were
-introduced by the support rebuild in that commit, and in several of these cases the older
-`b0ce6c6` answered `fail` or `unknown` correctly. Do not rely on `supported` or on accepted
-patches until they are fixed.
+Left from the review of the support code on `6e6712f`. None was graded serious there, and none
+is fixed.
 
-| id | input | wrong answer | narrow fix |
+| check says | input |
+|---|---|
+| `fail` | an object wedged in a taper (a cup inside a wider tumbler, touching only the walls); new in `6e6712f` |
+| `fail` | an object hung by a lip thinner than 2 mm; a board held down from above (a weight, a slot) |
+| `pass` | a tray with a tall load on its overhanging end (loads on top are ignored) |
+| `pass` | an object balanced on a pipe or ball |
+| `pass` | a board on a trestle that declares no support and floats; a shelf held only by a cup touching a wall |
+| `pass` | a centre of mass exactly on an edge; two stacked sheets 1 mm thick past a table edge |
+| varies | a tilted object: `unknown` or `fail` depending on how finely its underside is meshed |
+
+`validate` checks steadiness only for objects with the `rests` role, so a lid without it that
+already tips in the source file is not reported. A patch loses `accepted` only when an edit
+takes a proof of steadiness away or may have turned doubt into a fall.
+
+Outside the support check, from earlier rounds: a sealed cavity still reads solid when a glTF
+splits inside and outside by material; an inward-wound solid core reads as hollow; an opening
+with two body representations, a missing face, or a `Clearance` shape listed first is cut wrongly
+without being reported; a `Reference`-only opening marks its wall missing although it was cut;
+furniture 3 mm above the floor is `unknown`; moving a shelf that another is placed against is
+rejected on derived parameters; a georeferenced file is rejected if the edit moves the lowest
+point past a whole metre; `mass_kg` accepts negative or non-numeric values; `validate` is
+quadratic in triangles (two 1152-triangle concave meshes take 11 s).
+
+## Old and new support rules
+
+`world/tests/test_support.py` runs the `b0ce6c6` rule and the current `stands` on 4,000
+generated layouts whose answer is known in closed form. The new rule gave no wrong answer (also
+on four other seeds). They differ on 1,790:
+
+| new | old | layouts | why |
 |---|---|---|---|
-| S1 | a lid, saucer or spoon on a cup; edit `cup.rest_x` | patch `accepted` with the lid held by a few mm of its edge | `world/patch.py` `_holding`: also compare `stands` before and after |
-| S2 | two touching cups past a table edge, a parcel against a side panel, a cup floating in a corner | `supported: pass` (side and bottom faces count as support) | `world/scene.py` `contact_points`: only upward-facing triangles |
-| S3 | a pan or long-handled measuring cup in the middle of a table | `supported: fail` "overhangs", so patches on the scene are rejected | `world/scene.py` `stands`: use the volume centroid, `unknown` when unsure |
+| right | unknown | 1,377 | nothing was declared to hold the object, so the old rule did not look; nothing is under it |
+| right | pass | 137 | something lay under the middle of the box, but a long part put the weight outside the object's own contact |
+| right | fail | 127 | the object bridged two slats and the middle was over the gap |
+| unknown | pass or fail | 149 | weight and box middle fall on different sides of the edge, so it depends on the material |
 
-Smaller ones from round 5: a sealed cavity still reads solid when a glTF splits inside and
-outside by material; an inward-wound solid core now reads as hollow; an opening with two body
-representations, a missing face, or a `Clearance` shape listed first is cut wrongly without
-being reported; a `Reference`-only opening marks its wall missing although it was cut; furniture
-3 mm above the floor is `unknown`; a floating shelf passes if the cup on it touches a wall; a
-jar hanging by its rim is `fail`. From round 4, still open: moving a shelf that another is placed
-against is rejected on derived parameters; a georeferenced file is rejected if the edit moves
-the lowest point past a whole metre; `mass_kg` accepts negative or non-numeric values;
-`validate` is quadratic in triangles (two 1152-triangle concave meshes take 11 s).
+The layouts are boxes on flat tops at one height. They do not include the cases in the table
+above. `validate` reports an object with no declared support and nothing under it as `unknown`
+rather than using `stands`' `False`.
 
 ## Tests run
 
 | command | result |
 |---|---|
-| `uv run --no-sync python -m pytest tests world` | 272 passed, 6 skipped, 1 warning |
+| `uv run --no-sync python -m pytest tests world` | 281 passed, 6 skipped, 1 warning |
 | `./ci/check.sh` | 114 passed, 6 skipped. It does not collect `world/tests` |
 | `python3 docs/human-sim/oracle.py` | matches `expected.json` |
 
-The 6 skips are Codex tests that need GNM weights or mujoco. `world/tests` alone holds 158 tests.
-They do not cover S1 to S3. Environment: Python 3.13.18, numpy 2.5.5, pydantic 2.14.4,
+The 6 skips are Codex tests that need GNM weights or mujoco. `world/tests` alone holds 167 tests. Environment: Python 3.13.18, numpy 2.5.5, pydantic 2.14.4,
 ifcopenshell 0.9.0.post1. Python 3.12, which Codex's log uses, was not run. Python 3.11.18 was
 last run at 104 world tests, not at this commit.
 
@@ -70,18 +91,19 @@ IFC tests need `uv pip install -r world/requirements-ifc.txt`; without it they s
 
 ## Review
 
-Five read-only passes by an Opus 5.6 subagent.
+Six read-only passes by an Opus 5.6 subagent.
 
 | round | reviewed | serious findings | fixed in |
 |---|---|---|---|
 | 1 | `d78e497` | 5 blockers, 15 should-fix | `b7f9a66` |
 | 2 | `b7f9a66` | 4 blockers | `d44f883` |
 | 3 | `d44f883` | 7 | `beb8f42` |
-| 4 | `b0ce6c6` | 5 | `587d4ff`, by rebuilding support, IFC completeness and cavity handling |
-| 5 | `587d4ff` | 3 (S1 to S3 above), all in the support rebuild | open |
+| 4 | `b0ce6c6` | 5 | `587d4ff`, rebuilding support, IFC completeness and cavity handling |
+| 5 | `587d4ff` | 3, all in the support rebuild | `6e6712f` |
+| 6 | `6e6712f`, support code only | 1: a patch accepted when an object went from doubtful to tipping | the commit after it |
 
-Round 5 found no serious bug in the IFC, cavity or loading station changes. No further round
-was run, as agreed beforehand.
+**The two changes made after round 6 have tests but no independent review:** that patch fix,
+and reporting an undeclared object that is only touched from the side as `unknown`.
 
 ## Artifact digests
 
@@ -105,13 +127,13 @@ masses, friction, damping, latch, faucet flow).
 | Diagnostic fixture scene | implemented and tested | sight results match `expected.json`; reach margins are the engine's job |
 | Convex distance, swept tests, contact windows | implemented and tested | curved and many-edged meshes give depth bounds, so can report unknown |
 | Visibility rays (triangle BVH) | implemented and tested | ignores proxy error; BVH is rebuilt per call |
-| Pre-trial validation | implemented but unverified | S2, S3 (support); hinge checks are proximity tests |
+| Pre-trial validation | implemented but unverified | support cases listed above; hinge checks are proximity tests |
 | Devices in scenes | implemented and tested with an invented envelope | measured chair envelope is externally blocked |
 | OBJ, STL, glTF import; GLB export | implemented and tested on synthetic files | GLB carries no joints or proxy error; concave OBJ faces are refused |
 | IFC import, export, reimport | implemented and tested on files we authored | openings can be cut wrongly in odd cases; no export from a real design tool (externally blocked); IFC2X3 untested |
 | IFC mapped items with a non-zero `MappingOrigin` | implemented but unverified | needs a known-good export to settle the convention |
 | Georeferencing | implemented and tested for recording and origin shift | the map conversion is recorded, never applied |
-| Copy-only patches | implemented but unverified | S1; IFC supports translations only (`top_y`, `rest_x`, `rest_z`); other edits become instructions |
+| Copy-only patches | implemented but unverified | inherits the support cases above; IFC supports translations only (`top_y`, `rest_x`, `rest_z`); other edits become instructions |
 | Budget constraint | externally blocked | no cost model, so always `unknown` |
 | Escalation to finer geometry | absent | unbounded separation is reported `unknown` |
 | Sweeping against a moving scene object | absent | `sweep_link` holds the scene at fixed joint values |
@@ -136,7 +158,7 @@ Please also document the frame of `Joint.pivot` and `axis`.
 - `pyproject.toml`: add an extra `ifc = ["ifcopenshell==0.9.0.post1"]` and lock it.
   Failing example: after `uv sync --locked`, `python -m world.assets` raises `ImportError`.
 - `pyproject.toml`: add `world` to `testpaths`. Failing example: `ci/check.sh` passes without
-  running any of the 158 world tests.
+  running any of the 167 world tests.
 
 ## Next dependency
 

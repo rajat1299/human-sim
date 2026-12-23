@@ -544,3 +544,13 @@ def test_a_long_handle_does_not_make_a_pan_fail():
            ((0.2, 0.72, 0.09), (0.45, 0.74, 0.11)))
     result = boxed(TABLE, pan)
     assert result.status == "unknown", result  # centres disagree: it depends on the weight
+
+
+@pytest.mark.parametrize("lift", [0.003, 0.3])
+def test_an_undeclared_cup_touching_only_a_wall_is_unknown_not_failed(lift):
+    wall = ("side", ("support",), ("floor",), ((0, 0, -0.1), (1, 2, 0)))
+    shelf = ("shelf", ("shelf",), ("side",), ((0, 1.0, 0), (1, 1.02, 0.3)))
+    y = 1.02 + lift
+    cup = ("cup", ("rests",), (), ((0.4, y, 0.001), (0.48, y + 0.1, 0.081)))
+    result = boxed(wall, shelf, cup)
+    assert result.status == "unknown" and "cup" in result.detail, result
