@@ -200,9 +200,15 @@ def summarize(trials, predictions):
         result[metric] = {"value": value, "scored": scored, "scorable": scorable}
         if value is None:
             continue
+        worst = value
+        if metric in FALSE_RATES:  # every trial the model would not decide counts as an error
+            errors = sum(map(sum, by_person.values()))
+            worst = (errors + scorable - scored) / scorable
+            result[metric]["worst_case"] = worst
         bounds = interval(people, statistic)
         if bounds and metric in BOUNDED:
-            bounds[1] = max(bounds[1], wilson_upper(value, len(people)))
+            # ranking is scored per design pair, so few pairs must not look like much evidence
+            bounds[1] = max(bounds[1], wilson_upper(worst, min(len(people), scored)))
         result[metric] |= {"participants": len(people), "interval_95": bounds}
     return result
 
@@ -215,8 +221,8 @@ def eligibility(registration, metric, summary):
         return "not_eligible_synthetic_fixture"
     if budget is None:
         return "no_predeclared_budget"
-    # Skipped trials would make models incomparable. For the false rates, skipping is
-    # abstention, which has its own required budget (see judge).
+    # Skipped trials would make models incomparable. The false rates instead carry
+    # undecided trials into their upper bound (see summarize).
     if metric not in FALSE_RATES and summary["scored"] < summary["scorable"]:
         return "incomplete_coverage"
     if summary["participants"] < budget.min_participants or summary["interval_95"] is None:
@@ -228,10 +234,27 @@ def eligibility(registration, metric, summary):
 def judge(registration, metrics):
     for metric, summary in metrics.items():
         summary["status"] = eligibility(registration, metric, summary)
-    for metric in FALSE_RATES:
-        if metrics[metric]["status"] == "eligible" and metrics["abstention_rate"]["status"] != "eligible":
-            metrics[metric]["status"] = "abstention_not_within_budget"
     return metrics
+
+
+def gate_on_groups(registration, metrics, groups):
+    """A metric is not eligible while any reported group is visibly outside its budget."""
+    limits = {b.metric: b.max_value for b in registration.error_budgets}
+    for metric, summary in metrics.items():
+        failing, unassessed = [], []
+        for name, group in groups.items():
+            part = group.get("metrics", {}).get(metric, {})
+            status = part.get("status")
+            seen = part.get("worst_case", part.get("value"))
+            # A small group can fail on its point estimate even without enough people for a bound.
+            if status == "outside_error_budget" or (
+                    seen is not None and metric in limits and seen > limits[metric]):
+                failing.append(name)
+            elif status != "eligible":
+                unassessed.append(name)
+        summary["groups_not_assessed"] = unassessed
+        if summary["status"] == "eligible" and failing:
+            summary |= {"status": "group_outside_error_budget", "failing_groups": failing}
 
 
 def in_domain(domain, trial):
@@ -250,11 +273,11 @@ def reconcile(data, ledger):
     for line in log.read_text().splitlines() if log.exists() else []:
         entry = json.loads(line)
         if entry["op"] == "import":
-            expected[entry["trial_id"]] = entry["sha256"]
+            expected[entry["file"]] = entry["sha256"]
         else:
-            expected.pop(entry["trial_id"], None)
+            expected.pop(entry["file"], None)
             deleted += 1
-    present = {p.stem.split("__", 1)[-1]: digest(p) for p in Path(data).glob("trials/*.json")}
+    present = {p.name: digest(p) for p in Path(data).glob("trials/*.json")}
     if present != expected:
         differing = sorted(k for k in present.keys() | expected.keys() if present.get(k) != expected.get(k))
         raise ValueError(f"data does not match the import ledger: {differing}")
@@ -262,9 +285,12 @@ def reconcile(data, ledger):
 
 
 def load_trials(registration, registration_sha256, data):
-    trials = []
+    trials, seen = [], set()
     for path in sorted(Path(data).glob("trials/*.json")):
         trial = MeasuredTrial.model_validate_json(path.read_text())
+        if path.name != f"{trial.participant_id}__{trial.trial_id}.json" or trial.trial_id in seen:
+            raise ValueError(f"file name does not match its record, or trial id repeats: {path.name}")
+        seen.add(trial.trial_id)
         if (trial.registration_sha256, trial.evidence_source) != (
                 registration_sha256, registration.evidence_source):
             raise ValueError(f"imported under a different registration: {path.name}")
@@ -350,11 +376,7 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
                     if len({t.participant_id for t in members}) < MIN_GROUP_PARTICIPANTS
                     else {"status": "reported",
                           "metrics": judge(registration, summarize(members, predictions))})
-        for metric, summary in metrics.items():
-            failing = [name for name, group in groups.items()
-                       if group.get("metrics", {}).get(metric, {}).get("status") == "outside_error_budget"]
-            if summary["status"] == "eligible" and failing:
-                summary |= {"status": "group_outside_error_budget", "failing_groups": failing}
+        gate_on_groups(registration, metrics, groups)
         contradictions = [t.trial_id for t in trials
                           if (p := predictions.get(t.trial_id))
                           and (p.verdict, t.outcome) in (("pass", "failed"), ("fail", "completed"))]

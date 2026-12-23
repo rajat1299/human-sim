@@ -185,7 +185,8 @@ def test_locked_evaluation_numbers(tmp_path):
     assert metrics["endpoint_error_m"]["value"] == pytest.approx(0.03)
     assert metrics["trajectory_error_m"]["value"] == pytest.approx(0.02)
     assert metrics["force_residual_n"] == {"value": None, "scored": 0, "scorable": 0,
-                                          "status": "missing"}
+                                          "status": "missing",
+                                          "groups_not_assessed": ["band=x", "band=y"]}
     assert metrics["strategy_log_loss"]["value"] == pytest.approx(0.6931, abs=1e-4)
     assert metrics["design_ranking_discordance"]["value"] == 1  # p001 tied, t4 unpredicted
     assert model["mismatches_to_explain"]["contradicted_verdicts"] == ["t1"]
@@ -228,26 +229,57 @@ def test_abstaining_or_skipping_never_earns_eligibility(tmp_path):
     assert metrics["brier_score"]["status"] == "incomplete_coverage"
 
 
-def test_false_rate_needs_abstention_within_budget(tmp_path):
-    study, ids = measured(tmp_path, people=12)
-    verdicts = {**dict.fromkeys(ids, "fail"), **dict.fromkeys(ids[:9], "unknown")}
-    metrics = linked_arm(study, verdicts)["metrics"]
-    assert metrics["abstention_rate"]["status"] == "outside_error_budget"
-    assert metrics["false_feasible_rate"]["status"] != "eligible"
-    with pytest.raises(ValueError, match="abstention budget"):
-        Registration.model_validate_json(json.dumps(registration(
-            error_budgets=[budget("false_feasible_rate", 0.5)])))
+def trials(study, outcomes, band=lambda i: "x"):
+    for i, outcome in enumerate(outcomes, 1):
+        study.add(f"t{i}", f"p{i:03}", outcome=outcome, groups={"band": band(i)})
+
+
+def test_selective_abstention_cannot_hide_false_feasibles(tmp_path):
+    study = Study(tmp_path, source="measured",
+                  error_budgets=[budget("abstention_rate", 0.9), budget("false_feasible_rate", 0.6)])
+    trials(study, ["failed"] * 4 + ["completed"] * 8)
+    verdicts = {f"t{i}": "unknown" if i <= 2 else "fail" if i <= 4 else "pass" for i in range(1, 13)}
+    metric = linked_arm(study, verdicts)["metrics"]["false_feasible_rate"]
+    assert (metric["value"], metric["worst_case"]) == (0, 0.5)
+    assert metric["status"] == "outside_error_budget"
 
 
 def test_failing_group_blocks_eligibility(tmp_path):
-    study = Study(tmp_path, source="measured",
-                  error_budgets=[budget("abstention_rate", 0.99), budget("false_feasible_rate", 0.6)])
-    for i in range(1, 13):
-        study.add(f"t{i}", f"p{i:03}", outcome="failed", groups={"band": "x" if i > 5 else "y"})
+    study = Study(tmp_path, source="measured", error_budgets=[budget("false_feasible_rate", 0.6)])
+    trials(study, ["failed"] * 12, band=lambda i: "x" if i > 5 else "y")
     verdicts = {f"t{i}": "pass" if i <= 3 else "fail" for i in range(1, 13)}
     metric = linked_arm(study, verdicts)["metrics"]["false_feasible_rate"]
     assert metric["status"] == "group_outside_error_budget"
     assert metric["failing_groups"] == ["band=y"]
+
+
+def test_failing_group_blocks_even_with_too_few_people_for_a_bound(tmp_path):
+    study = Study(tmp_path, source="measured",
+                  error_budgets=[budget("false_feasible_rate", 0.7, min_participants=8)])
+    trials(study, ["failed"] * 12, band=lambda i: "x" if i > 5 else "y")
+    verdicts = {f"t{i}": "pass" if i <= 5 else "fail" for i in range(1, 13)}
+    metric = linked_arm(study, verdicts)["metrics"]["false_feasible_rate"]
+    assert metric["status"] == "group_outside_error_budget"
+    assert metric["failing_groups"] == ["band=y"] and metric["groups_not_assessed"] == ["band=x"]
+
+
+def test_one_design_pair_is_little_evidence(tmp_path):
+    study = Study(tmp_path, source="measured",
+                  error_budgets=[budget("design_ranking_discordance", 0.5)])
+    for i in range(1, 9):
+        study.add(f"a{i}", f"p{i:03}", "base", "failed")
+        study.add(f"b{i}", f"p{i:03}", "lower", "completed")
+    verdicts = {f"a{i}": "fail" for i in range(1, 9)} | {f"b{i}": "pass" for i in range(1, 9)}
+    metric = linked_arm(study, verdicts)["metrics"]["design_ranking_discordance"]
+    assert metric["value"] == 0 and metric["status"] == "outside_error_budget"
+
+
+def test_copied_trial_files_are_refused(tmp_path):
+    study = Study(tmp_path)
+    path = study.add("t1")
+    path.with_name("p002__t1.json").write_text(path.read_text())
+    with pytest.raises(ValueError, match="ledger"):
+        study.run()
 
 
 def test_lock_and_input_refusals(tmp_path):

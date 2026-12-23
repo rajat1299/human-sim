@@ -10,7 +10,7 @@ with the authority to do so. This document is not an ethics approval.
 2. Fill in `registration.template.json`. It does not validate while any field is `null`.
    Fix the target population, tasks, stopping rules, instruments, reference measurements,
    group variables and their allowed values, error budgets (with a minimum participant
-   count per metric; a false-rate budget also needs an abstention budget), the
+   count per metric), the
    validated domain and the split of participants **and** layouts into train, tune, locked.
 3. Justify the sample size from pilot variance, desired precision and subgroup coverage
    (`evaluate.participants_needed` gives the normal-approximation count). Pilot
@@ -95,16 +95,19 @@ Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
   abandonments are excluded because not completing does not prove impossibility; they
   count in strategy log loss and calibration.
 - False infeasible: predicted fail, participant completed.
-- Both false rates are over trials the model decided (pass or fail). They are eligible only
-  if the abstention rate is also eligible.
+- Both false rates are reported over trials the model decided (pass or fail). For
+  eligibility every undecided or missing trial counts as an error (`worst_case`), so
+  abstaining cannot help.
 - Every other metric is eligible only if the model covered every trial that could inform it,
   so eligible values of different models are over identical trials.
 - Intervals are bootstrap over participants. For metrics between 0 and 1 the upper end is
-  at least the Wilson bound with one observation per participant.
+  at least the Wilson bound with one observation per participant (for design ranking, per
+  participant or per design pair, whichever is fewer).
 - A metric is eligible only if the data is measured, it has a predeclared budget, enough
   participants, the upper end of the interval is inside the budget, and no reported group
-  is outside it. Trials outside the validated domain do not count. Groups under five
-  participants are suppressed and listed as not assessed.
+  is outside it, on its bound or on its point estimate. Trials outside the validated domain
+  do not count. Groups under five participants are suppressed. Each metric lists the groups
+  it could not assess, and can be eligible while that list is not empty: read it.
 - The data must match the import ledger. Every run is logged; a second look at the locked
   split is flagged in the report.
 - Explaining the listed mismatches is a human task. The tool only finds them.

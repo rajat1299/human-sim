@@ -64,9 +64,7 @@ class Registration(Record):
     @model_validator(mode="after")
     def consistent(self):
         unique(i.id for i in self.instruments)
-        budgeted = unique(b.metric for b in self.error_budgets)
-        if budgeted & {"false_feasible_rate", "false_infeasible_rate"} and "abstention_rate" not in budgeted:
-            raise ValueError("false rates need an abstention budget, or abstaining would hide errors")
+        unique(b.metric for b in self.error_budgets)
         low, high = self.validated_domain.stature_m
         if low >= high:
             raise ValueError("empty stature range")
