@@ -7,9 +7,11 @@ import pytest
 from analysis_fixtures import ledger, study
 
 from contracts.inputs import Experiment
-from contracts.records import Patch
-from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
+from contracts.provenance import canonical_digest, evidence_digest, make_trial
+from contracts.records import Outcome, Patch
+from design import Compiled, CostModel, DesignSpace, Variable, design_id, export_patch, increments, optimize
 from studies.analysis import Study, compare
+from studies.analysis.ledger import assigned
 
 ROOT = Path(__file__).parents[2]
 DECLARED = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
@@ -23,12 +25,13 @@ def sized(identities, holdout):
 
 # the supplied experiment declares 1,000 identities; fixtures use 4 per policy
 EXPERIMENT = sized(4, 4)
+BASE_SCENE = canonical_digest([{}, {}])
 SPACE = DesignSpace(variables=(
     Variable(name="shelf.top_y", element="shelf", values=increments(-0.15, 0, 0.05),
              original=1.65, impacted=("cup",)),
     Variable(name="door.hinge_side", element="door", values=("left", "right"), original="left"),
     Variable(name="counter.depth", element="counter", locked=True),
-), base_revision="rev-base")
+), base_revision=BASE_SCENE)
 FLAT = CostModel(currency="USD", budget=500.0, rates=(
     ("shelf.top_y", 100.0, 0.0), ("door.hinge_side", 50.0, 0.0), ("cup.rest_z", 0.0, 0.0)))
 PRICED = CostModel(currency="USD", budget=500.0, rates=(
@@ -36,12 +39,101 @@ PRICED = CostModel(currency="USD", budget=500.0, rates=(
 POLICIES = ("standing", "seated")
 SEARCH = study(8, policies=POLICIES)
 HOLDOUT = study(8, seed=9083, prefix="h", policies=POLICIES)
+NUISANCE_VALUES = {"stance": {"stance.offset_m": 0.02}, "friction": {"friction.scale": 0.8},
+                   "load": {"load.scale": 1.2}, "geometry": {"shelf.error_m": 0.003}}
 
 
 @pytest.fixture(autouse=True)
 def name_designs(monkeypatch):
     """The naming logic stays tested although it is switched off for real callers."""
     monkeypatch.setattr("design.search.NAME_DESIGNS", True)
+
+
+def records(cohort, name="search", **changes):
+    """FIXTURE: the base design's contracts.Trial records for a study's assignments."""
+    out = []
+    for t in cohort.trials:
+        human = t.key.participant
+        out.append(make_trial(**{
+            "input_digest": canonical_digest("fixture input"), "scene": EXPERIMENT.scene,
+            "scene_revision": BASE_SCENE, "base_scene_revision": BASE_SCENE, "design": "base", "edits": {},
+            "task": t.key.task, "humans": [human], "policy": t.key.policy, "cohort": name,
+            "draw": t.key.draw, "weight": t.weight, "cluster": t.cluster,
+            "groups": [f"{d}={v}" for d, v in t.groups], "nuisance": None, "uncertainty_draw": {},
+            "seeds": {"cohort": cohort.seed}, "fidelity": "fixture", "solver_config": {},
+            "validation_scope": "fixture",
+            "asset_hashes": {"scene": BASE_SCENE, "task": canonical_digest(["task", t.key.task]),
+                             "humans": {human: canonical_digest(human)}},
+            **changes}))
+    return out
+
+
+def rewritten(trial, **changes):
+    """A validly keyed record that says something else."""
+    return make_trial(**{**trial.model_dump(mode="json", exclude={"trial_key"}), **changes})
+
+
+def compiler(space):
+    """FIXTURE scene compiler: every distinct set of values is its own scene."""
+    def compile_scene(edits, geometry):
+        values = {}
+        for name, value in edits:
+            variable = space.by_name.get(name)
+            numeric = variable and variable.original is not None and not isinstance(value, str)
+            values[name] = variable.original + value if numeric else value
+        return Compiled(scene_revision=canonical_digest([values, geometry]), edits=values,
+                        tasks={t: canonical_digest(["task", t]) for t in ("t", "t1", "t2", "wave")})
+
+    return compile_scene
+
+
+def outcome(trial, status, effort=None, time_s=None):
+    """FIXTURE outcome: the status is made up, the binding to the trial is real."""
+    reference = evidence_digest(trial.trial_key, status)
+    check = {"schema": "human-sim.check.v1", "predicate": "fixture", "scope": "fixture", "interval": [0, 0],
+             "measured": None, "threshold": None, "units": "boolean", "margin": None, "involved_ids": [],
+             "evidence": reference, "status": status, "reason": "fixture"}
+    return Outcome.model_validate_json(json.dumps({
+        "schema": "human-sim.outcome.v1", "trial": trial.model_dump(mode="json"),
+        "trial_key": trial.trial_key, "status": status, "effort": effort, "task_time_s": time_s,
+        "attempts": [], "witness": reference if status == "pass" else None,
+        "certificate": reference if status == "fail" else None,
+        "reasons": [] if status in ("pass", "fail") else ["fixture"], "checks": [check],
+        "elapsed_s": None, "resources": {}, "validation": None}))
+
+
+def deltas(trial, space):
+    """The delta edits a trial record states, for fixtures that decide from them."""
+    out = []
+    for name, value in sorted(trial.edits.items()):
+        variable = space.by_name.get(name)
+        if variable and variable.original is not None and not isinstance(value, str):
+            value = round(value - variable.original, 9)
+        out.append((name, value))
+    return tuple(out)
+
+
+def adapt(fixture, space):
+    """Turn a fixture that writes a Ledger of made-up statuses into an outcome source."""
+    def source(trials):
+        first = trials[0]
+        keys = [assigned(t).key.model_copy(update={"participant": t.humans[0]}) for t in trials]
+        cohort = Study(scenario=EXPERIMENT.id, solver="fixture", seed=first.seeds["cohort"], trials=tuple(
+            assigned(t).model_copy(update={"key": key}) for t, key in zip(trials, keys)))
+        edits = deltas(first, space)
+        nuisance = (first.nuisance,) if first.nuisance else ()
+        found = {r.key: r for r in fixture(design_id(edits), edits, cohort, *nuisance).results}
+        return [outcome(t, found[k].status, found[k].effort, found[k].time_s)
+                for t, k in zip(trials, keys) if k in found]
+
+    return source
+
+
+def search_with(experiment, space, search, evaluate, *, holdout=None, confirm=None, **options):
+    return optimize(experiment, space, records(search), adapt(evaluate, space), compiler(space),
+                    holdout=records(holdout, "holdout") if holdout else (),
+                    confirm=adapt(confirm, space) if confirm else None,
+                    nuisances=NUISANCE_VALUES, **options)
 
 
 def outcomes(edits, s):
@@ -68,7 +160,11 @@ def passing_checks(edits):
 def run(**overrides):
     options = dict(check=passing_checks, cost_model=FLAT, holdout=HOLDOUT, confirm=confirm, replicates=200)
     options.update(overrides)
-    return optimize(EXPERIMENT, SPACE, SEARCH, options.pop("evaluate", evaluate), **options)
+    return search_with(EXPERIMENT, SPACE, SEARCH, options.pop("evaluate", evaluate), **options)
+
+
+def everyone():
+    return [assigned(t).key for t in records(SEARCH)]
 
 
 def candidate(result, design):
@@ -141,13 +237,8 @@ def test_a_gain_that_fails_to_hold_out_under_a_nuisance_is_not_recommended():
 def test_search_and_holdout_bodies_must_be_disjoint():
     with pytest.raises(ValueError, match="overlap"):
         run(holdout=study(8, seed=9083, policies=POLICIES))
-    with pytest.raises(ValueError, match="holdout seed"):
+    with pytest.raises(ValueError, match="use its seed"):
         run(holdout=study(8, seed=1, prefix="h", policies=POLICIES))
-
-
-def test_evaluator_must_answer_for_the_frozen_study():
-    with pytest.raises(ValueError, match="another study"):
-        run(evaluate=lambda design, edits, s: ledger(study(2, policies=POLICIES), ["pass"] * 2, design))
 
 
 def test_budgeted_search_finds_an_undeclared_edit_without_claiming_exhaustion():
@@ -163,7 +254,7 @@ def test_budgeted_search_finds_an_undeclared_edit_without_claiming_exhaustion():
         calls.append(design)
         return ledger(s, needs_25cm(edits, s), design, variant=variant)
 
-    result = optimize(EXPERIMENT, fine, SEARCH, counted, check=passing_checks, cost_model=FLAT,
+    result = search_with(EXPERIMENT, fine, SEARCH, counted, check=passing_checks, cost_model=FLAT,
                       max_candidates=10, replicates=50)
     assert "shelf.top_y=-0.25" in result["front"] or "shelf.top_y=-0.3" in result["front"]
     assert not result["exhaustive"]
@@ -178,7 +269,7 @@ def test_admissible_screen_skips_work_and_is_audited():
         return evaluate(design, edits, s)
 
     def screen(edits):
-        return [t.key for t in SEARCH.trials] if dict(edits).get("door.hinge_side") == "right" else []
+        return everyone() if dict(edits).get("door.hinge_side") == "right" else []
 
     result = run(evaluate=counted, screen=screen)
     assert result["screen_valid"] and result["best_candidate"] == "shelf.top_y=-0.15"
@@ -188,7 +279,7 @@ def test_admissible_screen_skips_work_and_is_audited():
 
 def test_a_false_exclusion_bound_is_caught_by_the_audit():
     def lying(edits):
-        return [t.key for t in SEARCH.trials] if edits else []
+        return everyone() if edits else []
 
     result = run(screen=lying)
     assert not result["screen_valid"] and result["decision"] == "abstain"
@@ -200,7 +291,7 @@ def test_patch_matches_the_shared_contract_and_is_reversible():
     exported = export_patch(result, "shelf.top_y=-0.15", SPACE)
     patch, review = exported["patch"], exported["review"]
     assert Patch.model_validate_json(patch.model_dump_json()) == patch
-    assert patch.base_digest == "rev-base"
+    assert patch.base_digest == BASE_SCENE
     assert patch.edits == {"shelf.top_y": 1.5} and patch.reverse_edits == {"shelf.top_y": 1.65}
     assert patch.impacted_ids == ("cup", "shelf") and patch.reimport_digest is None
     assert "within_budget" in patch.constraints and patch.evidence
@@ -225,13 +316,13 @@ def test_locked_and_undeclared_variables_are_refused():
         SPACE.edits({"counter.depth": 0.1})
     rogue = DesignSpace(variables=(Variable(name="wall.load", element="wall", values=(0.1,)),))
     with pytest.raises(ValueError, match="not declared"):
-        optimize(EXPERIMENT, rogue, SEARCH, evaluate)
+        search_with(EXPERIMENT, rogue, SEARCH, evaluate)
     assert increments(-0.1, 0.05, 0.05) == (-0.1, -0.05, 0.0, 0.05)
 
 
 def test_a_partial_enumeration_is_not_exhaustive_and_a_full_one_is():
     every = tuple(Variable(name=n, element=n, values=(0.05,)) for n in EXPERIMENT.search.variables)
-    full = optimize(EXPERIMENT, DesignSpace(variables=every), SEARCH, evaluate, replicates=20)
+    full = search_with(EXPERIMENT, DesignSpace(variables=every), SEARCH, evaluate, replicates=20)
     assert full["exhaustive"] and full["unsearched_variables"] == []
     assert not run()["exhaustive"]
 
@@ -239,7 +330,7 @@ def test_a_partial_enumeration_is_not_exhaustive_and_a_full_one_is():
 def test_a_design_outside_declared_bounds_is_shown_but_never_recommended():
     tight = DesignSpace(variables=(
         Variable(name="shelf.top_y", element="shelf", values=increments(-0.08, 0, 0.04)),))
-    result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+    result = search_with(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
                       holdout=HOLDOUT, confirm=confirm, replicates=50)
     outside = candidate(result, "shelf.top_y=-0.15")  # the declared design "lower"
     assert not outside["within_space"] and outside["confirmations"] == {}
@@ -270,7 +361,7 @@ def test_a_gain_that_harms_a_group_is_not_recommended():
 
     def attempt(**options):
         experiment = EXPERIMENT.model_copy(update={"search": EXPERIMENT.search.model_copy(update=options)})
-        return optimize(experiment, SPACE, search, lopsided, check=passing_checks, cost_model=FLAT,
+        return search_with(experiment, SPACE, search, lopsided, check=passing_checks, cost_model=FLAT,
                         holdout=holdout, confirm=lopsided, replicates=50)
 
     strict = attempt()
@@ -288,7 +379,7 @@ def test_the_group_limit_also_applies_to_held_out_bodies():
         statuses = ["pass"] * 6 + ["fail"] * 2 if edits else ["fail"] * 6 + ["pass"] * 2
         return ledger(s, statuses, design, variant=nuisance)
 
-    result = optimize(EXPERIMENT, SPACE, search, evaluate, check=passing_checks, cost_model=FLAT,
+    result = search_with(EXPERIMENT, SPACE, search, evaluate, check=passing_checks, cost_model=FLAT,
                       holdout=holdout, confirm=heldout_harm, replicates=50)
     assert result["decision"] == "abstain"
     assert any("group loss limit" in r for r in result["reasons"])
@@ -359,21 +450,13 @@ def test_effort_alone_cannot_make_designs_dominate_each_other_in_a_cycle():
         statuses = ["pass" if i in passes.get(drop, ()) else "fail" for i in range(3)]
         return ledger(s, statuses, design, effort=[float(x) for x in effort.get(drop, [0, 0, 0])])
 
-    result = optimize(EXPERIMENT, three, s, cyclic, check=passing_checks, cost_model=FLAT, replicates=20)
+    result = search_with(EXPERIMENT, three, s, cyclic, check=passing_checks, cost_model=FLAT, replicates=20)
     assert {"shelf.top_y=-0.05", "shelf.top_y=-0.1", "shelf.top_y=-0.15"} <= set(result["front"])
-
-
-def test_confirmation_must_use_the_searched_scene_and_respond_to_perturbations():
-    def stale(design, edits, s, nuisance):
-        return ledger(s, outcomes(edits, s), design, revision="stale", variant=nuisance)
-
-    with pytest.raises(ValueError, match="wrong scene revision"):
-        run(confirm=stale)
 
 
 def test_holdout_and_study_must_cover_what_was_searched():
     with pytest.raises(ValueError, match="declared policies"):
-        optimize(EXPERIMENT, SPACE, study(8), evaluate)
+        search_with(EXPERIMENT, SPACE, study(8), evaluate)
     with pytest.raises(ValueError, match="holdout trials must cover"):
         run(holdout=study(8, seed=9083, prefix="h"))
     other_task = study(8, seed=9083, prefix="h", policies=POLICIES)
@@ -383,7 +466,7 @@ def test_holdout_and_study_must_cover_what_was_searched():
         run(holdout=other_task)
     grouped = study(8, groups=["a"] * 8, policies=POLICIES)
     with pytest.raises(ValueError, match="group"):
-        optimize(EXPERIMENT, SPACE, grouped, evaluate, holdout=HOLDOUT)
+        search_with(EXPERIMENT, SPACE, grouped, evaluate, holdout=HOLDOUT)
 
 
 def test_a_failed_finalist_does_not_hide_what_it_displaced():
@@ -407,7 +490,7 @@ def test_a_failed_finalist_does_not_hide_what_it_displaced():
         return mixed(design, () if unlucky else edits, s, variant=nuisance)
 
     experiment = EXPERIMENT.model_copy(update={"designs": EXPERIMENT.designs[:1]})
-    result = optimize(experiment, space, SEARCH, mixed, check=passing_checks, cost_model=Cost(),
+    result = search_with(experiment, space, SEARCH, mixed, check=passing_checks, cost_model=Cost(),
                       holdout=HOLDOUT, confirm=heldout, replicates=20)
     assert result["decision"] == "tradeoffs", result["reasons"]
 
@@ -422,75 +505,23 @@ def test_partly_unmeasured_effort_cannot_decide_dominance():
                       effort=effort)
 
     space = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", values=(-0.1, -0.15)),))
-    result = optimize(EXPERIMENT, space, SEARCH, sparse, check=passing_checks, cost_model=FLAT,
+    result = search_with(EXPERIMENT, space, SEARCH, sparse, check=passing_checks, cost_model=FLAT,
                       replicates=20)
     assert "shelf.top_y=-0.1" in result["front"]
 
 
-def test_every_edit_and_perturbation_must_reach_the_evaluator():
-    def unedited(design, edits, s):
-        return ledger(s, outcomes(edits, s), design, revision="rev-base")
-
-    with pytest.raises(ValueError, match="another design"):
-        run(evaluate=unedited)
-
-    def moved(design, edits, s, nuisance):
-        revision = "stale" if nuisance == "friction" else None
-        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
-
-    with pytest.raises(ValueError, match="friction confirmation ran"):
-        run(confirm=moved)
-
-    with pytest.raises(ValueError, match="did not declare the nominal"):
-        run(confirm=lambda design, edits, s, nuisance: evaluate(design, edits, s))
-    with pytest.raises(ValueError, match="did not declare the friction"):
-        run(confirm=lambda design, edits, s, nuisance:
-            evaluate(design, edits, s, "nominal" if nuisance == "nominal" else "stance"))
-
-
-def test_two_designs_cannot_share_a_scene_revision():
-    def snapped(design, edits, s):
-        revision = "rev-snapped" if edits else "rev-base"
-        return ledger(s, outcomes(edits, s), design, revision=revision)
-
-    with pytest.raises(ValueError, match="another design"):
-        run(evaluate=snapped)
-
-
-def test_evidence_that_a_nuisance_cannot_change_is_accepted_and_flagged():
-    def invariant(design, edits, s, nuisance):
-        moved = {"revision": f"rev-{design}-geometry"} if nuisance == "geometry" else {}
-        return evaluate(design, edits, s).model_copy(update={"nuisance": nuisance, **moved})
-
-    result = run(confirm=invariant)
-    assert result["best_candidate"] == "shelf.top_y=-0.15"
-    assert any("identical to nominal" in r for r in result["reasons"])
-
-
-@pytest.mark.parametrize("unmoved", ["base", "candidate"])
-def test_a_geometry_perturbation_has_to_move_the_scene(unmoved):
-    def frozen(design, edits, s, nuisance):
-        skip = nuisance == "geometry" and (design == "base") == (unmoved == "base")
-        revision = f"rev-{design}" if skip else None
-        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
-
-    with pytest.raises(ValueError, match="geometry confirmation"):
-        run(confirm=frozen)
-
-
 def test_the_study_must_belong_to_the_experiment():
-    with pytest.raises(ValueError, match="another scenario"):
-        optimize(EXPERIMENT, SPACE, study(8, policies=POLICIES, scenario="other"), evaluate)
-    with pytest.raises(ValueError, match="experiment seed"):
-        optimize(EXPERIMENT, SPACE, study(8, seed=1, policies=POLICIES), evaluate)
-    with pytest.raises(ValueError, match="another scenario"):
-        run(holdout=study(8, seed=9083, prefix="h", policies=POLICIES, scenario="other"))
+    with pytest.raises(ValueError, match="experiment.s scene"):
+        optimize(EXPERIMENT, SPACE, records(SEARCH, scene="other"), honest(), compiler(SPACE))
+    with pytest.raises(ValueError, match="use its seed"):
+        search_with(EXPERIMENT, SPACE, study(8, seed=1, policies=POLICIES), evaluate)
+    with pytest.raises(ValueError, match="another input or scene"):
+        optimize(EXPERIMENT, SPACE, records(SEARCH), honest(), compiler(SPACE),
+                 holdout=records(HOLDOUT, "holdout", input_digest=canonical_digest("other")))
     unpaired = EXPERIMENT.model_copy(update={
         "population": EXPERIMENT.population.model_copy(update={"pair_across_designs": False})})
     with pytest.raises(ValueError, match="paired"):
-        optimize(unpaired, SPACE, SEARCH, evaluate)
-    with pytest.raises(ValueError, match="another study or design"):
-        run(evaluate=lambda design, edits, s: ledger(s, outcomes(edits, s), "wrong"))
+        search_with(unpaired, SPACE, SEARCH, evaluate)
 
 
 def test_patch_states_constraint_statuses_and_respects_bounds():
@@ -500,8 +531,8 @@ def test_patch_states_constraint_statuses_and_respects_bounds():
     exported = export_patch(run(check=unsure), "shelf.top_y=-0.15", SPACE)
     assert exported["patch"].constraint_statuses["preserve_storage"] == "unknown"
     tight = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", original=1.65,
-                                            values=increments(-0.08, 0, 0.04)),), base_revision="rev-base")
-    result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, replicates=20)
+                                            values=increments(-0.08, 0, 0.04)),), base_revision=BASE_SCENE)
+    result = search_with(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, replicates=20)
     outside = export_patch(result, "shelf.top_y=-0.15", tight)
     assert outside["patch"] is None and "bounds" in outside["review"]["patch_withheld"]
     inside = export_patch(result, "shelf.top_y=-0.08", tight)["patch"]
@@ -515,7 +546,7 @@ def test_patch_states_constraint_statuses_and_respects_bounds():
     (DECLARED, "population.holdout_identities"),
 ])
 def test_an_undersized_cohort_abstains_but_still_shows_the_tradeoffs(experiment, reason):
-    result = optimize(experiment, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+    result = search_with(experiment, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
                       holdout=HOLDOUT, confirm=confirm, replicates=50)
     assert result["decision"] == "abstain" and result["recommended"] is None
     assert result["confirmed"] and result["front"]  # the evidence is still shown
@@ -527,7 +558,7 @@ def test_one_thin_policy_is_a_shortfall():
     base = study(8, policies=POLICIES)
     lopsided = Study(**{**dict(base), "trials": tuple(
         t for t in base.trials if t.key.policy == "standing" or t.key.participant == "p1")})
-    result = optimize(EXPERIMENT, SPACE, lopsided, evaluate, check=passing_checks, cost_model=FLAT,
+    result = search_with(EXPERIMENT, SPACE, lopsided, evaluate, check=passing_checks, cost_model=FLAT,
                       replicates=50)
     assert any("'seated': 1" in r and "standing" not in r for r in result["reasons"])
     assert result["cohort"]["search_by_policy"] == {"standing": 4, "seated": 1}
@@ -548,19 +579,10 @@ def test_a_loss_for_one_policy_blocks_without_any_declared_groups():
 
 def test_the_cohort_must_match_the_declared_policies_and_weighting():
     with pytest.raises(ValueError, match="exactly the declared policies"):
-        optimize(EXPERIMENT, SPACE, study(9, policies=(*POLICIES, "crawl")), evaluate)
+        search_with(EXPERIMENT, SPACE, study(9, policies=(*POLICIES, "crawl")), evaluate)
     skewed = study(8, policies=POLICIES, weights=[1000.0] + [1.0] * 7)
     with pytest.raises(ValueError, match="is not uniform"):
-        optimize(EXPERIMENT, SPACE, skewed, evaluate)
-
-
-def test_no_patch_is_written_against_a_stand_in_revision():
-    def stand_in(design, edits, s):
-        return ledger(s, outcomes(edits, s), design, revision=f"standin:{design}")
-
-    result = optimize(EXPERIMENT, SPACE, SEARCH, stand_in, check=passing_checks, replicates=20)
-    exported = export_patch(result, "shelf.top_y=-0.15", SPACE)
-    assert exported["patch"] is None and "scene digest" in exported["review"]["patch_withheld"]
+        search_with(EXPERIMENT, SPACE, skewed, evaluate)
 
 
 def test_a_reported_failure_counts_even_if_the_experiment_did_not_declare_it():
@@ -576,7 +598,7 @@ def test_bodies_that_share_a_cluster_are_one_independent_unit():
         return Study(**{**dict(cohort), "trials": tuple(
             t.model_copy(update={"cluster": f"{cohort.seed}-{t.key.policy}"}) for t in cohort.trials)})
 
-    result = optimize(EXPERIMENT, SPACE, clustered(SEARCH), evaluate, check=passing_checks,
+    result = search_with(EXPERIMENT, SPACE, clustered(SEARCH), evaluate, check=passing_checks,
                       cost_model=FLAT, holdout=clustered(HOLDOUT), confirm=confirm, replicates=20)
     assert result["decision"] == "abstain"
     assert result["cohort"]["search_by_policy"] == {"standing": 1, "seated": 1}
@@ -587,16 +609,7 @@ def test_extra_draws_for_one_body_are_not_uniform():
         SEARCH.trials[0].model_copy(update={"key": SEARCH.trials[0].key.model_copy(update={"draw": d})})
         for d in range(1, 9))})
     with pytest.raises(ValueError, match="is not uniform"):
-        optimize(EXPERIMENT, SPACE, heavy, evaluate)
-
-
-def test_designs_cannot_share_a_scene_during_confirmation():
-    def borrowed(design, edits, s, nuisance):
-        revision = None if nuisance != "geometry" else "rev-geometry"
-        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
-
-    with pytest.raises(ValueError, match="share a scene revision"):
-        run(confirm=borrowed)
+        search_with(EXPERIMENT, SPACE, heavy, evaluate)
 
 
 def test_one_edit_has_one_spelling():
@@ -617,7 +630,7 @@ def test_a_loss_in_one_policy_and_task_cell_is_not_hidden_by_gains_elsewhere():
             return "pass" if cell in (("standing", "t1"), ("seated", "t2")) else "fail"
         return ledger(s, [status(t) for t in s.trials], design, variant=variant)
 
-    result = optimize(EXPERIMENT, SPACE, two_tasks(SEARCH), crossed, check=passing_checks,
+    result = search_with(EXPERIMENT, SPACE, two_tasks(SEARCH), crossed, check=passing_checks,
                       cost_model=FLAT, holdout=two_tasks(HOLDOUT), confirm=crossed, replicates=20)
     assert result["decision"] == "abstain" and result["confirmed"] == []
 
@@ -630,34 +643,23 @@ def test_budget_failures_are_never_dropped():
     assert run(check=lambda e: {**passing_checks(e), "within_budget": "unknown"})["decision"] == "abstain"
     undeclared = EXPERIMENT.model_copy(update={"search": EXPERIMENT.search.model_copy(update={
         "constraints": ("valid_assembly",)})})
-    result = optimize(undeclared, SPACE, SEARCH, evaluate, check=passing_checks, replicates=20,
+    result = search_with(undeclared, SPACE, SEARCH, evaluate, check=passing_checks, replicates=20,
                       cost_model=CostModel(currency="USD", budget=10.0, rates=FLAT.rates))
     assert result["rejected"] and not result["confirmed"]
-
-
-def test_one_witness_cannot_stand_for_many_bodies():
-    def default_body(design, edits, s):
-        real = evaluate(design, edits, s)
-        same = tuple(r.model_copy(update={"evidence": f"{design}:default"}) if r.status == "pass" else r
-                     for r in real.results)
-        return real.model_copy(update={"results": same})
-
-    with pytest.raises(ValueError, match="two different trials"):
-        run(evaluate=default_body)
 
 
 def test_the_holdout_seed_must_differ_from_the_search_seed():
     same = EXPERIMENT.model_copy(update={"population": EXPERIMENT.population.model_copy(update={
         "holdout_seed": EXPERIMENT.seed})})
     with pytest.raises(ValueError, match="repeats the search seed"):
-        optimize(same, SPACE, SEARCH, evaluate)
+        search_with(same, SPACE, SEARCH, evaluate)
 
 
 def test_only_uniform_weighting_is_supported():
     custom = EXPERIMENT.model_copy(update={"population": EXPERIMENT.population.model_copy(update={
         "weighting": "custom"})})
     with pytest.raises(ValueError, match="unsupported weighting"):
-        optimize(custom, SPACE, SEARCH, evaluate)
+        search_with(custom, SPACE, SEARCH, evaluate)
 
 
 def test_no_patch_is_written_against_a_different_design_space():
@@ -667,37 +669,13 @@ def test_no_patch_is_written_against_a_different_design_space():
     assert exported["patch"] is None and "differs" in exported["review"]["patch_withheld"]
 
 
-def test_a_witness_cannot_be_shared_across_policies_or_draws():
-    def one_policy(design, edits, s):
-        real = evaluate(design, edits, s)
-        same = tuple(r.model_copy(update={"evidence": f"{design}:{r.key.participant}"})
-                     if r.status == "pass" else r for r in real.results)
-        return real.model_copy(update={"results": same})
-
-    both = Study(**{**dict(SEARCH), "trials": tuple(
-        t.model_copy(update={"key": t.key.model_copy(update={"policy": p})})
-        for t in SEARCH.trials for p in POLICIES)})
-    with pytest.raises(ValueError, match="two different trials"):
-        optimize(EXPERIMENT, SPACE, both, one_policy)
-
-
-def test_one_digest_cannot_be_both_a_pass_and_a_fail():
-    def contradictory(design, edits, s):
-        real = evaluate(design, edits, s)
-        return real.model_copy(update={"results": tuple(
-            r.model_copy(update={"evidence": f"reused:{r.key.participant}"}) for r in real.results)})
-
-    with pytest.raises(ValueError, match="two different"):
-        run(evaluate=contradictory)
-
-
 def test_the_holdout_needs_every_group_in_every_cell():
     everywhere = ["short"] * 4 + ["long"] * 4
     by_policy = ["short", "long"] * 4  # short bodies only stand, long bodies only sit
     search = study(8, groups=everywhere, policies=POLICIES)
     holdout = study(8, seed=9083, prefix="h", groups=by_policy, policies=POLICIES)
     with pytest.raises(ValueError, match="group in every task and policy"):
-        optimize(EXPERIMENT, SPACE, search, evaluate, holdout=holdout)
+        search_with(EXPERIMENT, SPACE, search, evaluate, holdout=holdout)
 
 
 def test_names_with_separators_do_not_merge_cells():
@@ -714,7 +692,7 @@ def test_names_with_separators_do_not_merge_cells():
 def test_a_cost_is_listed_once_and_a_zero_holdout_is_no_declaration():
     with pytest.raises(ValueError, match="duplicate"):
         CostModel(currency="USD", budget=500.0, rates=(("shelf.top_y", 900.0, 0.0), ("shelf.top_y", 100.0, 0.0)))
-    result = optimize(sized(4, 0), SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+    result = search_with(sized(4, 0), SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
                       holdout=HOLDOUT, confirm=confirm, replicates=20)
     assert result["decision"] == "abstain"
 
@@ -722,20 +700,222 @@ def test_a_cost_is_listed_once_and_a_zero_holdout_is_no_declaration():
 @pytest.mark.parametrize("revision", [None, "rev-older"])
 def test_no_patch_is_written_from_values_of_another_scene(revision):
     space = DesignSpace(variables=SPACE.variables, base_revision=revision)
-    result = optimize(EXPERIMENT, space, SEARCH, evaluate, check=passing_checks, replicates=20)
+    result = search_with(EXPERIMENT, space, SEARCH, evaluate, check=passing_checks, replicates=20)
     exported = export_patch(result, "shelf.top_y=-0.15", space)
     assert exported["patch"] is None and "not read from" in exported["review"]["patch_withheld"]
 
 
-def test_no_design_is_named_while_ledgers_are_unbound(monkeypatch):
+# Binding: what optimize() accepts from a caller.
+
+def honest(space=SPACE, fixture=evaluate):
+    return adapt(fixture, space)
+
+
+def bound(source=None, *, compile_scene=None, **options):
+    """A full run through the real signature, with confirmation."""
+    options.setdefault("confirm", honest())
+    return optimize(EXPERIMENT, SPACE, options.pop("cohort", records(SEARCH)), source or honest(),
+                    compile_scene or compiler(SPACE), check=passing_checks, cost_model=FLAT,
+                    holdout=records(HOLDOUT, "holdout"),
+                    nuisances=options.pop("nuisances", NUISANCE_VALUES), replicates=20, **options)
+
+
+def test_no_design_is_named_or_recommended(monkeypatch):
     monkeypatch.setattr("design.search.NAME_DESIGNS", False)
-    other = {"shelf.top_y=-0.15": (("door.hinge_side", "right"),),
-             "door.hinge_side=right": (("shelf.top_y", -0.15),)}
+    result = bound()
+    assert result["recommended"] is None and result["best_candidate"] is None and result["confirmed"] == []
+    assert any("no physical evidence" in r for r in result["reasons"])
 
-    def swapped(design, edits, s, variant=""):
-        answer = evaluate(design, other.get(design, edits), s, variant)
-        return answer.model_copy(update={"design": design})
 
-    result = run(evaluate=swapped, confirm=lambda d, e, s, n: swapped(d, e, s, n))
-    assert result["best_candidate"] is None and result["confirmed"] == []
-    assert any("not bound to typed trials" in reason for reason in result["reasons"])
+def test_each_perturbation_is_requested_in_the_trial_record():
+    asked = []
+
+    def watching(trials):
+        asked.append(trials)
+        return honest()(trials)
+
+    bound(confirm=watching)
+    by_nuisance = {t[0].nuisance: t[0] for t in asked if t[0].design != "base"}
+    assert set(by_nuisance) == {"nominal", "stance", "friction", "load", "geometry"}
+    for name, trial in by_nuisance.items():
+        assert trial.cohort == "holdout" and trial.uncertainty_draw == NUISANCE_VALUES.get(name, {})
+        assert (trial.scene_revision == by_nuisance["nominal"].scene_revision) == (name != "geometry")
+
+
+def test_results_of_another_design_are_rejected():
+    first = []
+
+    def stale(trials):
+        if not first:
+            first.extend(honest()(trials))
+        return first  # the baseline's records, whatever was asked
+
+    with pytest.raises(ValueError, match="not asked for"):
+        bound(stale)
+
+
+def test_search_results_cannot_answer_for_the_holdout():
+    seen = []
+
+    def searching(trials):
+        seen.extend(honest()(trials))
+        return seen[-len(trials):]
+
+    with pytest.raises(ValueError, match="not asked for"):
+        bound(searching, confirm=lambda trials: seen[:len(trials)])
+
+
+@pytest.mark.parametrize("skipped", ["stance", "friction", "load", "geometry"])
+def test_a_skipped_nuisance_is_rejected(skipped):
+    nominal = {}
+
+    def lazy(trials):
+        answer = honest()(trials)
+        design, nuisance = trials[0].design, trials[0].nuisance
+        if nuisance == "nominal":
+            nominal[design] = answer
+        return nominal[design] if nuisance == skipped else answer
+
+    with pytest.raises(ValueError, match="not asked for"):
+        bound(confirm=lazy)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda a, b: {"status": "pass", "certificate": None, "witness": "0" * 64, "checks": ()},
+    lambda a, b: {"trial": b.trial},
+    lambda a, b: {"trial": a.trial.model_copy(update={"design": "lower"})},
+])
+def test_a_record_edited_after_validation_is_rejected(edit):
+    def edited(trials):
+        first, second, *rest = honest()(trials)
+        return [first.model_copy(update=edit(first, second)), second, *rest]
+
+    with pytest.raises(ValueError):
+        bound(edited)
+
+
+def test_one_trial_cannot_be_answered_twice():
+    with pytest.raises(ValueError, match="twice"):
+        bound(lambda trials: honest()(trials) * 2)
+
+
+def test_one_witness_cannot_stand_for_two_trials():
+    def shared(trials):
+        return [r.model_copy(update={"witness": "1" * 64}) if r.witness else r for r in honest()(trials)]
+
+    with pytest.raises(ValueError, match="two different trials"):
+        bound(shared)
+
+
+def moved_edits(scene):
+    return {n: "left" if isinstance(v, str) else v + 0.01 for n, v in scene.edits.items()}
+
+
+@pytest.mark.parametrize("spoil,match", [
+    # an edit that never reached the scene
+    (lambda e, g, s: {"scene_revision": BASE_SCENE} if e else {}, "another design's"),
+    # a geometry perturbation that moved nothing
+    (lambda e, g, s: {"scene_revision": compiler(SPACE)(e, {}).scene_revision} if g else {}, "did not move"),
+    # two designs on one perturbed scene
+    (lambda e, g, s: {"scene_revision": "2" * 64} if g else {}, "another design's"),
+    (lambda e, g, s: {"edits": moved_edits(s)} if e else {}, "the compiled scene has"),
+    (lambda e, g, s: {"edits": {}} if e else {}, "does not state every edit"),
+    (lambda e, g, s: {"edits": {**s.edits, "wall.height": 3.0}} if e else {}, "which was not edited"),
+    (lambda e, g, s: {"tasks": {}}, "has no task"),
+])
+def test_a_scene_that_does_not_match_the_edits_is_rejected(spoil, match):
+    def compile_scene(edits, geometry):
+        scene = compiler(SPACE)(edits, geometry)
+        return scene.model_copy(update=spoil(edits, geometry, scene))
+
+    with pytest.raises(ValueError, match=match):
+        bound(compile_scene=compile_scene)
+
+
+@pytest.mark.parametrize("changes,match", [
+    (dict(design="lower"), "not records of the compiled base"),
+    (dict(edits={"shelf.top_y": 1.5}), "not records of the compiled base"),
+    (dict(nuisance="geometry"), "not records of the compiled base"),
+    (dict(seeds={"cohort": 1}), "use its seed"),
+    (dict(cohort="holdout"), "search cohort"),
+    (dict(scene="other"), "experiment.s scene"),
+])
+def test_cohort_records_must_be_the_compiled_base(changes, match):
+    with pytest.raises(ValueError, match=match):
+        bound(cohort=[rewritten(t, **changes) for t in records(SEARCH)])
+
+
+@pytest.mark.parametrize("changes", [dict(fidelity="other"), dict(input_digest="4" * 64)])
+def test_cohort_records_must_share_one_input_and_solver(changes):
+    cohort = records(SEARCH)
+    with pytest.raises(ValueError, match="do not share"):
+        bound(cohort=[*cohort[:-1], rewritten(cohort[-1], **changes)])
+
+
+def test_a_renamed_search_body_is_not_a_held_out_body():
+    search = records(SEARCH)
+    renamed = [rewritten(t, asset_hashes={**t.asset_hashes.model_dump(), "humans": {
+        t.humans[0]: seen.asset_hashes.humans[seen.humans[0]]}})
+        for t, seen in zip(records(HOLDOUT, "holdout"), search)]
+    with pytest.raises(ValueError, match="overlap"):
+        optimize(EXPERIMENT, SPACE, search, honest(), compiler(SPACE), holdout=renamed)
+
+
+def test_one_body_under_many_names_is_not_a_larger_cohort():
+    one = canonical_digest("one body")
+    cloned = [rewritten(t, asset_hashes={**t.asset_hashes.model_dump(), "humans": {t.humans[0]: one}})
+              for t in records(SEARCH)]
+    with pytest.raises(ValueError, match="two identities"):
+        bound(cohort=cloned)
+
+
+@pytest.mark.parametrize("cluster", ["own", "partner"])
+def test_teams_that_share_a_body_are_not_independent_units(cluster):
+    teams = []
+    for i, t in enumerate(records(SEARCH)):
+        partner = f"partner-{i}"
+        teams.append(rewritten(t, humans=["shared", partner], cluster=partner if cluster == "partner" else t.cluster,
+                               asset_hashes={**t.asset_hashes.model_dump(), "humans": {
+                                   "shared": canonical_digest("shared"), partner: canonical_digest(partner)}}))
+    with pytest.raises(ValueError, match="two clusters"):
+        bound(cohort=teams)
+
+
+@pytest.mark.parametrize("offset", [-0.05, 0.05])
+def test_a_perturbed_scene_may_equal_another_designs_unperturbed_one(offset):
+    def on_the_grid(edits, geometry):
+        # the revision depends on scene content only, so a 5 cm error lands on a neighbour
+        height = round(1.65 + dict(edits).get("shelf.top_y", 0.0) + (offset if geometry else 0.0), 9)
+        content = [height, dict(edits).get("door.hinge_side"), dict(edits).get("cup.rest_z")]
+        return compiler(SPACE)(edits, {}).model_copy(update={"scene_revision": canonical_digest(content)})
+
+    base = canonical_digest([1.65, None, None])
+    moved = [rewritten(t, scene_revision=base, base_scene_revision=base,
+                       asset_hashes={**t.asset_hashes.model_dump(), "scene": base})
+             for t in records(SEARCH)]
+    held = [rewritten(t, scene_revision=base, base_scene_revision=base,
+                      asset_hashes={**t.asset_hashes.model_dump(), "scene": base})
+            for t in records(HOLDOUT, "holdout")]
+    result = optimize(EXPERIMENT, SPACE, moved, honest(), on_the_grid, check=passing_checks, cost_model=FLAT,
+                      holdout=held, confirm=honest(), nuisances=NUISANCE_VALUES, replicates=20)
+    assert result["confirmed"]
+
+
+@pytest.mark.parametrize("wrong", [lambda t: t.trial_key, lambda t: assigned(t).key.model_copy(
+    update={"participant": t.humans[0]})])
+def test_a_screen_that_names_no_trial_of_the_study_is_refused(wrong):
+    with pytest.raises(ValueError, match="not trials of this study"):
+        bound(screen=lambda edits: [wrong(t) for t in records(SEARCH)] if edits else [])
+
+
+def test_the_base_scene_is_its_own_base():
+    cohort = [rewritten(t, base_scene_revision="5" * 64) for t in records(SEARCH)]
+    with pytest.raises(ValueError, match="not records of the compiled base"):
+        optimize(EXPERIMENT, SPACE, cohort, honest(), compiler(SPACE))
+    with pytest.raises(ValueError, match="no search trials"):
+        bound(cohort=[])
+
+
+def test_confirmation_needs_a_value_for_every_perturbation():
+    with pytest.raises(ValueError, match="no values declared"):
+        bound(nuisances={**NUISANCE_VALUES, "load": {}})

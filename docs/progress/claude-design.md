@@ -45,6 +45,8 @@ Five Opus 5.6 reviews were run. Each found ways to get an unsupported "recommend
 
 ## Interface for integrators
 
+Superseded on 23 December 2026 by `claude-optimize.md`.
+
 ```python
 from design import CostModel, DesignSpace, Variable, optimize, export_patch
 from studies.analysis import Ledger, Study, compare, ledgers_from_run
