@@ -162,7 +162,7 @@ export type Outcome = {
   readonly certificate: string | null;
   readonly reasons: ReadonlyArray<string>;
   readonly checks: ReadonlyArray<Check>;
-  readonly elapsed_s: number;
+  readonly elapsed_s: number | null;
   readonly resources: Readonly<Record<string, number>>;
   readonly validation: string | null;
 };

@@ -216,7 +216,7 @@ class Outcome(Record):
     certificate: Name | None
     reasons: Names
     checks: tuple[Check, ...]
-    elapsed_s: NonNegativeFloat
+    elapsed_s: NonNegativeFloat | None
     resources: dict[Name, NonNegativeFloat]
     validation: Name | None
 

@@ -21,3 +21,17 @@ include = ["contracts*", "engine*", "runtime*", "api*", "cli*", "world*", "tasks
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[project.optional-dependencies]
+physics = ["mujoco==4.2.0"]
+gnm = [
+    "absl-py; python_version >= '3.12'",
+    "etils; python_version >= '3.12'",
+    "immutabledict; python_version >= '3.12'",
+    "importlib-resources; python_version >= '3.12'",
+    "jaxtyping; python_version >= '3.12'",
+    "opt-einsum; python_version >= '3.12'",
+    "scipy; python_version >= '3.12'",
+    "typeguard==2.13.3; python_version >= '3.12'",
+    "typing-extensions; python_version >= '3.12'",
+]

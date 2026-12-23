@@ -1419,9 +1419,16 @@
           "type": "array"
         },
         "elapsed_s": {
-          "minimum": 0,
-          "title": "Elapsed S",
-          "type": "number"
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Elapsed S"
         },
         "reasons": {
           "items": {

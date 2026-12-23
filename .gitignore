@@ -7,3 +7,4 @@ runs/
 .env
 .DS_Store
 /human-sim.zip
+/.hs/

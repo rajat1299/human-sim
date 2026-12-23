@@ -105,3 +105,9 @@ def test_nested_nonfinite_parameter():
     row["nodes"][0]["parameters"]["width"] = float("nan")
     with pytest.raises(ValidationError):
         Scene.model_validate_json(json.dumps(row))
+
+
+def test_unmeasured_elapsed_time():
+    row = examples()["human-sim.outcome.v1"]
+    row["elapsed_s"] = None
+    assert Outcome.model_validate_json(json.dumps(row)).elapsed_s is None
