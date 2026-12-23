@@ -1,6 +1,7 @@
 """Frozen trial assignments and their outcomes."""
 
 from hashlib import sha256
+from json import dumps
 from math import fsum
 from typing import get_args
 
@@ -95,6 +96,24 @@ class Ledger(Record):
         found = {r.key: r for r in self.results}
         return [(t, found.get(t.key) or Result(key=t.key, status="error", reason="missing_result"))
                 for t in sorted(self.study.trials, key=lambda t: t.key.model_dump_json())]
+
+
+def assigned(record):
+    """The paired assignment a contracts.Trial record states."""
+    return Trial(
+        key=TrialKey(participant=dumps(record.humans, separators=(",", ":")), task=record.task,
+                     policy=record.policy, draw=record.draw),
+        weight=record.weight, cluster=record.cluster,
+        groups=tuple(tuple(g.split("=", 1)) if "=" in g else ("group", g) for g in record.groups))
+
+
+def observed(outcome):
+    """The result a contracts.Outcome states, under the assignment its own trial record names."""
+    return Result(
+        key=assigned(outcome.trial).key, status=outcome.status,
+        evidence=outcome.witness or outcome.certificate,
+        effort=outcome.effort, time_s=outcome.task_time_s,
+        reason=";".join(outcome.reasons) or None, outcome=outcome.trial_key)
 
 
 def summarize(ledger):

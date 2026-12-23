@@ -6,7 +6,7 @@ from contracts.provenance import canonical_digest
 from contracts.records import Outcome
 from runtime.execution import verify_run
 
-from .ledger import Ledger, Result, Study, Trial, TrialKey
+from .ledger import Ledger, Study, assigned, observed
 
 
 def ledgers_from_run(run):
@@ -27,11 +27,8 @@ def ledgers_from_run(run):
         outcome = Outcome.model_validate_json(json.dumps(row["outcome"]))
         record = outcome.trial
         design = record.design
-        participant = json.dumps(record.humans, separators=(",", ":"))
-        key = TrialKey(participant=participant, task=record.task, policy=record.policy, draw=record.draw)
-        groups = tuple(tuple(g.split("=", 1)) if "=" in g else ("group", g) for g in record.groups)
-        trial = Trial(key=key, weight=record.weight, cluster=record.cluster, groups=groups)
-        if trials.setdefault(key, trial) != trial:
+        trial = assigned(record)
+        if trials.setdefault(trial.key, trial) != trial:
             raise ValueError("inconsistent paired assignment")
         settings.add(canonical_digest([record.fidelity, record.solver_config]))
         seeds.add(record.seeds["cohort"])
@@ -40,10 +37,7 @@ def ledgers_from_run(run):
         if (revisions.setdefault(design, revision) != revision
                 or nuisances.setdefault(design, record.nuisance) != record.nuisance):
             raise ValueError("inconsistent scene revision or nuisance")
-        results.setdefault(design, []).append(Result(
-            key=key, status=outcome.status, evidence=outcome.witness or outcome.certificate,
-            effort=outcome.effort, time_s=outcome.task_time_s,
-            reason=";".join(outcome.reasons) or None, outcome=outcome.trial_key))
+        results.setdefault(design, []).append(observed(outcome))
     if len(seeds) != 1:
         raise ValueError("expected one cohort seed")
     study = Study(scenario=source.get("id", run["scope"]), seed=seeds.pop(),
