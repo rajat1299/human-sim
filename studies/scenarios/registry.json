@@ -1,0 +1,82 @@
+{
+  "schema": "human-sim.registry.v1",
+  "needs": {
+    "scene": "geometry for the listed object ids and parameters, from world/",
+    "device": "a sourced mobility-device envelope and drive constraints, geometry from world/",
+    "capabilities": "independently sourced capability profiles with applicability and uncertainty",
+    "contact_materials": "sourced friction and compliance values per material pair",
+    "task_tolerances": "tolerance values per predicate with units and source",
+    "initial_poses": "body and chair start poses at the entry, which depend on the body model",
+    "cost_model": "sourced intervention costs per edit variable",
+    "edit_bounds": "limits for every searched and edited parameter, declared by the scene",
+    "solver_budgets": "attempt, iteration and wall-time limits, owned by the solver",
+    "validation_domains": "measured validation records; none exist yet"
+  },
+  "entries": {
+    "registry://kitchen/adjustable": {
+      "status": "provisional",
+      "world": "registry://kitchen/adjustable",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://workstation/desk": {
+      "status": "provisional",
+      "world": "registry://workstation/desk",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://workstation/loading": {
+      "status": "provisional",
+      "world": "registry://workstation/loading",
+      "note": "geometry and limits from world/: design assumptions, not measurements"
+    },
+    "registry://aisle/narrow": {
+      "status": "provisional",
+      "world": "registry://aisle/shared",
+      "overrides": {"aisle.width": 0.8},
+      "note": "world/ geometry with an authored narrow width; not a measured corridor"
+    },
+    "registry://aisle/narrow-with-bay": {
+      "status": "provisional",
+      "world": "registry://aisle/shared",
+      "overrides": {"aisle.width": 0.8, "aisle.bay_depth": 0.6},
+      "note": "world/ geometry with an authored narrow width and bay; not a measured corridor"
+    },
+    "registry://devices/powered-chair": {
+      "status": "fixture",
+      "note": "invented envelope in assets/scenes/devices, not a measured product"
+    },
+    "registry://tolerances/authored-v1": {
+      "status": "provisional",
+      "note": "authored defaults with no measurement behind them; sweep before relying on a result",
+      "data": {
+        "cup_tilt_max_rad": {"value": 0.1745, "unit": "rad", "sweep": [0.087, 0.1745, 0.262]},
+        "place_position_m": {"value": 0.01, "unit": "m", "sweep": [0.005, 0.01, 0.02]},
+        "fill_volume_relative": {"value": 0.1, "unit": "1", "sweep": [0.05, 0.1, 0.2]},
+        "interpersonal_clearance_m": {"value": 0.05, "unit": "m", "sweep": [0.02, 0.05, 0.1]},
+        "task_timeout_s": {"value": 300, "unit": "s", "sweep": [120, 300, 600]}
+      }
+    }
+  },
+  "scenarios": {
+    "kitchen-retrieve-fill-serve": {
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "workstation-look-and-type": {
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "shared-aisle-pass": {
+      "scene": "registry://aisle/narrow",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "workstation-load-and-start": {
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "shared-aisle-pass-and-deliver": {
+      "scene": "registry://aisle/narrow-with-bay",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "shared-aisle-pass-bay": {
+      "scene": "registry://aisle/narrow-with-bay",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    }
+  }
+}
