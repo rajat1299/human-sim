@@ -195,9 +195,60 @@ def test_nothing_can_end_up_resting_on_itself():
             "does not rest on")
 
 
-def test_an_actor_cannot_walk_to_what_is_in_their_hand():
-    rejects(task([step("x", "approach", "cup")], ["actor.at_cup"], ["actor.holding_cup"]),
-            "own hands")
+def test_nobody_is_at_something_in_a_hand():
+    held = ["actor.holding_cup", "actor.at_shelf"]
+    walk = step("x", "approach", "cup")
+    compile_task(task([walk], ["actor.at_shelf"], held), SCENE)
+    rejects(task([walk], ["actor.at_cup"], held), "goals unmet")
+    # whoever was at the cup stays behind when someone else carries it off
+    steps = [step("go", "approach", "cup", actor="a"),
+             step("take", "grasp_and_remove", "cup", ["go"], actor="b"),
+             step("carry", "transport", "cup", ["take"], actor="b", to="basin")]
+    start = ["cup.on_table"]
+    compile_task(task(steps, ["a.at_table", "cup.at_basin"], start, **TWO), SCENE)
+    rejects(task(steps, ["a.at_cup", "cup.at_basin"], start, **TWO), "goals unmet")
+
+
+def test_taking_from_something_in_an_unlocated_hand_moves_nobody():
+    steps = [step("take", "grasp_and_remove", "cup", actor="a")]
+    start = ["b.holding_table", "cup.on_table", "a.at_basin"]
+    compile_task(task(steps, ["a.at_basin", "a.holding_cup"], start, **TWO), SCENE)
+
+
+def test_placing_does_not_export_the_holder_onto_a_movable_thing():
+    put = step("put", "place", "cup", to="table")
+    compiled = compile_task(task([put], ["actor.at_shelf"],
+                                 ["actor.holding_cup", "table.on_shelf", "door.open"]), SCENE)
+    assert compiled.steps[0].add == ("cup.stable_on_table",)
+
+
+@pytest.mark.parametrize("initial", [["actor.holding_cup", "actor.at_cup"],
+                                     ["actor.holding_cup", "actor.at_table", "table.on_cup"]])
+def test_self_support_through_a_hand_is_rejected(initial):
+    rejects(task([step("x", "approach", "basin")], ["actor.at_basin"], initial), "itself")
+
+
+@pytest.mark.parametrize("op, target, match", [
+    ("look", "table", "not display"), ("use", "table", "not operable"),
+    ("use", "faucet", "free hand")])
+def test_look_and_use_are_checked(op, target, match):
+    start = ["actor.holding_cup"]
+    rejects(task([step("x", op, target)], ["actor.holding_cup"], start,
+                 actors=[{"id": "actor", "hands": 1}]), match)
+
+
+def test_stranding_after_a_blocked_retry_is_reported():
+    phone = SCENE.model_copy(update={"objects": {
+        **SCENE.objects, "phone": SceneObject(roles=("operable",)),
+        "pen": SceneObject(roles=("graspable",)), "tray": SceneObject(roles=("graspable", "support"))}})
+    start = ["a.holding_cup", "tray.on_shelf", "door.open", "phone.on_table", "pen.on_table"]
+    steps = [step("on", "use", "phone", actor="a"), step("shut", "close", "door", actor="b"),
+             step("put0", "place", "cup", actor="a", to="table", choice="c"),
+             step("put1", "place", "cup", ["shut"], actor="a", to="table", choice="c"),
+             step("z", "grasp_and_remove", "pen", ["c", "shut"], actor="a"),
+             step("fix", "grasp_and_remove", "tray", actor="a", recovers="on")]
+    compiled = compile_task(task(steps, ["phone.used"], start, **TWO), phone)
+    assert compiled.dead_end_order
 
 
 def test_the_handle_and_the_station_are_gated_too():

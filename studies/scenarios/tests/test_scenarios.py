@@ -15,9 +15,10 @@ ROOT = Path(__file__).parents[3]
 KITCHEN = ROOT / "docs/human-sim/experiment.json"
 WORKSTATION = ROOT / "studies/scenarios/workstation.json"
 AISLE = ROOT / "studies/scenarios/shared_aisle.json"
+BAY = ROOT / "studies/scenarios/shared_aisle_bay.json"
 
 
-@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE])
+@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE, BAY])
 def test_scenarios_compile_and_report_missing_data(path):
     scenario = load(path)
     report = scenario.report()
@@ -30,8 +31,9 @@ def test_scenarios_compile_and_report_missing_data(path):
     # real geometry exists, so only the unsourced inputs block an invariant
     blocked = report["unevaluable_invariants"]
     assert "allowed_contacts_only" not in blocked
-    assert blocked.get("no_drops", ["contact_materials"]) == ["contact_materials"]
-    assert blocked.get("within_capacity", ["capabilities"]) == ["capabilities"]
+    for name, missing in (("no_drops", "contact_materials"), ("within_capacity", "capabilities")):
+        if name in scenario.task.invariants:
+            assert missing in blocked[name]
 
 
 def test_dropping_a_requirement_does_not_hide_it(tmp_path):
@@ -58,12 +60,12 @@ def test_workstation_is_a_valid_experiment_for_codex():
     Experiment.model_validate_json(WORKSTATION.read_text())
 
 
-@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE])
+@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE, BAY])
 def test_scenarios_export_the_shared_task_record(path):
     scenario = load(path)
     record = scenario.task_record()  # contracts.Task validates the graph itself
     assert set(record.predecessors) == {s.id for s in scenario.task.steps}
-    assert record.timeout_s == (60.0 if path == AISLE else 300)
+    assert record.timeout_s == (60.0 if path in (AISLE, BAY) else 300)
     assert record.tolerances["cup_tilt_max_rad"] > 0 and "task_timeout_s" not in record.tolerances
 
 
@@ -113,13 +115,78 @@ def test_the_world_kitchen_gives_the_same_steps_as_the_unit_test_inventory():
         (ROOT / "tasks/tests/kitchen_inventory.json").read_text())
     spec = Experiment.model_validate_json(KITCHEN.read_text())
     real = world.compile_scene(spec.scene)
-    assert compile_task(spec, real.scene).steps == compile_task(spec, fixture).steps
+    got, want = compile_task(spec, real.scene), compile_task(spec, fixture)
+    assert (got.steps, got.dead_end_order) == (want.steps, want.dead_end_order)
+    assert sorted(got.gates) == sorted(want.gates)
 
 
 def test_limits_come_from_the_scene_and_missing_facts_are_listed():
     scenario = load(KITCHEN)
     assert scenario.requirements["edit_bounds"]["status"] == "provisional"
-    assert "cup.mass_kg" in scenario.report()["unresolved_scene_facts"]
+    report = scenario.report()
+    assert "cup.mass_kg" in report["unresolved_scene_facts"]
+    blocked = report["unevaluable_invariants"]
+    assert "scene:faucet.flow_m3_s" in blocked["spill_screen_passed"]
+    assert "scene:cup.friction" in blocked["no_drops"]
+    assert scenario.task.scene_digest == report["scene_digest"]
+    assert set(report["unchecked_assembly"]) == {"base", "lower", "forward"}
+
+
+@pytest.mark.parametrize("edits", [
+    [["shelf.depth", 0.13]], [["shelf.top_y", 0.45]], [["cup.rest_z", 0.2]], [["cup.rest_x", 0.25]],
+    [["wall_cabinet.height", -0.2], ["handle.position", 0.4]]])
+def test_a_design_that_cannot_be_assembled_raises(tmp_path, edits):
+    path = variant(tmp_path, lambda d: d["designs"][1].update(edits_m=edits))
+    with pytest.raises(ScenarioError, match="design lower cannot be"):
+        load(path)
+
+
+def test_a_start_that_contradicts_the_scene_raises(tmp_path):
+    def change(data):
+        data["initial"] = [f.replace("cup.on_shelf", "cup.on_table") for f in data["initial"]]
+
+    with pytest.raises(ScenarioError, match="rests cup on shelf"):
+        load(variant(tmp_path, change))
+
+
+def test_a_parameter_without_limits_leaves_edit_bounds_missing(monkeypatch):
+    build = world.compile_scene
+
+    def unbounded(source, overrides=None):
+        scene = build(source, overrides)
+        specs = {k: v.model_copy(update={"bounds": None}) if k == "shelf.depth" else v
+                 for k, v in scene.parameter_specs.items()}
+        return scene.model_copy(update={"parameter_specs": specs})
+
+    monkeypatch.setattr(world, "compile_scene", unbounded)
+    assert load(KITCHEN).requirements["edit_bounds"]["status"] == "missing"
+
+
+@pytest.mark.parametrize("reference", ["registry://kitchen/nowhere", "nowhere.json", "x.foo"])
+def test_a_bad_world_reference_raises_scenario_error(tmp_path, reference):
+    def change(registry):
+        registry["entries"]["registry://kitchen/adjustable"]["world"] = reference
+
+    with pytest.raises(ScenarioError, match="cannot build"):
+        load(KITCHEN, with_registry(tmp_path, change))
+
+
+def test_a_stand_in_device_keeps_the_status_unresolved(tmp_path):
+    def change(registry):
+        registry["entries"]["registry://devices/powered-chair"]["status"] = "fixture"
+
+    spec = variant(tmp_path, lambda d: d.update(requires_registry=["scene", "device"]))
+    scenario = load(spec, with_registry(tmp_path, change))
+    for key, requirement in scenario.requirements.items():
+        if key != "device":
+            requirement["status"] = "resolved"
+    assert scenario.status == "unresolved"
+
+
+def test_the_narrow_aisle_scenes_differ_only_by_the_bay():
+    plain, bay = load(AISLE), load(BAY)
+    assert plain.scene.parameter("aisle.width") == bay.scene.parameter("aisle.width") == 0.8
+    assert (plain.scene.parameter("aisle.bay_depth"), bay.scene.parameter("aisle.bay_depth")) == (0, 0.6)
 
 
 def with_registry(tmp_path, change):

@@ -74,11 +74,11 @@ class CompiledStep(Step):
 
 
 class CompiledTask(Record):
-    """State rules the step effects assume:
+    """State rules that `add` and `delete` do not spell out, and a consumer must apply:
     - a held object is wherever its holder is;
-    - after a grasp or a place the holder is at the fixed place under the object, not on a
-      movable thing such as a tray;
-    - nothing rests on itself, and no actor walks to what is in their own hands;
+    - after a grasp or a place the holder is at the fixed place under the object;
+    - nobody is `at` something in a hand, only at the fixed place under it;
+    - nothing rests on itself;
     - an object can only be taken while it is on or at something;
     - a step needs the `gates` of each object in `reaches`, and of everything under it
       (followed through on_, stable_on_ and at_ facts).

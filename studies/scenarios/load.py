@@ -26,7 +26,13 @@ REGISTRY = Path(__file__).parent / "registry.json"
 # needed to run any task, whether or not an Experiment lists them in requires_registry
 TASK_REQUIRES = ("scene", "capabilities", "contact_materials", "task_tolerances",
                  "initial_poses", "solver_budgets", "validation_domains")
-AVAILABLE = {"resolved", "provisional"}  # a fixture has no geometry, so it is not
+AVAILABLE = {"resolved", "provisional"}  # a fixture is a stand-in, so it is not
+# measured facts an invariant needs from the scene, as world/ names them when unresolved
+SCENE_FACTS = {
+    "spill_screen_passed": ("flow_m3_s",),
+    "no_drops": ("mass_kg", "friction"),
+    "within_capacity": ("mass_kg",),
+}
 # names the optimiser is expected to implement; a typo here must not pass silently
 CONSTRAINTS = {"valid_assembly", "preserve_storage", "fixed_structure", "within_budget"}
 OBJECTIVES = {"verified_task_mass", "effort", "time", "cost", "worst_group_loss"}
@@ -40,6 +46,7 @@ class Entry(Record):
     status: Literal["resolved", "provisional", "fixture", "missing"]
     note: str | None = None
     world: str | None = None  # reference world.compile_scene understands
+    overrides: dict[str, float] = Field(default_factory=dict)  # scene parameters
     data: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
@@ -57,6 +64,7 @@ class Scenario:
     task: CompiledTask | None  # None when the scene itself is missing
     requirements: dict  # key -> {"status", "ref", "note"}
     tolerances: dict  # name_unit -> value, from the registry
+    unchecked_assembly: dict  # design id -> assembly checks world/ could not decide
 
     def task_record(self):
         """The shared contracts.Task. Tolerances and a missing deadline are provisional."""
@@ -74,12 +82,19 @@ class Scenario:
     @property
     def status(self):
         found = {r["status"] for r in self.requirements.values()}
-        if self.task is None or "missing" in found:
+        if self.task is None or found - AVAILABLE:
             return "unresolved"
-        return "provisional" if found - {"resolved"} else "resolved"
+        return "provisional" if "provisional" in found else "resolved"
 
     def report(self):
         absent = {k for k, r in self.requirements.items() if r["status"] not in AVAILABLE}
+        facts = self.scene.unresolved if self.scene else ()
+        blocked = {}
+        for name in self.task.invariants if self.task else ():
+            why = sorted(absent & set(INVARIANTS[name]))
+            why += [f"scene:{u.node}.{u.fact}" for u in facts if u.fact in SCENE_FACTS.get(name, ())]
+            if why:
+                blocked[name] = why
         return {
             "id": self.spec.id,
             "status": self.status,
@@ -87,13 +102,10 @@ class Scenario:
             "witness_order": list(self.task.witness_order) if self.task else None,
             "dead_end_order": list(self.task.dead_end_order) if self.task else None,
             "scene_digest": self.scene.digest if self.scene else None,
-            "unresolved_scene_facts": [f"{u.node}.{u.fact}" for u in self.scene.unresolved]
-            if self.scene else None,
+            "unresolved_scene_facts": [f"{u.node}.{u.fact}" for u in facts],
+            "unchecked_assembly": self.unchecked_assembly,
             "requirements": self.requirements,
-            "unevaluable_invariants": {
-                name: sorted(absent & set(INVARIANTS[name]))
-                for name in (self.task.invariants if self.task else ())
-                if absent & set(INVARIANTS[name])},
+            "unevaluable_invariants": blocked,
         }
 
 
@@ -134,10 +146,17 @@ def load(path, registry=REGISTRY) -> Scenario:
     requirements = {key: requirement(key, refs.get(key)) for key in dict.fromkeys(keys)}
 
     scene = task = None
+    unchecked = {}
     if source := entry(scene_ref).world:
-        scene = world.compile_scene(source)
+        overrides = entry(scene_ref).overrides
+        try:
+            scene = world.compile_scene(source, overrides)
+        except (KeyError, ValueError, OSError, ImportError) as error:
+            raise ScenarioError(f"{spec.id}: cannot build {source}: {error}") from None
+        _check_initial_supports(spec, scene)
+        unchecked["base"] = _assembly(spec.id, "base scene", scene)
         if experiment:
-            _validate(experiment, scene, source)
+            unchecked.update(_validate(experiment, scene, source, overrides))
             edited = [name for d in experiment.designs for name, _ in d.edits_m]
             limits = scene.parameter_specs
             unbounded = [v for v in dict.fromkeys((*experiment.search.variables, *edited))
@@ -146,7 +165,7 @@ def load(path, registry=REGISTRY) -> Scenario:
                 "status": "missing" if unbounded else "provisional", "ref": scene_ref,
                 "note": f"no limits for {unbounded}" if unbounded else "limits declared by world/"}
         try:
-            task = compile_task(spec, scene.scene)
+            task = compile_task(spec, scene.scene, scene_digest=scene.digest)
         except TaskError as error:
             raise ScenarioError(f"{spec.id}: {error}") from None
     tolerances = {}
@@ -155,11 +174,35 @@ def load(path, registry=REGISTRY) -> Scenario:
         if type(value) not in (int, float) or not 0 <= value < math.inf:
             raise ScenarioError(f"tolerance {name} needs a non-negative number, not {value!r}")
         tolerances[name] = value
-    return Scenario(spec, scene, task, requirements, tolerances)
+    return Scenario(spec, scene, task, requirements, tolerances, unchecked)
 
 
-def _validate(experiment, scene, source):
-    problems = []
+def _check_initial_supports(spec, scene):
+    """An authored starting support must not contradict what the scene rests it on."""
+    nodes = {n.id: n for n in scene.scene.nodes}
+    for fact in spec.initial:
+        thing, _, predicate = fact.partition(".")
+        node = nodes.get(thing)
+        if not node or "graspable" not in node.roles or node.parent not in nodes:
+            continue
+        for relation in ("stable_on_", "on_", "at_"):
+            if (predicate.startswith(relation) and "support" in nodes[node.parent].roles
+                    and predicate.removeprefix(relation) != node.parent):
+                raise ScenarioError(f"{spec.id}: {fact} but the scene rests {thing} on {node.parent}")
+
+
+def _assembly(scenario_id, what, scene):
+    """world/ owns the assembly rules. A failed check raises; an undecided one is listed."""
+    checks = world.validate(scene)
+    if scene.name == "kitchen":
+        checks = (*checks, *world.kitchen_constraints(scene))
+    if failed := [f"{c.name} ({c.detail})" for c in checks if c.status == "fail"]:
+        raise ScenarioError(f"{scenario_id}: {what} cannot be assembled: {'; '.join(failed)}")
+    return [c.name for c in checks if c.status == "unknown"]
+
+
+def _validate(experiment, scene, source, base):
+    problems, built = [], {}
     names = inventory(scene.scene, editable=scene.parameter_specs)
     for name in (*experiment.bindings, *experiment.additional_bindings):
         if name not in names.objects:
@@ -181,12 +224,16 @@ def _validate(experiment, scene, source):
             else:
                 overrides[name] = round(scene.parameter(name) + delta, 9)
         if overrides:
-            try:  # world/ owns the limits and the assembly rules
-                world.compile_scene(source, overrides)
-            except ValueError as error:
+            try:
+                candidate = world.compile_scene(source, {**base, **overrides})
+                built[design.id] = _assembly(experiment.id, f"design {design.id}", candidate)
+            except ScenarioError as error:
+                problems.append(str(error))
+            except (KeyError, ValueError) as error:
                 problems.append(f"design {design.id} cannot be built: {error}")
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))
+    return built
 
 
 if __name__ == "__main__":

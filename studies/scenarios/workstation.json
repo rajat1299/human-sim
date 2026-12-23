@@ -29,7 +29,7 @@
     {"id": "closer_monitor", "edits_m": [["monitor.distance", -0.1]]}
   ],
   "edit_semantics": "delta_from_base",
-  "search": {"variables": ["desk.height", "monitor.distance"], "constraints": ["valid_assembly", "preserve_storage", "fixed_structure", "within_budget"], "primary": "verified_task_mass", "secondary": ["effort", "time", "cost", "worst_group_loss"]},
+  "search": {"variables": ["desk.height", "monitor.distance"], "constraints": ["valid_assembly", "fixed_structure", "within_budget"], "primary": "verified_task_mass", "secondary": ["effort", "time", "cost", "worst_group_loss"]},
   "requires_registry": ["scene", "device", "capabilities", "contact_materials", "task_tolerances", "initial_poses", "cost_model", "edit_bounds", "solver_budgets", "validation_domains"],
   "if_missing": "report_unresolved",
   "outputs": ["trial_ledger", "witnesses", "paired_transitions", "pareto_set", "review_patch", "validation_report"]

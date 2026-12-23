@@ -59,7 +59,7 @@ OPS = {
         verified=("flow_stopped",), failure=("collision", "reach", "spill", "timeout"),
         roles=(("target", "container"), ("via", "water_source")), reach=("via", "station")),
     "place": Op(
-        pre=("{actor}.holding_{target}",), add=("{target}.stable_on_{to}", "{actor}.at_{to}"),
+        pre=("{actor}.holding_{target}",), add=("{target}.stable_on_{to}",),
         delete=("{actor}.holding_{target}", "{actor}.at_*", "{target}.at_*"), needs=("to",),
         contacts=(("{actor}.hand", "{target}"), ("{target}", "{to}")), observe=("{to}",),
         controls=("root", "joints", "object_pose"), verified=("stable_support_verified",),

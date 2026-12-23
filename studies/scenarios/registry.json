@@ -23,10 +23,17 @@
       "world": "registry://workstation/desk",
       "note": "geometry and limits from world/: design assumptions, not measurements"
     },
-    "registry://aisle/shared": {
+    "registry://aisle/narrow": {
       "status": "provisional",
       "world": "registry://aisle/shared",
-      "note": "geometry and limits from world/: design assumptions, not measurements"
+      "overrides": {"aisle.width": 0.8},
+      "note": "world/ geometry with an authored narrow width; not a measured corridor"
+    },
+    "registry://aisle/narrow-with-bay": {
+      "status": "provisional",
+      "world": "registry://aisle/shared",
+      "overrides": {"aisle.width": 0.8, "aisle.bay_depth": 0.6},
+      "note": "world/ geometry with an authored narrow width and bay; not a measured corridor"
     },
     "registry://devices/powered-chair": {
       "status": "fixture",
@@ -52,7 +59,11 @@
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "shared-aisle-pass": {
-      "scene": "registry://aisle/shared",
+      "scene": "registry://aisle/narrow",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "shared-aisle-pass-bay": {
+      "scene": "registry://aisle/narrow-with-bay",
       "task_tolerances": "registry://tolerances/authored-v1"
     }
   }

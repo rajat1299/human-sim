@@ -39,10 +39,12 @@ def from_experiment(experiment: Experiment) -> TaskSpec:
         steps=tuple(Step(**a.model_dump()) for a in experiment.actions))
 
 
-def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene) -> CompiledTask:
-    """`scene` may also be a contracts.Scene, read through tasks.shared.inventory."""
-    # digest the scene as given, so geometry changes show even though only ids matter here
+def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene,
+                 scene_digest: str | None = None) -> CompiledTask:
+    """`scene` may also be a contracts.Scene, read through tasks.shared.inventory. That
+    record names assets without their shapes, so pass `scene_digest` if you have one."""
     canonical = json.dumps(scene.model_dump(mode="json", by_alias=True), sort_keys=True)
+    scene_digest = scene_digest or hashlib.sha256(canonical.encode()).hexdigest()
     if isinstance(scene, Scene):
         from .shared import inventory
         scene = inventory(scene)
@@ -63,7 +65,7 @@ def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene) -> 
     order, dead_end = _search(spec, steps, actors, gates)
     return CompiledTask(
         schema="human-sim.compiled-task.v1", task_id=spec.id, scene_source=scene.source,
-        scene_digest=hashlib.sha256(canonical.encode()).hexdigest(),
+        scene_digest=scene_digest,
         actors=spec.actors, initial=spec.initial, goals=spec.goals, invariants=spec.invariants,
         gates=gates, steps=steps, witness_order=order, dead_end_order=dead_end, deadline_s=spec.deadline_s)
 
@@ -203,8 +205,9 @@ def _check_initial(facts, actors):
     for found in (*places.values(), *holders.values()):
         if len(found) > 1:
             raise TaskError(f"initial state places one thing twice: {sorted(found)}")
-    for thing in places:
-        if thing in _chain(facts, thing)[1:]:
+    carried = _carry(facts)
+    for thing in {f.partition(".")[0] for f in carried}:
+        if thing in _chain(carried, thing)[1:]:
             raise TaskError(f"initial state rests {thing} on itself")
     if both := set(places) & set(holders):
         raise TaskError(f"held objects take their location from the holder: {sorted(both)}")
@@ -247,15 +250,8 @@ def _unmet(step, facts, actors, gates):
     missing += [need for thing, need in gates if thing in under and need not in facts]
     if OPS[step.op].takes and not _places(facts, step.target):
         missing.append(f"{step.target} is on or at something")
-    if step.op == "place":
-        if step.target in _chain(facts, step.to):
-            missing.append(f"{step.to} does not rest on {step.target}")
-    else:
-        for fact in step.add:
-            subject, _, place = fact.partition(".at_")
-            if subject == step.actor and any(
-                    f"{subject}.holding_{thing}" in facts for thing in _chain(facts, place)):
-                missing.append(f"{place} is not in {subject}'s own hands")
+    if step.op == "place" and step.target in _chain(facts, step.to):
+        missing.append(f"{step.to} does not rest on {step.target}")
     missing += [f"not {p}" for p in step.absent if _matches(facts, p)]
     for actor, hands in ((step.actor, step.free_hands), (step.to, int(step.op == "handoff"))):
         if hands:
@@ -275,21 +271,28 @@ def _carry(facts):
     return frozenset(kept)
 
 
+def _settle(before, facts):
+    """Nobody stays `at` something that is in a hand: they are at the fixed place under it."""
+    held = {f.partition(".holding_")[2] for f in facts} - {""}
+    for fact in sorted(facts):
+        subject, at, place = fact.partition(".at_")
+        if at and subject not in held and held.intersection(_chain(facts, place)):
+            facts.discard(fact)
+            if ground := _ground(before, place):
+                facts.add(f"{subject}.at_{ground}")
+
+
 def _apply(step, facts):
-    kept = {f for f in facts if not any(fnmatchcase(f, p) for p in step.delete)}
-    added = set(step.add)
-    # grasp and place leave the holder at the fixed place under the object
-    under = None
-    if OPS[step.op].takes:
-        under = _places(facts, step.target)[0]
-    elif step.op == "place":
-        under = step.to
-        added.discard(f"{step.actor}.at_{step.to}")
-    if under and (ground := _ground(facts, under)):
-        added.add(f"{step.actor}.at_{ground}")
-    elif step.op == "place":  # onto something in an unlocated hand: nobody moved
-        added |= {f for f in facts if f.startswith(f"{step.actor}.at_")}
-    return _carry(kept | added)
+    kept = {f for f in facts if not any(fnmatchcase(f, p) for p in step.delete)} | set(step.add)
+    takes = OPS[step.op].takes
+    if takes or step.op == "place":  # the holder ends up at the fixed place under the object
+        under = _places(facts, step.target)[0] if takes else step.to
+        if ground := _ground(facts, under):
+            kept.add(f"{step.actor}.at_{ground}")
+        else:  # only a hand underneath, somewhere unknown: nobody moved
+            kept |= {f for f in facts if f.startswith(f"{step.actor}.at_")}
+    _settle(facts, kept)
+    return _carry(kept)
 
 
 def _search(spec, steps, actors, gates):
@@ -378,8 +381,11 @@ def _search(spec, steps, actors, gates):
             fixed = _apply(fix, facts)
             used = (*path, fix.id)
             if _unmet(step, fixed, actors, gates):
-                if visit(done, fixed, used) is None:
+                rest = visit(done, fixed, used)
+                if rest is None:
                     hazard = hazard or used
+                elif rest[2] is not None:
+                    hazard = hazard or (*used, *rest[2])
                 continue
             used = (*used, step.id)
             rest = visit(done | {step.id}, _apply(step, fixed), used)

@@ -1,7 +1,8 @@
 # Evidence log: tasks and scenarios (Claude)
 
-Branch `claude/project-thread-50wyw1`, 23 December 2026. This file is committed with the code it describes.
-Depends on Codex's `codex/engine` at `3f460b6`.
+Branch `claude/project-thread-50wyw1`, 23 December 2026. This file is committed with the
+code it describes. Depends on world/ (PR 5) at `7f87df9`, which includes Codex's
+`codex/engine` at `3f460b6`.
 
 ## Status by system
 
@@ -9,14 +10,15 @@ Depends on Codex's `codex/engine` at `3f460b6`.
 | --- | --- | --- |
 | Task compiler (`tasks/`) | implemented and tested | Symbolic only: facts, hands, order, access gates. No reach, collision or timing |
 | Experiment and task loader, registry | implemented and tested | `studies/scenarios/load.py`, `registry.json` |
-| Kitchen scenario | implemented and tested at task level | Input is `docs/human-sim/experiment.json`. No motion was planned |
-| Workstation scenario | implemented and tested at task level | Loads as `human-sim.experiment.v1`; Codex's `hs validate` accepts it |
-| Shared aisle scenario | implemented and tested at task level | Two actors, handoff, passing bay. Deadlock and passing are geometric and unchecked |
-| Scene inventories | fixtures | Object ids, roles and parameter names only. No geometry |
-| `contracts.Scene` input | implemented, unverified against world/ | Tested on a scene built from the fixture. world/ was not pushed when this was written |
+| Scenario validation on world/ scenes | implemented and tested | Base and each design are built and checked with `world.validate`; kitchens also with `kitchen_constraints`. A `fail` rejects the scenario, an `unknown` is listed |
+| Kitchen scenario | implemented and tested at task level | `docs/human-sim/experiment.json` on `registry://kitchen/adjustable`. No motion was planned |
+| Workstation scenario | implemented and tested at task level | Look at the monitor and use the keyboard at `registry://workstation/desk` |
+| Shared aisle, narrow and with bay | implemented and tested at task level | Two actors cross a 0.8 m aisle, without and with a 0.6 m bay. Deadlock and passing are geometric and unchecked |
+| `contracts.Scene` input | implemented and tested | Same kitchen steps and gates as the unit test inventory |
 | `contracts.Task` export | implemented, unverified against a consumer | No runtime code reads it yet |
-| Device, capabilities, materials, initial poses, cost model, solver budgets, validation domains | externally blocked | No sourced data. Reported `missing`, so every scenario is `unresolved` |
-| Task tolerances, edit bounds | provisional | Authored defaults with no measurement behind them |
+| Capabilities, materials, initial poses, cost model, solver budgets, validation domains | externally blocked | No sourced data. Reported `missing`, so every scenario is `unresolved` |
+| Powered chair | fixture | world/'s invented envelope. Not placed in any scenario scene |
+| Scene geometry, task tolerances, edit limits | provisional | Design assumptions and authored defaults, none measured |
 
 ## Affected contracts
 
@@ -28,22 +30,25 @@ Local formats: `human-sim.task-spec.v1`, `human-sim.compiled-task.v1`,
 
 ```sh
 uv sync --frozen
-uv run pytest tasks studies    # 93 passed
+uv run pytest tasks studies    # 112 passed, about 70 s (door sweeps in assembly checks)
 uv run pytest                  # 114 passed, 6 skipped (Codex's suite; GNM weights and mujoco not installed)
+uv run pytest world            # 70 passed, 2 skipped
 uv run python -m studies.scenarios.load docs/human-sim/experiment.json
 ```
 
-Three read-only reviews by Claude Opus 5.6 (medium effort): the initial commit, then each
-round of fixes. The third found that some second-round fixes had no test that would fail
-without them; tests were added with the third-round fixes, which were not reviewed again.
-The third reviewer's random-graph checker, updated by the author for the new location rules,
-then agreed with the compiler on 60,000 graphs.
+Claude Opus 5.6 (medium effort, read only) reviewed this work four times: the first
+commit, two rounds of fixes, then the third-round fixes together with the world/
+integration. Some earlier fixes had no test that would fail without them; tests were added.
+The fixes from the fourth review have tests and were not reviewed again. A random-graph
+checker written by the third reviewer, updated by the author for the current state rules,
+agreed with the compiler on 48,000 graphs. It shares the author's reading of those rules.
 
 ## Task digests
 
-- kitchen `a3803642c2011da3c2c993e6c357ba971af68a6303f4b27e679c4f4a3db7c6ae`
-- workstation `08e6100e6b5203560aee9e6597a05b980ee545618507b669d4b682c5bd25c812`
-- shared aisle `766668fae5fe234ff22b19021915aa8c1af383935c3bf9951afff0295d58189e`
+- kitchen `03ee3b34948522d8eefa04e44fb85ae9afaa6ab3c18cc9d5fcd5bac5c23933c7`
+- workstation `8ceb549da7383f74c8e1066e1b1a5d515abe7f4dff8bc5332c68509dd3da4445`
+- shared aisle `b9f503886c1dabe4b545b1ee87858acb96a4fecec213270c5504f529330fbdc1`
+- shared aisle with bay `6f8c258bffe649c9bd9c8f7949b81099602bd31a3aff0d89c64141c94174f59e`
 
 ## Current limitations
 
@@ -54,6 +59,12 @@ then agreed with the compiler on 60,000 graphs.
 - Recovery covers only failures that change nothing. A dropped cup is not expressible.
 - `uses` (exclusive resources) and overlap in time are left to the planner.
 - `contracts.Task.loads` is exported empty. Measured masses are not carried yet.
+- The workstation and aisle tasks were rewritten for what world/'s scenes contain. The
+  earlier part-loading workstation and parcel handoff are gone (commit `e11a040` has them).
+  No shipped scenario now uses `handoff` or exclusive resources; unit tests cover handoff.
+- world/'s keyboard has the role `control` but not `operable`; `tasks.inventory` treats a
+  control as operable.
+- Initial facts are checked against the scene only for what a graspable object rests on.
 - The handoff mentions four fixture files. `kitchen.json`, `expected.json` and `oracle.py`
   were found, plus `experiment.json`. No fourth file was invented.
 
@@ -73,5 +84,4 @@ Each schema gap has a failing example in `studies/scenarios/tests/test_scenarios
 
 ## Next dependency
 
-world/ on the branch: point the registry's scene entries at `world.compile_scene`, pass
-its editable parameter names to `tasks.inventory`, and rerun these tests.
+A consumer of the compiled task or `contracts.Task` in the planner.
