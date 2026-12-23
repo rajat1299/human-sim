@@ -14,7 +14,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="hs")
     commands = parser.add_subparsers(dest="cmd", required=True)
     for name in ("validate", "run", "verify", "replay", "optimize", "compare",
-                 "studio", "export", "benchmark", "scenario"):
+                 "studio", "export", "benchmark", "scenario", "trial"):
         cmd = commands.add_parser(name)
         if name == "benchmark":
             cmd.add_argument("--suite", choices=["complete"], default="complete")
@@ -23,6 +23,13 @@ def main(argv=None):
             cmd.add_argument("source")
         if name in ("run", "optimize", "scenario"):
             cmd.add_argument("--output", required=True)
+        if name == "trial":
+            either = cmd.add_mutually_exclusive_group(required=True)
+            either.add_argument("--output", help="write the outcome record here")
+            either.add_argument("--check", type=Path, help="re-verify an outcome without planning")
+            cmd.add_argument("--design", default="base")
+            cmd.add_argument("--policy", default="standing")
+            cmd.add_argument("--stance", action="append", choices=["step", "fixed"])
         if name == "compare":
             cmd.add_argument("candidate")
             cmd.add_argument("--paired", action="store_true")
@@ -59,6 +66,16 @@ def execute(args):
     if args.cmd == "scenario":
         result = scenario(source)
         return {"digest": save(args.output, result), "status": result["outcomes"][0]["status"]}
+    if args.cmd == "trial":
+        from runtime.trial import recheck, run_trial, write
+        if args.check:
+            return recheck(source, json.loads(args.check.read_bytes()))
+        outcome = run_trial(source, design=args.design, policy=args.policy,
+                            stances=tuple(args.stance or ["step"]))
+        write(outcome, args.output)
+        return {"status": outcome["status"], "reasons": outcome["reasons"],
+                "attempts": {a["strategy"]: a["status"] for a in outcome["attempts"]},
+                "output": args.output}
     if args.cmd == "verify":
         return verify(source)
     if args.cmd == "studio" or (args.cmd == "export" and args.html):

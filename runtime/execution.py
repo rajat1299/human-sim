@@ -217,7 +217,9 @@ def motion_records(raw, trial, row, ref):
                              reasons=[v["reason"] for v in violations], checks=checks,
                              trajectory={**item["trajectory"], "trial_key": trial.trial_key}))
     if certificate := evidence["certificate"]:
-        actor = next(a for a in raw["actors"] if a["id"] == certificate["actor"])
+        actor = next((a for a in raw["actors"] if a["id"] == certificate["actor"]), None)
+        if actor is None:  # a StopIteration here would vanish into a caller's generator
+            raise ValueError("certificate names an unknown actor")
         check = measured_check("synthetic_motion", ref, "goal", row["status"], [actor["id"]],
                                certificate["reason"], dist(actor["start"], actor["goal"]),
                                actor.get("goal_radius_m", 0), certificate["margin_m"], "m")

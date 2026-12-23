@@ -67,6 +67,10 @@
       "scene": "registry://aisle/narrow",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
+    "open-loading-guard": {
+      "scene": "registry://workstation/loading",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
     "workstation-load-and-start": {
       "task_tolerances": "registry://tolerances/authored-v1"
     },

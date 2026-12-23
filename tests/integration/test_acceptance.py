@@ -148,12 +148,48 @@ def check_seeded_planner_defects():
         assert any(v["reason"] == "replay_drift" for v in report["violations"]), report
 
 
+def statuses(attempt):
+    return {c["predicate"]: c["status"] for c in attempt["checks"]}
+
+
+def check_second_task_no_code_change():
+    """A task authored as data, on another scene, goes through the same planner and verifier."""
+    from runtime.trial import recheck, run_trial
+
+    task = ROOT / "studies/scenarios/loading_guard.json"
+    outcome = run_trial(task)
+    found = statuses(outcome["attempts"][-1])
+    assert found["step:go"] == found["step:open"] == "pass"
+    assert found["collision"] == found["self_collision"] == found["door_motion"] == "pass"
+    assert outcome["status"] == "unknown", "a synthetic body decides nothing"
+    assert recheck(task, outcome)["integrity"] == "valid"
+
+
+def check_reachable_wrist_impossible_grip():
+    """The loading part is 100 mm across; the hand opens to 90 mm. Synthetic hand, real scene."""
+    from runtime.trial import run_trial
+
+    outcome = run_trial(ROOT / "studies/scenarios/workstation_loading.json")
+    for attempt in outcome["attempts"]:
+        found = statuses(attempt)
+        assert found["hand_at:take"] == "pass" and found["step:take"] == "fail"
+        assert found["collision"] == "pass"
+    assert outcome["status"] != "pass" and outcome["witness"] is None
+
+
+FULL_PATH = {
+    "seeded_planner_defects": check_seeded_planner_defects,
+    "second_task_no_code_change": check_second_task_no_code_change,
+    "reachable_wrist_impossible_grip": check_reachable_wrist_impossible_grip,
+}
+
+
 @pytest.mark.parametrize("criterion", CRITERIA)
 def test_acceptance(criterion):
     needs, shows = CRITERIA[criterion]
     require(*needs)
-    if criterion == "seeded_planner_defects":
-        check_seeded_planner_defects()
+    if criterion in FULL_PATH:
+        FULL_PATH[criterion]()
         return
     not_runnable(f"packages exist but this check is not written yet: {shows}")
 

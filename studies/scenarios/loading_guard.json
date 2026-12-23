@@ -1,0 +1,10 @@
+{
+  "schema": "human-sim.task-spec.v1",
+  "id": "open-loading-guard",
+  "initial": ["guard.closed", "actor.at_entry"],
+  "goals": ["guard.open"],
+  "steps": [
+    {"id": "go", "op": "approach", "target": "guard_handle"},
+    {"id": "open", "op": "open", "target": "guard", "via": "guard_handle", "after": ["go"]}
+  ]
+}
