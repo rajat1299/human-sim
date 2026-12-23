@@ -120,6 +120,8 @@ def from_result(result: dict, verified: bool = False) -> Bundle:
     run.setdefault("source", "fixture" if "fixture_label" in run else "engine")
     run["id"] = f"run-{digest(result)[:12]}"
     run["verified"] = verified
+    if not verified and "fixture_label" in run:
+        run["fixture_label"] = run["fixture_label"].replace(" The engine computed these results.", "")
     run["code_revision"] = revision()["code"][:12]
     run["inputs_sha256"] = {"input (canonical JSON)": result["source"],
                             "run result (canonical JSON)": digest(result)}

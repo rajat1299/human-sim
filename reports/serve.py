@@ -56,6 +56,7 @@ def server(bundle: Bundle, port: int = 8765, service: tuple[str, str] | None = N
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
             self.end_headers()
             self.wfile.write(body)
 

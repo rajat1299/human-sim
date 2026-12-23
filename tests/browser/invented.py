@@ -109,7 +109,7 @@ def invented_bundle() -> Bundle:
         ],
         "bodies": bodies,
         "trials": trials,
-        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": None}],
+        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe."}],
     }))
 
 

@@ -252,8 +252,11 @@ class Bundle(Record):
                 if attempt.status == "pass" and any(c.status != "pass" for c in attempt.checks
                                                     if c.predicate != "closest_approach"):
                     raise ValueError(f"trial {trial.key}: a passing attempt has a failed check")
-            if trial.status != "pass" and trial.status is not None and trial.witness is not None:
+            if trial.status != "pass" and trial.witness is not None:
                 raise ValueError(f"trial {trial.key}: only a pass has a witness")
+            if trial.status == "fail" and not any(
+                    c.status == "fail" for c in (*trial.checks, *(c for a in trial.attempts for c in a.checks))):
+                raise ValueError(f"trial {trial.key}: a failure needs a failed check")
             if trial.status == "pass":
                 if not trial.checks or trial.unresolved:
                     raise ValueError(f"trial {trial.key}: a pass needs checks and nothing unresolved")

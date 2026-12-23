@@ -138,7 +138,9 @@ def dropped_attempts(rows):
     (lambda: scenario("workstation"), dropped_attempts),
 ], ids=["invented elbow pose", "failure relabelled unknown", "motion attempts removed"])
 def test_what_the_engine_cannot_reproduce_is_not_called_verified(tmp_path, make, change):
-    assert forged(tmp_path, make(), change).run.verified is False
+    bundle = forged(tmp_path, make(), change)
+    assert bundle.run.verified is False
+    assert "The engine computed" not in (bundle.run.fixture_label or "")
 
 
 def test_saved_run_is_verified_before_it_is_shown(tmp_path):
@@ -248,16 +250,22 @@ def test_bundle_rejects_contradictions():
     broken(lambda d: d["trials"][0].update(witness="step"))  # a witness without a pass
     broken(lambda d: d["trials"][0]["attempts"][0].update(status="pass"))  # with a failed check
     broken(lambda d: d["bodies"].append(d["bodies"][0]))
+    unassessed = dict(status=None, witness="step")
+    broken(lambda d: d["trials"][0].update(unassessed))
+    failing = next(i for i, t in enumerate(data["trials"]) if t["status"] == "fail")
+    broken(lambda d: d["trials"][failing].update(checks=[], attempts=[]))
 
 
 def test_csv_keeps_trials_without_checks_and_disarms_formulas():
     data = invented_bundle().model_dump(mode="json", by_alias=True)
-    data["trials"][0]["checks"] = []
-    data["trials"][0]["attempts"][0]["checks"] = []
+    bare = next(t for t in data["trials"] if t["status"] in ("unknown", "error"))
+    bare["checks"] = []
+    bare["attempts"][0]["checks"] = []
     data["trials"][1]["checks"][0]["reason"] = "=1+1"
     rows = list(csv.DictReader(io.StringIO(export.checks_csv(Bundle.model_validate_json(json.dumps(data))))))
     assert {r["trial"] for r in rows} == {t["key"] for t in data["trials"]}
     assert "'=1+1" in {r["reason"] for r in rows}
+    assert export._cell(" =1") == "' =1" and export._cell("\n@x") == "'\n@x"
     margins = {r["margin"] for r in rows}
     assert "-0.05" in margins  # negative numbers are left as numbers
 
@@ -307,7 +315,7 @@ def test_server_refuses_other_hosts_and_types():
     Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{httpd.server_port}") as http:
-            assert http.get("/").status_code == 200
+            assert http.get("/").headers["X-Frame-Options"] == "DENY"
             assert http.get("/", headers={"Host": "evil.example"}).status_code == 403
             assert http.get("/../pyproject.toml").status_code == 404
             assert http.post("/validate", content="{}", headers={"Content-Type": "text/plain"}).status_code == 415

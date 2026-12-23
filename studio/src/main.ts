@@ -95,6 +95,9 @@ function download(name: string, type: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** Text stored in an unconfirmed run is that run's claim, not the studio's. */
+const attributed = (text: string) => (bundle.run.verified ? text : `Claimed by this run, not confirmed: ${text}`);
+
 /** A file the engine did not check can only claim a validated scope. */
 const claimed = (validity: string) => (!bundle.run.verified && validity === "validated" ? "claimed validated" : validity);
 
@@ -134,7 +137,7 @@ function renderHeader(): void {
     h("h1", {}, bundle.run.title),
     bundle.run.fixture_label && h("p", { className: "banner", role: "note" }, `FIXTURE · ${bundle.run.fixture_label}`),
     !bundle.run.verified && h("p", { className: "banner", role: "note" },
-      "UNVERIFIED · The engine did not check this file. Treat its statuses as claims."),
+      "UNVERIFIED · The engine did not confirm this run. Treat its statuses and text as claims."),
     bundle.run.notice && h("p", { className: "banner", role: "note" }, `UNRESOLVED · ${bundle.run.notice}`),
     (!bundle.run.complete || bundle.trials.length < expected) && h("p", { className: "banner", role: "note" },
       bundle.trials.length < expected
@@ -212,7 +215,7 @@ function renderViewControls(): void {
   const keys: [string, number][] = [
     ...(attempt?.bones.length ? [["rig", COLORS.rig] as [string, number]] : []),
     ...roles.map((role): [string, number] => [words(role), COLORS[role] ?? COLORS.other]),
-    ...(state.overlay ? [["overlay (dashed)", COLORS.ghost] as [string, number]] : [])];
+    ...(state.overlay && !overlayBlocked() ? [["overlay (dashed)", COLORS.ghost] as [string, number]] : [])];
   fill("legend",
     keys.map(([name, color]) => {
       const swatch = h("span", { className: "swatch" });
@@ -278,7 +281,7 @@ function renderTimeline(): void {
   const trial = current();
   const attempt = stale().has(state.design) ? undefined : attemptOf(trial, state.attempt);
   const frames = attempt?.frames ?? [];
-  const found = violations(checksOf(trial, attempt));
+  const found = stale().has(state.design) ? [] : violations(checksOf(trial, attempt));
   const approach = attempt?.checks?.find((c) => c.predicate === "closest_approach");
   const times = frames.map((f) => f.t);
   const jump = (check: Check) => {
@@ -341,7 +344,7 @@ function headline(check: Check): string {
   if (check.margin === null || check.margin === undefined) return "";
   const size = formatValue(Math.abs(check.margin), check.unit);
   if (check.status === "pass") {
-    if (check.margin < 0) return `Marked pass although ${size} past the limit`;
+    if (check.margin < 0) return `Stored as pass, ${size} past the limit; the run's tolerance may allow this`;
     return check.category === "reach" ? `Spare reach ${size}` : `Within the limit by ${size}`;
   }
   if (check.status !== "fail" || check.margin >= 0) return "";
@@ -439,10 +442,11 @@ function renderCompare(): void {
   }
   if (unpaired(bundle, state.baseline, state.candidate, state.policy)) {
     const why = bundle.comparisons?.find((c) => c.baseline === state.baseline && c.candidate === state.candidate)?.recommendation;
-    fill("compare-body", controls, h("p", { className: "banner" }, "NOT PAIRED · These designs were run on different draws, so bodies cannot be matched across them.", why ? ` ${why}` : ""));
+    fill("compare-body", controls, h("p", { className: "banner" }, "NOT PAIRED · These designs were run on different draws, so bodies cannot be matched across them.", why ? ` ${attributed(why)}` : ""));
     return;
   }
-  const [key, value] = state.group.split("=");
+  const at = state.group.indexOf("=");
+  const [key, value] = [state.group.slice(0, at), state.group.slice(at + 1)];
   const bodies = bundle.bodies.filter((b) => !state.group || b.groups?.[key] === value).map((b) => b.id);
   const rows = pairings(bundle, state.baseline, state.candidate, state.policy, state.measure, bodies);
   const scope = `${bodies.length} saved ${bodies.length === 1 ? "body" : "bodies"}${state.group ? ` in ${state.group}` : ""}`;
@@ -498,9 +502,9 @@ function renderCompare(): void {
       ["Check", "Now pass (was not)", "No longer pass", "Unchanged", "Either side unknown or error", "Not assessed"], summary, { id: "summary-table", className: "heat" }),
     h("p", { className: "muted" }, "The last two columns can include bodies already counted to their left."),
     h("p", { className: "muted" }, "Counts are of saved synthetic bodies under this model. They are not a share of customers or users."),
-    stored?.stats?.length ? table("Stored statistics", ["Statistic", "Value", "Source"],
+    stored?.stats?.length ? table(bundle.run.verified ? "Stored statistics" : "Claimed statistics, not confirmed", ["Statistic", "Value", "Source"],
       stored.stats.map((s) => [s.label, `${s.value} ${s.unit}`, s.source])) : h("p", { className: "muted" }, "No paired bounds or intervals are stored for this pair."),
-    h("p", { id: "recommendation" }, stored?.recommendation ?? "No recommendation is stored. The studio does not compute one."));
+    h("p", { id: "recommendation" }, stored?.recommendation ? attributed(stored.recommendation) : "No recommendation is stored. The studio does not compute one."));
 }
 
 function renderTables(): void {
@@ -568,11 +572,14 @@ async function validate(): Promise<void> {
     message = `Could not validate: ${(error as Error).message}`;
   }
   // The draft may have changed while the request was in flight.
-  if (sent === JSON.stringify(state.draft)) {
+  if (state.jsonText === null && sent === JSON.stringify(state.draft)) {
     set({ validation: message });
     announce(message);
   }
 }
+
+// Back after a run restores this page from the browser's cache, still locked.
+addEventListener("pageshow", (event) => { if (event.persisted) set({ running: false, validation: "" }); });
 
 async function runDraft(): Promise<void> {
   if (pending()) return;
@@ -637,6 +644,7 @@ function renderAuthoring(): void {
       // Whatever was said about the draft no longer describes this text. No re-render: it would move the caret.
       state.validation = "";
       document.getElementById("validation")?.remove();
+      announce("");
     } });
   const details = h("details", { open: state.jsonOpen, ontoggle: () => { state.jsonOpen = details.open; } },
     h("summary", {}, "Full experiment JSON"), json,
@@ -686,7 +694,7 @@ function renderAuthoring(): void {
 function renderExports(): void {
   const run = bundle.run;
   fill("exports-body",
-    stale().size > 0 && h("p", { className: "banner stale" }, "Downloads hold the stored run, not your draft."),
+    h("p", { className: stale().size > 0 ? "banner stale" : "muted" }, "Downloads hold the stored run, not your draft."),
     h("div", { className: "toolbar" },
       h("button", { type: "button", "data-key": "download-run", onclick: () => download(`${run.id}.json`, "application/json", $("bundle-data").textContent!) }, "Download run (JSON)"),
       h("button", { type: "button", "data-key": "download-csv", onclick: () => download(`${run.id}-checks.csv`, "text/csv", csv) }, "Download checks (CSV)"),

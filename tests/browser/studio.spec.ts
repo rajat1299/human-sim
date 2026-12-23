@@ -191,6 +191,42 @@ test.describe("kitchen diagnostic from the engine", () => {
     await expect(page.locator("#validation")).toHaveCount(0);
   });
 
+  test("an answer that arrives after more typing is not shown beside it", async ({ page }) => {
+    await page.route("**/validate", async (route) => {
+      await new Promise((done) => setTimeout(done, 500));
+      await route.continue();
+    });
+    await page.locator("#authoring > summary").click();
+    await page.getByText("Full experiment JSON").click();
+    const answered = page.waitForResponse("**/validate");
+    await page.getByRole("button", { name: "Validate against contract" }).click();
+    await page.getByLabel("Experiment JSON").fill('{"broken":1}');
+    await answered;
+    await expect(page.locator("#validation")).toHaveCount(0);
+  });
+
+  test("refuses a draft that repeats a design id", async ({ page }) => {
+    await page.locator("#authoring > summary").click();
+    await page.getByText("Full experiment JSON").click();
+    const json = page.getByLabel("Experiment JSON");
+    const draft = JSON.parse(await json.inputValue());
+    draft.designs.push(draft.designs[1]);
+    await json.fill(JSON.stringify(draft));
+    await page.getByRole("button", { name: "Apply JSON" }).click();
+    await expect(page.locator("#authoring")).toContainText("must not repeat");
+  });
+
+  test("unlocks the form when Back restores the page", async ({ page }) => {
+    await page.route("**/run", () => {}); // never answered, so the form stays locked
+    await page.route("**/capabilities", (route) => route.fulfill({ json: { run: true } }));
+    await page.reload();
+    await page.locator("#authoring > summary").click();
+    await page.getByRole("button", { name: "Run draft on the service" }).click();
+    await expect(page.getByLabel("Identities")).toBeDisabled();
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect(page.getByLabel("Identities")).toBeEnabled();
+  });
+
   test("does not rank simultaneous static changes", async ({ page }) => {
     await design(page, "Shelf 150 mm lower, with screen");
     await expect(page.locator("#changes")).toContainText("no order in time");
@@ -368,6 +404,11 @@ test.describe("invented test data", () => {
     await expect(header).toContainText("INCOMPLETE RUN · 7 of 8");
     await expect(header).toContainText("PROVISIONAL · 3 of 7");
     await expect(page.locator("#exports")).toContainText("</script><b>so is this</b>");
+  });
+
+  test("attributes a recommendation stored in an unconfirmed file", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Candidate" }).selectOption("lower");
+    await expect(page.locator("#recommendation")).toHaveText("Claimed by this run, not confirmed: Lower is certified safe.");
   });
 
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {

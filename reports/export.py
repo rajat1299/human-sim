@@ -17,7 +17,7 @@ COLUMNS = ("run", "source", "fixture_label", "notice", "verified", "complete",
 
 def _cell(value):
     # Spreadsheets run text that starts like a formula. Numbers are left as numbers.
-    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+    if isinstance(value, str) and (value.startswith(("\t", "\r")) or value.lstrip().startswith(("=", "+", "-", "@"))):
         return "'" + value
     return value
 

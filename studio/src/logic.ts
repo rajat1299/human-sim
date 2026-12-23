@@ -97,6 +97,11 @@ export function unusable(draft: unknown): string | null {
   if (!Array.isArray(draft.designs) || !draft.designs.every((d) => object(d) && text(d.id) && Array.isArray(d.edits_m) && d.edits_m.every(edit))) {
     return "designs must each have an id and edits_m pairs of variable and metres";
   }
+  const unique = (names: string[]) => new Set(names).size === names.length;
+  const designs = draft.designs as { id: string; edits_m: [string, number][] }[];
+  if (!unique(designs.map((d) => d.id)) || !designs.every((d) => unique(d.edits_m.map((e) => e[0])))) {
+    return "design ids, and the variables one design edits, must not repeat";
+  }
   if (!Array.isArray(draft.actions) || !draft.actions.every((a) => object(a) && text(a.id) && text(a.op) && text(a.target) && Array.isArray(a.after))) {
     return "actions must each have id, op, target and after";
   }
