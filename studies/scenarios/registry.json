@@ -44,6 +44,14 @@
       "status": "fixture",
       "note": "invented envelope in assets/scenes/devices, not a measured product"
     },
+    "registry://capabilities/published-v1": {
+      "status": "partial",
+      "note": "sourced.json covers grip strength (healthy adults, and small samples of chair users), elbow, wrist, knee and shoulder forces, knee torque at three angles, back extension torque, joint ranges (shoulder flexion and abduction, elbow, forearm, hip, knee, ankle), segment mass, length, centre of mass and inertia, and usual walking speed, mostly for healthy adults. Lacks hip and ankle strength; wrist torque; wrist, neck, trunk and shoulder-rotation ranges; strength over the joint range for any joint but the knee; fatigue and endurance; wheelchair users' strength beyond grip, and their reach; shoulder and elbow torque (only forces at a stated point); how these vary together in one person"
+    },
+    "registry://contact-materials/published-v1": {
+      "status": "partial",
+      "note": "sourced.json covers rubber and leather shoe heels on six ceramic tiles, dry and wet, and a finger on metal-look plastic film, acrylic and glass. Lacks a hand on metal, ceramic, cardboard or cabinet handles; a cup on a shelf, counter or table; wood and other floors; compliance"
+    },
     "registry://tolerances/authored-v1": {
       "status": "provisional",
       "note": "authored defaults with no measurement behind them; sweep before relying on a result",
@@ -58,24 +66,36 @@
   },
   "scenarios": {
     "kitchen-retrieve-fill-serve": {
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "workstation-look-and-type": {
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "shared-aisle-pass": {
       "scene": "registry://aisle/narrow",
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "workstation-load-and-start": {
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "shared-aisle-pass-and-deliver": {
       "scene": "registry://aisle/narrow-with-bay",
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "shared-aisle-pass-bay": {
       "scene": "registry://aisle/narrow-with-bay",
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
       "task_tolerances": "registry://tolerances/authored-v1"
     }
   }
