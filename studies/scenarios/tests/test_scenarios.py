@@ -428,3 +428,13 @@ def test_a_listed_fixed_structure_constraint_is_judged(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ScenarioError, match="fixed_structure"):
         load(path)
+
+
+def test_a_solid_wall_with_a_clearance_role_still_needs_a_shape():
+    loaded = load(AISLE)
+    nodes = tuple(n.model_copy(update={"collision": ()}) if n.id == "aisle" else n
+                  for n in loaded.scene.scene.nodes)
+    scene = loaded.scene.model_copy(
+        update={"scene": loaded.scene.scene.model_copy(update={"nodes": nodes})})
+    blocked = replace(loaded, scene=scene).blocked
+    assert "scene:aisle.geometry" in blocked["allowed_contacts_only"]

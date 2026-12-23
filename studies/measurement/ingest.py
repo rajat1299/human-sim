@@ -111,6 +111,18 @@ def read_stream(path, spec):
     return tuple(t), columns
 
 
+def _same_signal(a, b):
+    """The same samples to a micrometre (or micro-unit), however units or sync were written."""
+    # an idle sensor can repeat itself; a signal that moves does not
+    if not any(len(set(c)) > 1 for c in a.get("columns", {}).values()):
+        return False
+    if a.get("columns", {}).keys() != b.get("columns", {}).keys() or len(a["t"]) != len(b.get("t", ())):
+        return False
+    pairs = [([x - a["t"][0] for x in a["t"]], [x - b["t"][0] for x in b["t"]]),
+             *((a["columns"][k], b["columns"][k]) for k in a["columns"])]
+    return all(math.isclose(x, y, rel_tol=0, abs_tol=1e-6) for u, v in pairs for x, y in zip(u, v))
+
+
 def import_export(export, registration_path, consents_path, out, ledger):
     export, out = Path(export), Path(out)
     resolved = out.resolve()
@@ -170,10 +182,7 @@ def import_export(export, registration_path, consents_path, out, ledger):
             video = instruments[new["instrument"]].kind == "camera"
             if video and same_person:
                 continue
-            # an idle sensor can repeat itself; a signal that moves does not
-            moving = any(len(set(c)) > 1 for c in new.get("columns", {}).values())
-            if new["sha256"] == old["sha256"] or (
-                    moving and all(new.get(k) == old.get(k) for k in ("t", "columns"))):
+            if new["sha256"] == old["sha256"] or _same_signal(new, old):
                 raise ValueError(f"a capture in {trial.trial_id} was already imported as {other.stem}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(trial.model_dump_json())

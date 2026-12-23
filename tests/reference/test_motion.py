@@ -221,3 +221,10 @@ def test_overflow_is_not_clear():
     box = dict(id="b", min=[-1, 0, -1], max=[1, 2, 1], velocity_m_s=[0, 0, 1e308])
     trial = dict(id="nan", actors=[_person(0, .5)], boxes=[box], deadline_s=5.)
     assert plan(trial)["status"] != "pass"
+
+
+def test_an_actor_exactly_at_the_stop_radius_stays():
+    trial = dict(id="edge", actors=[_person(.1, .15, goal_radius_m=.15)], deadline_s=5.,
+                 uncertainty_m=.1)
+    result = plan(trial)
+    assert result["status"] == "pass" and result["strategy"] == ["stay"]

@@ -9,7 +9,7 @@ from engine.verify.domain import stop_radius, validate_trial
 def _routes(actor, waits, reach):
     start, goal = actor["start"], actor["goal"]
     length = dist(start, goal)
-    if length <= reach:
+    if length <= reach + 1e-9:
         yield "stay", [(0., start)]
         return
     if actor.get("fixed"):
@@ -25,7 +25,7 @@ def _routes(actor, waits, reach):
                 if d == 0:
                     continue
                 if target is goal:
-                    if d <= reach:
+                    if d <= reach + 1e-9:
                         break
                     target = [x + (y - x) * (1 - reach / d) for x, y in zip(p, target)]
                     d -= reach

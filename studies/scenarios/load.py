@@ -114,9 +114,9 @@ class Scenario:
         unsure = {check for found in self.unchecked_assembly.values() for check in found}
         # a jointed door's swing check is named after the joint
         swings = moved | {j.id for j in self.scene.scene.joints if j.child in moved}
-        # anything solid can be touched, whether or not a step names it
+        # anything but a bare frame can be touched, whether or not a step names it
         shapeless = [n.id for n in self.scene.scene.nodes
-                     if not n.collision and not {"frame", "clearance"} & set(n.roles)]
+                     if not n.collision and "frame" not in n.roles]
         found = {}
         for name in self.task.invariants:
             facts = SCENE_FACTS.get(name, ())

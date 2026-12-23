@@ -379,7 +379,7 @@ def verify_motion(trial, row):
     attempts = evidence["attempts"]
     choices = []
     for actor in trial["actors"]:
-        if dist(actor["start"], actor["goal"]) <= stop_radius(trial, actor):
+        if dist(actor["start"], actor["goal"]) <= stop_radius(trial, actor) + 1e-9:
             choices.append([("stay", 0., [])])
         elif actor.get("fixed"):
             choices.append([])

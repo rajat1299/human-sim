@@ -199,7 +199,7 @@ def verify_route(trial, trajectory, choices):
             final = index == len(waypoints)
             radius = stop_radius(trial, actor) if final else 0.
             distance = dist(point, target)
-            if distance <= radius:
+            if distance <= radius + (EPS if final else 0):
                 continue
             arrival = events[-1][0] + (distance - radius) / actor["speed_m_s"]
             point = ([a + (b - a) * (1 - radius / distance) for a, b in zip(point, target)]

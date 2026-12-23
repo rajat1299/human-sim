@@ -147,3 +147,17 @@ def test_recorded_muscle_activation_beyond_one_fails():
     result = replay_dynamics(model, samples, timestep_s=.01, position_tolerance=10,
                              velocity_tolerance=10)
     assert result["reason"] == "control_limit"
+
+
+@pytest.mark.parametrize("ctrl,act", [(5., 0.), (1., 50.)])
+def test_muscle_controls_and_activations_stay_in_zero_to_one(ctrl, act):
+    mj = pytest.importorskip("mujoco")
+    model = mj.MjModel.from_xml_string(
+        '<mujoco><worldbody><body><joint name="j" type="slide" range="-1 1"/>'
+        '<geom size=".1" mass="1"/></body></worldbody>'
+        '<actuator><muscle joint="j" lengthrange="-1 1" ctrlrange="0 5"/></actuator></mujoco>')
+    samples = [dict(t=0, qpos=[0.], qvel=[0.], act=[act], ctrl=[ctrl]),
+               dict(t=.1, qpos=[0.], qvel=[0.], act=[0.], ctrl=[0.])]
+    result = replay_dynamics(model, samples, timestep_s=.01, position_tolerance=10,
+                             velocity_tolerance=10)
+    assert result["reason"] == "control_limit"

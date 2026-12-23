@@ -3,7 +3,6 @@
 Everything here is a SYNTHETIC FIXTURE generated in this file. No person was measured.
 """
 import json
-import zlib
 
 import pytest
 
@@ -44,6 +43,7 @@ def registration(source="synthetic_fixture", **changes):
 class Study:
     def __init__(self, tmp_path, **kwargs):
         self.root = tmp_path
+        self.captures = {}
         self.data = tmp_path / "data"
         self.ledger = tmp_path / "ledger"
         self.registration = tmp_path / "registration.json"
@@ -67,8 +67,9 @@ class Study:
         export.mkdir()
         header, *rows = csv.split()
         # no two real captures agree to the last digit, and these should not either
-        jitter = zlib.crc32((capture or trial_id).encode()) % 10_000 * 1e-9
-        rows = [[*row.split(",")[:-1], str(float(row.split(",")[-1]) + jitter)] for row in rows]
+        jitter = self.captures.setdefault(capture or trial_id, len(self.captures)) * 2e-3
+        # on X, across the constructed Z error, so the expected numbers do not move
+        rows = [[t, str(float(x) + jitter), *rest] for t, x, *rest in (row.split(",") for row in rows)]
         newline = "\r\n" if "\r" in csv else "\n"
         (export / "mocap.csv").write_bytes(
             newline.join([header, *(",".join(row) for row in rows)]).encode() + newline.encode())
@@ -505,3 +506,18 @@ def test_a_resaved_capture_is_still_the_same_capture(tmp_path):
     with pytest.raises(ValueError, match="already imported"):
         study.add("t2", participant="p002", capture="one",
                   csv="time_ms,X,Y,Z\r\n1000,0,1000,0\r\n2000,100,1000,0\r\n\r\n")
+
+
+@pytest.mark.parametrize("csv,sync,columns,time", [
+    ("time_ms,X,Y,Z\n5000,0,1000,0\n6000,100,1000,0\n", 5000, "mm", "ms"),
+    ("time_ms,X,Y,Z\n1,0,1,0\n2,0.1,1,0\n", 1, "m", "s"),
+])
+def test_a_reexported_capture_is_still_the_same_capture(tmp_path, csv, sync, columns, time):
+    study = Study(tmp_path)
+    study.add("t1", participant="p001", capture="one")
+    stream = {"instrument": "mocap", "file": "mocap.csv", "sync_event": sync,
+              "time": ["time_ms", time],
+              "columns": {a: [f"wrist_{a.lower()}", columns] for a in "XYZ"}}
+    with pytest.raises(ValueError, match="already imported"):
+        study.add("t2", participant="p002", capture="one", streams=[stream],
+                  csv=csv)

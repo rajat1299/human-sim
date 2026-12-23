@@ -101,12 +101,14 @@ def replay_dynamics(model, samples, *, timestep_s, position_tolerance, velocity_
             if _peak(q - sample["qpos"]) > 1e-9:
                 raise ValueError("invalid orientation")
             limited = model.actuator_ctrllimited.astype(bool)
-            # muscles take an activation in [0, 1] even with no declared range
-            muscle = (model.actuator_dyntype == mj.mjtDyn.mjDYN_MUSCLE) & ~limited
-            low, high = np.where(muscle, [[0.], [1.]], model.actuator_ctrlrange.T)
+            # muscles take input and hold activation in [0, 1], whatever range is declared
+            muscle = model.actuator_dyntype == mj.mjtDyn.mjDYN_MUSCLE
+            low, high = np.where(limited, model.actuator_ctrlrange.T, [[-np.inf], [np.inf]])
+            low, high = np.where(muscle, np.maximum(low, 0), low), np.where(muscle, np.minimum(high, 1), high)
             ctrl = np.array(sample["ctrl"], dtype=float)
-            low, high, ctrl = (a[limited | muscle] for a in (low, high, ctrl))
-            if ((ctrl < low - 1e-9) | (ctrl > high + 1e-9)).any():
+            act = _array(sample.get("act", []), model.na)[model.actuator_actadr[muscle]]
+            if (((ctrl < low - 1e-9) | (ctrl > high + 1e-9)).any()
+                    or ((act < -1e-9) | (act > 1 + 1e-9)).any()):
                 # MuJoCo would clamp silently and reproduce a command the actuator cannot give
                 return dict(status="fail", reason="control_limit", t=sample["t"])
             if i:
