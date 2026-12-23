@@ -12,7 +12,7 @@ Consumed: `contracts.inputs.Experiment`, `contracts.records.Outcome`, `Patch`, `
 
 ## Tests
 
-`uv run pytest -q` (Python 3.13.18, default dependencies): 165 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
+`uv run pytest -q` (Python 3.13.18, default dependencies): 167 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
 
 Every outcome the design tests use is a made-up fixture or the supplied diagnostic. **No design has been evaluated by a real simulation.**
 
@@ -61,7 +61,8 @@ result = optimize(experiment, space, study, evaluate, check=check, cost_model=co
 
 ## Current limitations
 
-- A recommendation is not blocked when the study has fewer bodies than the experiment declares (8 of 1,000 in tests). The shortfall is listed in `reasons`. The sampling interval is reported and does not gate the decision.
+- No recommendation is made when any declared policy has fewer bodies than `population.identities`. The front and confirmations are still returned and `reasons` states the shortfall. This was decided on 2026-12-23 by the project coordinator (a Claude session), not by the owner, and is one condition in `design/search.py`. No minimum is applied to the holdout cohort.
+- The sampling interval is reported and does not gate the decision.
 - No group loss limit or budget is declared in `experiment.json`. The default limit is zero loss. A missing cost model leaves `within_budget` unknown, so nothing is recommended.
 - v1 outcomes carry no scene revision, so ledgers read from a run use a `standin:` revision and `export_patch` writes no contract patch for them.
 - The coordinate search climbs on verified mass only and can miss interacting edits.

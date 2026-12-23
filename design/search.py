@@ -339,12 +339,20 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
             if ok:
                 qualified.append(c)
 
+    # every declared policy needs the declared number of bodies, not the study as a whole
+    bodies = {p.id: len({t.key.participant for t in study.trials if t.key.policy == p.id})
+              for p in experiment.policies}
+    short = {name: n for name, n in bodies.items() if n < experiment.population.identities}
+    if short:
+        reasons.append(f"too few bodies to recommend: {short} of "
+                       f"{experiment.population.identities} declared identities per policy")
+
     decision, recommended = "abstain", None
     if errors:
         reasons.append(f"execution errors block a final recommendation: {errors}")
     elif not screen_valid:
         reasons.append("the screening bound was contradicted by a full evaluation; fix it and rerun")
-    elif qualified:
+    elif qualified and not short:
         # A winner must also beat every improvement that was never confirmed, including ones
         # a failed finalist had kept off the front or the finalist limit cut.
         rivals = qualified + [c for c in improving if c not in finalists]
@@ -367,10 +375,8 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     if not any(t.groups for t in study.trials):
         reasons.append("no prespecified groups: only the overall change was limited")
     cohort = {"declared": experiment.population.identities,
-              "search": len({t.key.participant for t in study.trials}),
+              "search_by_policy": bodies,
               "holdout": len({t.key.participant for t in holdout.trials}) if holdout else 0}
-    if cohort["search"] < cohort["declared"]:
-        reasons.append(f"search used {cohort['search']} of {cohort['declared']} declared identities")
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
     return {

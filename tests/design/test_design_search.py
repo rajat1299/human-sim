@@ -9,9 +9,13 @@ from analysis_fixtures import ledger, study
 from contracts.inputs import Experiment
 from contracts.records import Patch
 from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
+from studies.analysis import Study
 
 ROOT = Path(__file__).parents[2]
-EXPERIMENT = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
+DECLARED = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
+# the supplied experiment declares 1,000 identities; fixtures use 4 per policy
+EXPERIMENT = DECLARED.model_copy(update={
+    "population": DECLARED.population.model_copy(update={"identities": 4})})
 SPACE = DesignSpace(variables=(
     Variable(name="shelf.top_y", element="shelf", values=increments(-0.15, 0, 0.05),
              original=1.65, impacted=("cup",)),
@@ -456,3 +460,21 @@ def test_patch_lists_only_passed_constraints_and_respects_bounds():
     assert outside["patch"] is None and "bounds" in outside["review"]["patch_withheld"]
     inside = export_patch(result, "shelf.top_y=-0.08", tight)["patch"]
     assert inside.impacted_ids == ("shelf",)
+
+
+def test_fewer_bodies_than_declared_abstains_but_still_shows_the_tradeoffs():
+    result = optimize(DECLARED, SPACE, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+                      holdout=HOLDOUT, confirm=confirm, replicates=50)
+    assert result["decision"] == "abstain" and result["recommended"] is None
+    assert result["confirmed"] and result["front"]  # the evidence is still shown
+    assert any("too few bodies" in r and "1000" in r for r in result["reasons"])
+    assert not export_patch(result, "shelf.top_y=-0.15", SPACE)["review"]["recommended"]
+
+
+def test_one_thin_policy_is_a_shortfall():
+    base = study(8, policies=POLICIES)
+    lopsided = Study(**{**dict(base), "trials": tuple(
+        t for t in base.trials if t.key.policy == "standing" or t.key.participant == "p1")})
+    result = optimize(EXPERIMENT, SPACE, lopsided, evaluate, check=passing_checks, cost_model=FLAT,
+                      replicates=50)
+    assert any("'seated': 1" in r and "standing" not in r for r in result["reasons"])
