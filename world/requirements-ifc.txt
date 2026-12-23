@@ -1,0 +1,2 @@
+# Optional dependency for world/ifc.py. See the schema request in docs/progress/claude-world.md.
+ifcopenshell==0.9.0.post1

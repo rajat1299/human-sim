@@ -1,0 +1,20 @@
+{
+  "schema": "human-sim.kitchen-params.draft-1",
+  "params": {
+    "counter_depth": 0.6,
+    "counter_height": 0.9,
+    "aisle_width": 1.2,
+    "wall_cabinet_bottom_y": 1.4,
+    "wall_cabinet_height": 0.8,
+    "wall_cabinet_depth": 0.35,
+    "wall_cabinet_width": 0.6,
+    "shelf_top_y": 1.65,
+    "shelf_depth": 0.3,
+    "cup_rest_x": 0.0,
+    "cup_rest_z": 0.2,
+    "door_hinge_side": "left",
+    "handle_position": 0.1,
+    "basin_x": -0.3,
+    "appliance_x": 0.0
+  }
+}
