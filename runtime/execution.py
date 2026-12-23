@@ -197,7 +197,7 @@ def motion_records(raw, trial, row, ref):
         checks = []
         for issue in violations or [report.get("closest") or {}]:
             reason = issue.get("reason", "verified")
-            state = "unknown" if reason == "uncertain_separation" else (
+            state = "unknown" if reason.startswith("uncertain_") else (
                 "fail" if reason != "verified" else "pass")
             time = issue.get("t", end)
             if "clearance_m" in issue:
@@ -312,7 +312,7 @@ def fixed_exclusion(trial):
         raise ValueError("fixed must be boolean")
     for actor in trial["actors"]:
         margin = actor.get("goal_radius_m", 0) - dist(actor["start"], actor["goal"])
-        if actor.get("fixed") and margin < -1e-9:
+        if actor.get("fixed") and margin < -trial.get("uncertainty_m", 0) - 1e-9:
             return {"actor": actor["id"], "margin_m": margin, "reason": "fixed_root_outside_goal"}
     return None
 
@@ -366,6 +366,7 @@ def _only(item, fields):
 
 def verify_motion(trial, row):
     from engine.verify import verify as check
+    from engine.verify.domain import stop_radius
     from engine.verify.trajectory import verify_route
 
     certificate = fixed_exclusion(trial)
@@ -378,7 +379,7 @@ def verify_motion(trial, row):
     attempts = evidence["attempts"]
     choices = []
     for actor in trial["actors"]:
-        if dist(actor["start"], actor["goal"]) <= actor.get("goal_radius_m", 0):
+        if dist(actor["start"], actor["goal"]) <= stop_radius(trial, actor):
             choices.append([("stay", 0., [])])
         elif actor.get("fixed"):
             choices.append([])

@@ -7,7 +7,7 @@ from heapq import heappop, heappush
 from itertools import combinations
 from math import cos, dist, hypot, isfinite, sin
 
-from .domain import finite_number, validate_trial, vector
+from .domain import finite_number, stop_radius, validate_trial, vector
 from .geometry import lerp, segment_box
 
 EPS = 1e-9
@@ -197,7 +197,7 @@ def verify_route(trial, trajectory, choices):
         # Only the final approach may stop at the goal radius.
         for index, target in enumerate([*waypoints, actor["goal"]]):
             final = index == len(waypoints)
-            radius = actor.get("goal_radius_m", 0.) if final else 0.
+            radius = stop_radius(trial, actor) if final else 0.
             distance = dist(point, target)
             if distance <= radius:
                 continue

@@ -16,6 +16,7 @@ import json
 import math
 import re
 import shutil
+from itertools import product
 from pathlib import Path
 
 from .records import PARTICIPANT, MeasuredTrial, Registration
@@ -158,10 +159,22 @@ def import_export(export, registration_path, consents_path, out, ledger):
     target = out / "trials" / f"{trial.participant_id}__{trial.trial_id}.json"
     if any(out.glob(f"trials/*__{trial.trial_id}.json")):
         raise ValueError(f"duplicate trial_id {trial.trial_id}")
-    captured = {s["sha256"] for s in streams}
+    # One measurement must not count twice, whether the file was copied or saved again.
+    # One video may cover several trials of the same person.
+    # ponytail: exact values only; a deliberately altered copy is not detectable here.
+    record = json.loads(trial.model_dump_json())
     for other in out.glob("trials/*.json"):
-        if captured & {s["sha256"] for s in json.loads(other.read_text())["streams"]}:
-            raise ValueError(f"a capture in {trial.trial_id} was already imported as {other.stem}")
+        seen = json.loads(other.read_text())
+        same_person = seen["participant_id"] == trial.participant_id
+        for new, old in product(record["streams"], seen["streams"]):
+            video = instruments[new["instrument"]].kind == "camera"
+            if video and same_person:
+                continue
+            # an idle sensor can repeat itself; a signal that moves does not
+            moving = any(len(set(c)) > 1 for c in new.get("columns", {}).values())
+            if new["sha256"] == old["sha256"] or (
+                    moving and all(new.get(k) == old.get(k) for k in ("t", "columns"))):
+                raise ValueError(f"a capture in {trial.trial_id} was already imported as {other.stem}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(trial.model_dump_json())
     log_data(ledger, op="import", trial_id=trial.trial_id, sha256=digest(target))

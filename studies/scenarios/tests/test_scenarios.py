@@ -403,12 +403,14 @@ def test_a_foreign_kitchen_without_quota_dimensions_still_loads(monkeypatch):
 
 def test_a_handled_object_without_geometry_and_an_unchecked_swing_block_judgement():
     loaded = load(KITCHEN)
-    nodes = tuple(n.model_copy(update={"collision": ()}) if n.id == "cup" else n
+    hinge, = [j.id for j in loaded.scene.scene.joints if j.child == "door"]
+    nodes = tuple(n.model_copy(update={"collision": ()}) if n.id in ("cup", "table") else n
                   for n in loaded.scene.scene.nodes)
     scene = loaded.scene.model_copy(
         update={"scene": loaded.scene.scene.model_copy(update={"nodes": nodes})})
-    blocked = replace(loaded, scene=scene, unchecked_assembly={"base": ["sweep:door"]}).blocked
-    assert {"scene:cup.geometry", "check:sweep:door"} <= set(blocked["allowed_contacts_only"])
+    blocked = replace(loaded, scene=scene, unchecked_assembly={"base": [f"sweep:{hinge}"]}).blocked
+    assert {"scene:cup.geometry", "scene:table.geometry",
+            f"check:sweep:{hinge}"} <= set(blocked["allowed_contacts_only"])
 
 
 def test_a_listed_fixed_structure_constraint_is_judged(tmp_path):

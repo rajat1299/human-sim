@@ -21,6 +21,11 @@ def _only(item, fields):
         raise ValueError(f"unsupported fields {extra}")
 
 
+def stop_radius(trial, actor):
+    """Where a walking actor stops: inside the goal radius by the position uncertainty."""
+    return max(0., actor.get("goal_radius_m", 0.) - trial.get("uncertainty_m", 0.))
+
+
 def validate_trial(trial):
     def number(x, positive=False):
         if not finite_number(x) or x < 0 or (positive and x == 0):

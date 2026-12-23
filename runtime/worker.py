@@ -12,18 +12,22 @@ class Pool(Executor):
 
     def __init__(self, workers=2):
         self._new = lambda: ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))
-        self._executor, self._lock = self._new(), Lock()
+        self._executor, self._lock, self._closed = self._new(), Lock(), False
 
     def submit(self, fn, /, *args, **kwargs):
         with self._lock:
             try:
                 return self._executor.submit(fn, *args, **kwargs)
             except BrokenProcessPool:
+                if self._closed:
+                    raise
                 self._executor.shutdown(wait=False)
                 self._executor = self._new()
                 return self._executor.submit(fn, *args, **kwargs)
 
     def shutdown(self, wait=True, *, cancel_futures=False):
+        with self._lock:
+            self._closed = True
         self._executor.shutdown(wait, cancel_futures=cancel_futures)
 
 

@@ -112,6 +112,11 @@ class Scenario:
                    for thing in things for fact in facts if fact not in nodes[thing].parameters]
         unjointed = moved - {j.child for j in self.scene.scene.joints}
         unsure = {check for found in self.unchecked_assembly.values() for check in found}
+        # a jointed door's swing check is named after the joint
+        swings = moved | {j.id for j in self.scene.scene.joints if j.child in moved}
+        # anything solid can be touched, whether or not a step names it
+        shapeless = [n.id for n in self.scene.scene.nodes
+                     if not n.collision and not {"frame", "clearance"} & set(n.roles)]
         found = {}
         for name in self.task.invariants:
             facts = SCENE_FACTS.get(name, ())
@@ -130,9 +135,9 @@ class Scenario:
             why += [f"check:{c}" for c in SCENE_CHECKS.get(name, ()) if c in unsure]
             if name == "allowed_contacts_only":
                 why += [f"check:{c}" for c in sorted(unsure)
-                        if c == "hinges_attached" or c.partition(":")[0] == "sweep" and c[6:] in moved]
+                        if c == "hinges_attached" or c.partition(":")[0] == "sweep" and c[6:] in swings]
             if "geometry" in facts:
-                why += [f"scene:{thing}.geometry" for thing in touched if not nodes[thing].collision]
+                why += [f"scene:{thing}.geometry" for thing in shapeless]
             if why:
                 found[name] = list(dict.fromkeys(why))
         return found

@@ -3,12 +3,11 @@ from itertools import islice, product
 from math import dist
 
 from engine.verify import verify
-from engine.verify.domain import validate_trial
+from engine.verify.domain import stop_radius, validate_trial
 
 
-def _routes(actor, waits):
+def _routes(actor, waits, reach):
     start, goal = actor["start"], actor["goal"]
-    reach = actor.get("goal_radius_m", 0.)
     length = dist(start, goal)
     if length <= reach:
         yield "stay", [(0., start)]
@@ -72,7 +71,8 @@ def plan(trial):
         if actor.get("fixed") and dist(actor["start"], actor["goal"]) > radius + trial.get("uncertainty_m", 0) + 1e-9:
             return dict(status="fail", reason="fixed_root_outside_goal", actor=actor["id"],
                         trajectory=None, attempts=[])
-    choices = product(*(_routes(actor, waits) for actor in trial["actors"]))
+    choices = product(*(_routes(actor, waits, stop_radius(trial, actor))
+                       for actor in trial["actors"]))
     for choice in islice(choices, budget):
         trajectory = _trajectory(trial, choice)
         duration = trajectory["samples"][-1]["t"]

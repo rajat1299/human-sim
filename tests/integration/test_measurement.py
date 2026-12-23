@@ -3,6 +3,7 @@
 Everything here is a SYNTHETIC FIXTURE generated in this file. No person was measured.
 """
 import json
+import zlib
 
 import pytest
 
@@ -64,9 +65,13 @@ class Study:
         self.lock()
         export = self.root / f"export-{trial_id}"
         export.mkdir()
-        header, *rows = csv.splitlines()
-        (export / "mocap.csv").write_text(
-            "\n".join([f"{header},capture", *(f"{row},{capture or trial_id}" for row in rows)]) + "\n")
+        header, *rows = csv.split()
+        # no two real captures agree to the last digit, and these should not either
+        jitter = zlib.crc32((capture or trial_id).encode()) % 10_000 * 1e-9
+        rows = [[*row.split(",")[:-1], str(float(row.split(",")[-1]) + jitter)] for row in rows]
+        newline = "\r\n" if "\r" in csv else "\n"
+        (export / "mocap.csv").write_bytes(
+            newline.join([header, *(",".join(row) for row in rows)]).encode() + newline.encode())
         session = {
             "frame": FRAME, "trial_id": trial_id, "participant_id": participant,
             "layout_id": layout, "design_id": design, "task_id": "retrieve",
@@ -492,3 +497,11 @@ def test_one_capture_cannot_count_as_two_participants(tmp_path):
     study.add("t1", participant="p001", capture="one")
     with pytest.raises(ValueError, match="already imported"):
         study.add("t2", participant="p002", capture="one")
+
+
+def test_a_resaved_capture_is_still_the_same_capture(tmp_path):
+    study = Study(tmp_path)
+    study.add("t1", participant="p001", capture="one")
+    with pytest.raises(ValueError, match="already imported"):
+        study.add("t2", participant="p002", capture="one",
+                  csv="time_ms,X,Y,Z\r\n1000,0,1000,0\r\n2000,100,1000,0\r\n\r\n")

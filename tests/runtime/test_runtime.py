@@ -332,3 +332,32 @@ def test_one_dead_worker_does_not_stop_the_service(tmp_path):
             app.state.executor.submit(os._exit, 1).result()
         response = http.post("/experiments", json=read(), headers={"Idempotency-Key": "after"})
         assert response.status_code == 202
+
+
+@pytest.mark.parametrize("name,change,status", [
+    ("step", dict(uncertainty_m=.2), "pass"),
+    ("fixed", dict(uncertainty_m=.2), "unknown"),
+])
+def test_uncertain_motion_bundles_stay_honest(monkeypatch, name, change, status):
+    from engine.motion import examples
+
+    trial = dict(examples.scenarios()[name], **change)
+    monkeypatch.setattr(examples, "scenarios", lambda: {name: trial})
+    run = scenario(name)
+    row, = run["outcomes"]
+    assert row["status"] == status
+    assert verify_run(run)["counts"] == {status: 1}
+    failed = [c for c in row["outcome"]["checks"] if c["status"] == "fail"]
+    assert not failed
+
+
+def test_an_undecided_goal_is_not_a_failed_check(monkeypatch):
+    from engine.motion import examples
+
+    trial = examples.scenarios()["blocked"]
+    trial = dict(trial, boxes=[], uncertainty_m=.01)
+    monkeypatch.setattr(examples, "scenarios", lambda: {"blocked": trial})
+    run = scenario("blocked")
+    checks = [c for a in run["outcomes"][0]["outcome"]["attempts"] for c in a["checks"]]
+    assert {c["status"] for c in checks if c["predicate"] == "uncertain_goal"} == {"unknown"}
+    assert verify_run(run)["counts"] == {"unknown": 1}

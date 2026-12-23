@@ -211,9 +211,10 @@ def test_unverified_sample_claims_are_refused():
 
 
 def test_goal_within_uncertainty_is_not_decided():
-    for name in ("step", "fixed"):
-        trial = dict(scenarios()[name], uncertainty_m=.2)
-        assert plan(trial)["status"] == "unknown", name
+    assert plan(dict(scenarios()["fixed"], uncertainty_m=.2))["status"] == "unknown"
+    # no goal radius to stop inside of, so the arrival cannot be resolved
+    point = dict(id="point", actors=[_person(0, 1)], deadline_s=5., uncertainty_m=.01)
+    assert plan(point)["status"] == "unknown"
 
 
 def test_overflow_is_not_clear():

@@ -134,3 +134,16 @@ def test_recorded_controls_beyond_the_actuator_limit_fail():
     result = replay_dynamics(model, samples, timestep_s=.01, position_tolerance=10,
                              velocity_tolerance=10)
     assert result["status"] == "fail" and result["reason"] == "control_limit"
+
+
+def test_recorded_muscle_activation_beyond_one_fails():
+    mj = pytest.importorskip("mujoco")
+    model = mj.MjModel.from_xml_string(
+        '<mujoco><worldbody><body><joint name="j" type="slide" range="-1 1"/>'
+        '<geom size=".1" mass="1"/></body></worldbody>'
+        '<actuator><muscle joint="j" lengthrange="-1 1"/></actuator></mujoco>')
+    samples = [dict(t=0, qpos=[0.], qvel=[0.], act=[0.], ctrl=[1e6]),
+               dict(t=.1, qpos=[0.], qvel=[0.], act=[0.], ctrl=[0.])]
+    result = replay_dynamics(model, samples, timestep_s=.01, position_tolerance=10,
+                             velocity_tolerance=10)
+    assert result["reason"] == "control_limit"
