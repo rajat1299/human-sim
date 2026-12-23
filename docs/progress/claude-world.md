@@ -36,7 +36,7 @@ in the parent frame; `Node.local` is the pose at joint value 0; `Node.parameters
 
 The 6 skips are Codex tests that need GNM weights or mujoco. `world/tests` alone holds 104 tests.
 Environment: Python 3.13.18, numpy 2.5.5, pydantic 2.14.4, ifcopenshell 0.9.0.post1. Python 3.12,
-which Codex's log uses, was not run.
+which Codex's log uses, was not run; the 104 world tests also pass on Python 3.11.18.
 
 IFC tests need `uv pip install -r world/requirements-ifc.txt`; without it they skip.
 
