@@ -24,7 +24,7 @@ OPPOSITES = (("open", "closed"), ("on", "off"), ("empty", "contains_requested_vo
 OPTIONAL_FIELDS = ("via", "to", "volume_m3")
 # ponytail: exhaustive over orders, so about 16 mutually independent steps is the practical
 # limit (long chains are cheap). Prune commuting steps if real tasks get wider.
-MAX_STEPS, MAX_STATES = 200, 200_000
+MAX_STEPS, MAX_STATES = 200, 100_000
 
 
 class TaskError(ValueError):
@@ -41,6 +41,8 @@ def from_experiment(experiment: Experiment) -> TaskSpec:
 
 def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene) -> CompiledTask:
     """`scene` may also be a contracts.Scene, read through tasks.shared.inventory."""
+    # digest the scene as given, so geometry changes show even though only ids matter here
+    canonical = json.dumps(scene.model_dump(mode="json", by_alias=True), sort_keys=True)
     if isinstance(scene, Scene):
         from .shared import inventory
         scene = inventory(scene)
@@ -53,18 +55,17 @@ def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene) -> 
         if name not in INVARIANTS:
             raise TaskError(f"unknown invariant {name}")
     steps = tuple(_compile_step(s, scene, actors) for s in spec.steps)
-    needed = [f for s in steps for f in s.preconditions]
-    needed += [f for s in steps for pair in s.conditional_preconditions for f in pair]
+    gates = tuple((name, need) for name, thing in scene.objects.items() for need in thing.requires)
+    needed = [f for s in steps for f in s.preconditions] + [need for _, need in gates]
     for fact in (*spec.initial, *spec.goals, *needed):
         _check_fact(fact, scene, actors)
     _check_initial(spec.initial, actors)
-    order, dead_end = _search(spec, steps, actors)
-    canonical = json.dumps(scene.model_dump(mode="json"), sort_keys=True)
+    order, dead_end = _search(spec, steps, actors, gates)
     return CompiledTask(
         schema="human-sim.compiled-task.v1", task_id=spec.id, scene_source=scene.source,
         scene_digest=hashlib.sha256(canonical.encode()).hexdigest(),
         actors=spec.actors, initial=spec.initial, goals=spec.goals, invariants=spec.invariants,
-        steps=steps, witness_order=order, dead_end_order=dead_end, deadline_s=spec.deadline_s)
+        gates=gates, steps=steps, witness_order=order, dead_end_order=dead_end, deadline_s=spec.deadline_s)
 
 
 def _check_ids(spec, scene, actors):
@@ -146,6 +147,8 @@ def _compile_step(step, scene, actors):
         if role not in scene.objects[ref].roles:
             fail(f"{ref} is not {role}")
 
+    if step.to == step.target:
+        fail(f"{step.target} cannot be moved onto itself")
     handle = scene.objects[step.target].handle
     if "via" in op.optional and step.via and handle and step.via != handle:
         fail(f"{step.via} is not the handle of {step.target}")
@@ -158,14 +161,11 @@ def _compile_step(step, scene, actors):
     def fill(items):
         return tuple(item.format(**values) for item in items)
 
-    gates = tuple(f for field in op.reach for f in scene.objects[getattr(step, field)].requires)
-    resting = tuple(
-        (f"{step.target}.{relation}{name}", need)
-        for name, thing in scene.objects.items() if op.takes and "support" in thing.roles
-        for relation in ("on_", "stable_on_") for need in thing.requires)
+    reaches = tuple(dict.fromkeys(
+        values[field] if field == "handle" else getattr(step, field) for field in op.reach))
     return CompiledStep(
-        **step.model_dump(), preconditions=fill(op.pre) + gates,
-        conditional_preconditions=resting, absent=fill(op.absent), add=fill(op.add),
+        **step.model_dump(), preconditions=fill(op.pre), reaches=reaches,
+        absent=fill(op.absent), add=fill(op.add),
         delete=fill(op.delete), contacts=tuple(fill(pair) for pair in op.contacts),
         observe=fill(op.observe), controls=op.controls, termination=fill(op.add) + op.verified,
         failure_evidence=op.failure, free_hands=op.hands)
@@ -215,10 +215,27 @@ def _matches(facts, pattern):
     return any(fnmatchcase(fact, pattern) for fact in facts)
 
 
-def _unmet(step, facts, actors):
+def _places(facts, thing):
+    """What `thing` is on or at."""
+    found = []
+    for fact in sorted(facts):
+        subject, _, predicate = fact.partition(".")
+        if subject == thing:
+            found += [predicate[len(r):] for r in ("stable_on_", "on_", "at_") if predicate.startswith(r)]
+    return found
+
+
+def _unmet(step, facts, actors, gates):
     missing = [f for f in step.preconditions if f not in facts]
-    missing += [need for when, need in step.conditional_preconditions
-                if when in facts and need not in facts]
+    under, todo = set(), list(step.reaches)
+    while todo:
+        thing = todo.pop()
+        if thing not in under:
+            under.add(thing)
+            todo += _places(facts, thing)
+    missing += [need for thing, need in gates if thing in under and need not in facts]
+    if OPS[step.op].takes and not _places(facts, step.target):
+        missing.append(f"{step.target} is on or at something")
     missing += [f"not {p}" for p in step.absent if _matches(facts, p)]
     for actor, hands in ((step.actor, step.free_hands), (step.to, int(step.op == "handoff"))):
         if hands:
@@ -240,10 +257,12 @@ def _carry(facts):
 
 def _apply(step, facts):
     kept = {f for f in facts if not any(fnmatchcase(f, p) for p in step.delete)}
+    if OPS[step.op].takes:  # the holder ends up where the object was
+        kept |= {f"{step.actor}.at_{place}" for place in _places(facts, step.target)[:1]}
     return _carry(kept | set(step.add))
 
 
-def _search(spec, steps, actors):
+def _search(spec, steps, actors, gates):
     """Every step must sit on some order that reaches the goals. Return one such order, and
     one that meets every precondition but cannot finish, if there is any."""
     main = [s for s in steps if not s.recovers]
@@ -288,7 +307,7 @@ def _search(spec, steps, actors):
                 if step.id in done or step.id in dead or not all(
                         done.intersection(choices.get(d, [d])) for d in step.after):
                     continue
-                if unmet := _unmet(step, facts, actors):
+                if unmet := _unmet(step, facts, actors, gates):
                     blocked[step.id] = unmet
                     continue
                 moved = True
@@ -314,19 +333,23 @@ def _search(spec, steps, actors):
         raise TaskError(f"goals are unreachable; {stuck[1]}")
     if never := [s.id for s in main if s.id not in found[0]]:
         raise TaskError(f"steps that can never succeed: {never}")
-    hazard = tuple(dead_end)  # nominal orders only, before recovery states are explored
+    hazard = tuple(dead_end)
+    nominal = list(attempts)  # recoveries are judged on these only, whatever their order
 
     # A recovery covers a failure that leaves the symbolic state unchanged (a miss, a blocked
     # approach). It must apply where the step was attempted and still let the task finish.
     # ponytail: failures that move things (a drop) need failure effects on ops; add then.
     for fix in recoveries:
-        for done, facts, step, path in list(attempts):
-            if step.id != fix.recovers or _unmet(fix, facts, actors):
+        works = False
+        for done, facts, step, path in nominal:
+            if step.id != fix.recovers or _unmet(fix, facts, actors, gates):
                 continue
             fixed = _apply(fix, facts)
-            if not _unmet(step, fixed, actors) and visit(
+            if not _unmet(step, fixed, actors, gates) and visit(
                     done | {step.id}, _apply(step, fixed), (*path, step.id)) is not None:
-                break
-        else:
+                works = True
+            elif not hazard:
+                hazard = (*path, fix.id, step.id)
+        if not works:
             raise TaskError(f"recovery steps that cannot run and allow a retry: {[fix.id]}")
     return found[1], hazard

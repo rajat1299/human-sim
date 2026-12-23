@@ -9,25 +9,34 @@ from .spec import CompiledTask, SceneInventory, SceneObject
 HINTS = ("task.requires", "task.handle", "task.station")
 
 
-def inventory(scene: contracts.Scene) -> SceneInventory:
-    """Node ids and roles, plus `task.*` parameters; other parameters are editable."""
-    objects = {
-        node.id: SceneObject(
+def inventory(scene: contracts.Scene, editable=None) -> SceneInventory:
+    """Node ids and roles, plus the `task.*` hints. A scene may also carry measured facts
+    (cup.mass_kg) as parameters, so pass `editable` names to say which may be edited."""
+    objects = {}
+    for node in scene.nodes:
+        for key, value in node.parameters.items():
+            if key.startswith("task.") and (key not in HINTS or not isinstance(value, str)
+                                            or not value.strip()):
+                raise TaskError(f"{node.id}: bad task hint {key}={value!r}")
+        objects[node.id] = SceneObject(
             roles=node.roles,
-            requires=tuple(str(node.parameters.get("task.requires", "")).split()),
+            requires=tuple(node.parameters.get("task.requires", "").split()),
             handle=node.parameters.get("task.handle"),
             station=node.parameters.get("task.station"))
-        for node in scene.nodes}
+    if editable is None:
+        editable = (f"{n.id}.{key}" for n in scene.nodes for key in n.parameters if key not in HINTS)
     return SceneInventory(
         schema="human-sim.scene-inventory.v1", source="contracts.Scene", objects=objects,
-        parameters=tuple(f"{n.id}.{key}" for n in scene.nodes for key in n.parameters
-                         if key not in HINTS))
+        parameters=tuple(editable))
 
 
 def to_record(task: CompiledTask, *, tolerances: dict, timeout_s: float,
               scoring: str) -> contracts.Task:
-    """The shared Task record. It drops per-step actions, effects and `uses`, and
-    contacts list only what steps add to the baseline described on CompiledStep."""
+    """The shared Task record. It drops invariants, gates, per-step actions, effects and
+    `uses`, and contacts list only what steps add to the baseline on CompiledStep.
+    A consumer that needs any of those must read the CompiledTask."""
+    if any(actor.hands != 2 for actor in task.actors):
+        raise TaskError("contracts.Task cannot express hand counts")
     ids = {s.id for s in task.steps}
     choices = {}
     for step in task.steps:

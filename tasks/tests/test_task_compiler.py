@@ -5,7 +5,8 @@ import pytest
 
 import contracts
 from contracts import Experiment
-from tasks import SceneInventory, TaskError, TaskSpec, compile_task, from_experiment, to_record
+from tasks import (SceneInventory, TaskError, TaskSpec, compile_task, from_experiment, inventory,
+                   to_record)
 
 ROOT = Path(__file__).parents[2]
 KITCHEN = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
@@ -39,7 +40,7 @@ def test_kitchen_graph_compiles_with_predicates():
     assert sorted(order) == sorted(by_id)
     assert all(order.index(dep) < order.index(s.id) for s in compiled.steps for dep in s.after)
     # from the scene, not the step order: only while the cup rests on the shelf
-    assert ("cup.on_shelf", "door.open") in by_id["take"].conditional_preconditions
+    assert ("shelf", "door.open") in compiled.gates and by_id["take"].reaches == ("cup",)
     assert "door.open" not in by_id["fill"].preconditions
     assert by_id["close"].contacts == (("actor.hand", "handle"),)
     assert "grasp_contact_verified" in by_id["take"].termination
@@ -114,6 +115,38 @@ def test_bad_initial_state_is_rejected(initial, match):
     rejects(task([step("x", "approach", "cup")], ["actor.at_cup"], initial), match)
 
 
+@pytest.mark.parametrize("initial", [["cup.on_shelf"], ["cup.at_shelf"],
+                                     ["cup.on_table", "table.on_shelf"]])
+def test_the_gate_follows_whatever_the_object_rests_on(initial):
+    spec = task([step("take", "grasp_and_remove", "cup")], ["actor.holding_cup"],
+                ["door.closed", *initial])
+    rejects(spec, "door.open")
+
+
+def test_an_object_with_no_location_cannot_be_taken():
+    rejects(task([step("take", "grasp_and_remove", "cup")], ["actor.holding_cup"], ["door.open"]),
+            "on or at something")
+
+
+def test_grasping_leaves_the_holder_where_the_object_was():
+    steps = [step("a_go", "approach", "table", actor="a"), step("b_go", "approach", "table", actor="b"),
+             step("take", "grasp_and_remove", "cup", ["a_go"], actor="a"),
+             step("give", "handoff", "cup", ["take", "b_go"], actor="a", to="b", via="table")]
+    compile_task(task(steps, ["b.holding_cup"], ["cup.on_table"],
+                      actors=[{"id": "a"}, {"id": "b"}]), SCENE)
+
+
+def test_recovery_verdict_ignores_the_order_recoveries_are_listed_in():
+    nominal = [step("p", "activate", "faucet"), step("go", "approach", "handle", ["p"])]
+    fixes = [step("r1", "approach", "table", recovers="go"), step("r2", "approach", "basin", recovers="p")]
+    for listed in (fixes, fixes[::-1]):
+        compile_task(task(nominal + listed, ["actor.at_handle"], ["faucet.off"]), SCENE)
+
+
+def test_an_object_cannot_be_placed_on_itself():
+    rejects(task([step("x", "place", "table", to="table")], ["table.stable_on_table"]), "itself")
+
+
 def test_two_actors_cannot_both_take_one_cup():
     steps = [step("a_take", "grasp_and_remove", "cup", actor="a"),
              step("b_take", "grasp_and_remove", "cup", actor="b")]
@@ -172,7 +205,7 @@ def test_step_deadline_cannot_exceed_task_deadline():
     rejects(task([step("x", "approach", "cup", deadline_s=9.0)], ["actor.at_cup"], deadline_s=5.0), "deadline")
 
 
-def shared_scene():
+def shared_scene(extra=None):
     """contracts.Scene built from the kitchen fixture, in the shape world/ is asked to emit."""
     nodes = []
     for name, thing in SCENE.objects.items():
@@ -182,7 +215,8 @@ def shared_scene():
                       "local": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
                       "render": [], "collision": [], "material": None, "roles": list(thing.roles),
                       "provenance": "fixture", "uncertainty_m": None, "dependencies": [],
-                      "parameters": {k: v for k, v in hints.items() if v}})
+                      "parameters": {**{k: v for k, v in hints.items() if v},
+                                     **(extra or {}).get(name, {})}})
     return contracts.Scene.model_validate_json(json.dumps({
         "schema": "human-sim.scene.v1", "units": "si", "source_frame": "fixture", "scale": 1,
         "origin_shift": [0, 0, 0], "inverse": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
@@ -193,6 +227,17 @@ def test_a_shared_scene_compiles_to_the_same_predicates():
     compiled = compile_task(KITCHEN, shared_scene())
     assert compiled.steps == compile_task(KITCHEN, SCENE).steps
     assert compiled.scene_source == "contracts.Scene"
+
+
+def test_shared_scene_parameters_and_bad_hints():
+    scene = shared_scene({"shelf": {"top_y": 1.65}, "cup": {"mass_kg": 0.3}})
+    assert inventory(scene).parameters == ("shelf.top_y", "cup.mass_kg")
+    assert inventory(scene, editable=["shelf.top_y"]).parameters == ("shelf.top_y",)
+    moved = shared_scene({"shelf": {"top_y": 1.5}, "cup": {"mass_kg": 0.3}})
+    assert compile_task(KITCHEN, scene).scene_digest != compile_task(KITCHEN, moved).scene_digest
+    for bad in ({"task.require": "door.open"}, {"task.handle": 1.0}):
+        with pytest.raises(TaskError, match="bad task hint"):
+            inventory(shared_scene({"shelf": bad}))
 
 
 def export(spec):
@@ -209,3 +254,5 @@ def test_shared_record_expands_choices_and_refuses_what_it_cannot_say():
     fix = step("reposition", "approach", "handle", recovers="open")
     with pytest.raises(TaskError, match="cannot express recovery"):
         export(task(REACH + [fix], ["actor.holding_cup"]))
+    with pytest.raises(TaskError, match="hand counts"):
+        export(task(REACH, ["actor.holding_cup"], actors=[{"id": "actor", "hands": 1}]))

@@ -22,7 +22,7 @@ from tasks.ops import INVARIANTS
 
 HERE = Path(__file__).parent
 REGISTRY = HERE / "registry.json"
-# what a multi-actor TaskSpec needs; an Experiment lists its own in requires_registry
+# needed to run any task, whether or not an Experiment lists them in requires_registry
 TASK_REQUIRES = ("scene", "capabilities", "contact_materials", "task_tolerances",
                  "initial_poses", "solver_budgets", "validation_domains")
 AVAILABLE = {"resolved", "provisional"}  # a fixture has no geometry, so it is not
@@ -67,7 +67,7 @@ class Scenario:
         try:
             return to_record(self.task, tolerances=values, timeout_s=timeout,
                              scoring=search.primary if search else "all_goals")
-        except TaskError as error:
+        except ValueError as error:  # TaskError, or contracts rejecting a value
             raise ScenarioError(f"{self.spec.id}: {error}") from None
 
     @property
@@ -121,10 +121,11 @@ def load(path, registry=REGISTRY) -> Scenario:
         return {"status": status, "ref": ref, "note": note}
 
     refs = {**mapping, "scene": scene_ref}
-    if devices:  # ponytail: reports the first unresolved device; list them all if a study has several
-        refs["device"] = next((d for d in devices if entry(d).status == "missing"), devices[0])
-    keys = [*(experiment.requires_registry if experiment else TASK_REQUIRES), "scene"]
-    keys += ["device"] * bool(devices)
+    if devices:  # ponytail: one row for all devices, showing the least available one
+        rank = ["missing", "fixture", "provisional", "resolved"]
+        refs["device"] = min(devices, key=lambda d: rank.index(entry(d).status))
+    keys = [*TASK_REQUIRES, *(experiment.requires_registry if experiment else ())]
+    keys += ["edit_bounds", "cost_model"] * bool(experiment) + ["device"] * bool(devices)
     keys += [need for name in spec.invariants for need in INVARIANTS.get(name, ())]
     requirements = {key: requirement(key, refs.get(key)) for key in dict.fromkeys(keys)}
 
@@ -136,7 +137,7 @@ def load(path, registry=REGISTRY) -> Scenario:
             _validate(experiment, scene, bounds)
             edited = [name for d in experiment.designs for name, _ in d.edits_m]
             unbounded = [v for v in dict.fromkeys((*experiment.search.variables, *edited))
-                         if v not in bounds]
+                         if not {"delta_m", "choices"} & set(bounds.get(v, ()))]
             if unbounded:
                 requirements["edit_bounds"] = {
                     "status": "missing", "ref": mapping.get("edit_bounds"),
@@ -145,8 +146,12 @@ def load(path, registry=REGISTRY) -> Scenario:
             task = compile_task(spec, scene)
         except TaskError as error:
             raise ScenarioError(f"{spec.id}: {error}") from None
-    tolerances = {name: item["value"]
-                  for name, item in entry(mapping.get("task_tolerances")).data.items()}
+    tolerances = {}
+    for name, item in entry(mapping.get("task_tolerances")).data.items():
+        value = item.get("value")
+        if type(value) not in (int, float) or value < 0:
+            raise ScenarioError(f"tolerance {name} needs a non-negative number, not {value!r}")
+        tolerances[name] = value
     return Scenario(spec, scene, task, requirements, tolerances)
 
 
@@ -166,7 +171,7 @@ def _validate(experiment, scene, bounds):
         for name, delta in design.edits_m:
             if name not in scene.parameters:
                 problems.append(f"design {design.id} edits unknown parameter {name}")
-            elif name in bounds:
+            elif bounds.get(name):
                 low, high = bounds[name].get("delta_m", (None, None))
                 if low is None or not low <= delta <= high:
                     problems.append(f"design {design.id}: {name} {delta:+} m is outside its bounds")

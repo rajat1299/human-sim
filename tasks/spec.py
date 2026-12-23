@@ -59,7 +59,7 @@ class TaskSpec(Record):
 
 class CompiledStep(Step):
     preconditions: Names
-    conditional_preconditions: tuple[tuple[Name, Name], ...]  # (when this holds, require that)
+    reaches: Names  # also needs the gates of these and of whatever they rest on
     absent: Names  # fact patterns that must not match
     add: Names
     delete: Names  # fact patterns removed before `add`
@@ -74,7 +74,11 @@ class CompiledStep(Step):
 
 
 class CompiledTask(Record):
-    """State rule the step effects assume: a held object is wherever its holder is.
+    """State rules the step effects assume:
+    - a held object is wherever its holder is, and after a grasp the holder is where it was;
+    - an object can only be taken while it is on or at something;
+    - a step needs the `gates` of each object in `reaches`, and of everything under it
+      (followed through on_, stable_on_ and at_ facts).
     Steps overlapping in time and the `uses` resources are left to the planner."""
 
     schema_id: Literal["human-sim.compiled-task.v1"] = Field(alias="schema")
@@ -85,9 +89,11 @@ class CompiledTask(Record):
     initial: Names
     goals: Names
     invariants: Names
+    gates: tuple[tuple[Name, Name], ...]  # (object, fact needed to reach it)
     steps: tuple[CompiledStep, ...]
     witness_order: Names  # one symbolically valid order, not a motion witness
-    dead_end_order: Names  # an order that meets every precondition yet cannot finish; () if none
+    # an order, possibly using a recovery, that meets every precondition yet cannot finish
+    dead_end_order: Names
     deadline_s: PositiveFloat | None = None
 
     def digest(self):

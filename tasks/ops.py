@@ -20,8 +20,8 @@ class Op:
     verified: tuple = ()  # termination conditions beyond the added facts
     failure: tuple = ("collision", "reach", "timeout")
     roles: tuple = ()  # (step field, role the object must have)
-    reach: tuple = ()  # step fields whose scene `requires` become preconditions
-    takes: bool = False  # also needs what the target's current support requires
+    reach: tuple = ()  # step fields (or "handle") whose gates, and supports' gates, apply
+    takes: bool = False  # lifts the target from where it rests
 
 
 _WALK = Op(add=("{actor}.at_{target}",), delete=("{actor}.at_*",), controls=("root",),
@@ -34,11 +34,11 @@ OPS = {
     "open": Op(
         pre=("{target}.closed", "{actor}.at_{handle}"), add=("{target}.open",),
         delete=("{target}.closed",), optional=("via",), hands=1, contacts=_HAND,
-        roles=(("target", "openable"),), reach=("target",)),
+        roles=(("target", "openable"),), reach=("target", "handle")),
     "close": Op(
         pre=("{target}.open",), add=("{target}.closed", "{actor}.at_{handle}"),
         delete=("{target}.open", "{actor}.at_*"), optional=("via",), hands=1, contacts=_HAND,
-        roles=(("target", "openable"),), reach=("target",)),
+        roles=(("target", "openable"),), reach=("target", "handle")),
     "grasp_and_remove": Op(
         absent=("*.holding_{target}",), add=("{actor}.holding_{target}",),
         delete=("{actor}.at_*", "{target}.on_*", "{target}.stable_on_*", "{target}.at_*"), hands=1,

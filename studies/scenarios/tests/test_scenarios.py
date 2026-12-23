@@ -32,7 +32,8 @@ def test_scenarios_compile_and_report_missing_data(path):
 def test_dropping_a_requirement_does_not_hide_it(tmp_path):
     scenario = load(variant(tmp_path, lambda d: d.update(requires_registry=[])))
     assert scenario.status == "unresolved"
-    assert {"scene", "device", "capabilities"} <= set(scenario.requirements)
+    assert {"scene", "device", "capabilities", "initial_poses", "cost_model", "edit_bounds",
+            "solver_budgets", "validation_domains"} <= set(scenario.requirements)
 
 
 def test_a_non_scene_reference_is_a_missing_scene(tmp_path):
@@ -61,11 +62,12 @@ def test_scenarios_export_the_shared_task_record(path):
     assert record.tolerances["cup_tilt_max_rad"] > 0 and "task_timeout_s" not in record.tolerances
 
 
-def test_the_shared_task_record_has_no_per_step_actions_yet():
-    """Schema request to Codex: a planner needs op, actor, preconditions, effects, contacts."""
+@pytest.mark.parametrize("field", ["steps", "invariants", "gates"])
+def test_the_shared_task_record_cannot_carry_these_yet(field):
+    """Schema request to Codex: a planner and verifier need each of these."""
     data = load(AISLE).task_record().model_dump(mode="json", by_alias=True)
-    with pytest.raises(ValidationError, match="steps\n.*Extra inputs"):
-        Task.model_validate_json(json.dumps({**data, "steps": []}))
+    with pytest.raises(ValidationError, match=f"{field}\n.*Extra inputs"):
+        Task.model_validate_json(json.dumps({**data, field: []}))
 
 
 @pytest.mark.parametrize("field, value", [
