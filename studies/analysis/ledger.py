@@ -29,6 +29,12 @@ class Trial(Record):
     cluster: Name  # independent unit that the bootstrap resamples
     groups: tuple[tuple[Name, Name], ...] = ()  # prespecified (dimension, value)
 
+    @model_validator(mode="after")
+    def labels(self):
+        if any("=" in dimension for dimension, _ in self.groups):
+            raise ValueError("a group dimension cannot contain '='")  # labels are dimension=value
+        return self
+
 
 class Result(Record):
     key: TrialKey
@@ -59,6 +65,9 @@ class Study(Record):
         if not self.trials:
             raise ValueError("a study needs at least one assigned trial")
         unique(t.key for t in self.trials)
+        # repeated observations of one body must be resampled together
+        if len({(t.key.participant, t.cluster) for t in self.trials}) > len({t.key.participant for t in self.trials}):
+            raise ValueError("a participant belongs to more than one cluster")
         return self
 
     @property
@@ -81,10 +90,13 @@ class Ledger(Record):
         return self
 
     def rows(self):
-        """(trial, result) for every assigned trial. A missing job is an error, never dropped."""
+        """(trial, result) for every assigned trial, in key order so ledgers of one study align.
+
+        A missing job is an error, never dropped.
+        """
         found = {r.key: r for r in self.results}
         return [(t, found.get(t.key) or Result(key=t.key, status="error", reason="missing_result"))
-                for t in self.study.trials]
+                for t in sorted(self.study.trials, key=lambda t: t.key.model_dump_json())]
 
 
 def summarize(ledger):

@@ -20,8 +20,9 @@ FLAT = CostModel(currency="USD", budget=500.0, rates=(
     ("shelf.top_y", 100.0, 0.0), ("door.hinge_side", 50.0, 0.0), ("cup.rest_z", 0.0, 0.0)))
 PRICED = CostModel(currency="USD", budget=500.0, rates=(
     ("shelf.top_y", 100.0, 1000.0), ("door.hinge_side", 50.0, 0.0), ("cup.rest_z", 400.0, 0.0)))
-SEARCH = study(8)
-HOLDOUT = study(8, seed=9083, prefix="h")
+POLICIES = ("standing", "seated")
+SEARCH = study(8, policies=POLICIES)
+HOLDOUT = study(8, seed=9083, prefix="h", policies=POLICIES)
 
 
 def outcomes(edits, s):
@@ -32,12 +33,13 @@ def outcomes(edits, s):
             for i in range(len(s.trials))]
 
 
-def evaluate(design, edits, s):
-    return ledger(s, outcomes(edits, s), design, effort=[30.0 + 100 * dict(edits).get("shelf.top_y", 0)] * len(s.trials))
+def evaluate(design, edits, s, variant=""):
+    effort = [30.0 + 100 * dict(edits).get("shelf.top_y", 0)] * len(s.trials)
+    return ledger(s, outcomes(edits, s), design, variant=variant, effort=effort)
 
 
 def confirm(design, edits, s, nuisance):
-    return evaluate(design, edits, s)
+    return evaluate(design, edits, s, nuisance)
 
 
 def passing_checks(edits):
@@ -90,8 +92,9 @@ def test_abstains_when_evidence_is_missing(override, reason):
 
 def test_over_budget_candidates_never_reach_the_front():
     result = run(cost_model=CostModel(currency="USD", budget=120.0, rates=PRICED.rates))
-    over = candidate(result, "shelf.top_y=-0.15")
-    assert over["constraints"]["within_budget"] == "fail" and not over["on_front"]
+    over = next(c for c in result["rejected"] if c["id"] == "shelf.top_y=-0.15")
+    assert over["constraints"]["within_budget"] == "fail"
+    assert over["id"] not in [c["id"] for c in result["candidates"]]
 
 
 def test_an_execution_error_blocks_the_recommendation():
@@ -108,7 +111,7 @@ def test_an_execution_error_blocks_the_recommendation():
 
 def test_a_gain_that_fails_to_hold_out_under_a_nuisance_is_not_recommended():
     def slippery(design, edits, s, nuisance):
-        return ledger(s, outcomes(() if nuisance == "friction" else edits, s), design)
+        return ledger(s, outcomes(() if nuisance == "friction" else edits, s), design, variant=nuisance)
 
     result = run(confirm=slippery)
     assert result["decision"] == "abstain"
@@ -117,29 +120,34 @@ def test_a_gain_that_fails_to_hold_out_under_a_nuisance_is_not_recommended():
 
 def test_search_and_holdout_bodies_must_be_disjoint():
     with pytest.raises(ValueError, match="overlap"):
-        run(holdout=study(8, seed=9083))
+        run(holdout=study(8, seed=9083, policies=POLICIES))
     with pytest.raises(ValueError, match="holdout seed"):
-        run(holdout=study(8, seed=1, prefix="h"))
+        run(holdout=study(8, seed=1, prefix="h", policies=POLICIES))
 
 
 def test_evaluator_must_answer_for_the_frozen_study():
     with pytest.raises(ValueError, match="another study"):
-        run(evaluate=lambda design, edits, s: ledger(study(2), ["pass"] * 2, design))
+        run(evaluate=lambda design, edits, s: ledger(study(2, policies=POLICIES), ["pass"] * 2, design))
 
 
-def test_budgeted_search_finds_the_edit_without_claiming_exhaustion():
+def test_budgeted_search_finds_an_undeclared_edit_without_claiming_exhaustion():
+    fine = DesignSpace(variables=(
+        Variable(name="shelf.top_y", element="shelf", values=increments(-0.3, 0, 0.05)),
+        Variable(name="door.hinge_side", element="door", values=("left", "right"), original="left"),
+    ))
+    needs_25cm = lambda edits, s: ["pass" if -dict(edits).get("shelf.top_y", 0) >= 0.25 - 1e-9 else "fail"
+                                   for _ in s.trials]
     calls = []
 
-    def counted(design, edits, s):
+    def counted(design, edits, s, variant=""):
         calls.append(design)
-        return evaluate(design, edits, s)
+        return ledger(s, needs_25cm(edits, s), design, variant=variant)
 
-    result = run(evaluate=counted, max_candidates=6)
+    result = optimize(EXPERIMENT, fine, SEARCH, counted, check=passing_checks, cost_model=FLAT,
+                      max_candidates=10, replicates=50)
+    assert "shelf.top_y=-0.25" in result["front"] or "shelf.top_y=-0.3" in result["front"]
     assert not result["exhaustive"]
-    assert result["recommended"] == "shelf.top_y=-0.15"
-    assert len(calls) == len(set(calls))  # cached, never evaluated twice
-    # 3 declared designs plus at most 6 searched
-    assert len(calls) <= 9
+    assert len(calls) == len(set(calls)) <= 13  # 3 declared plus at most 10 searched, none twice
 
 
 def test_admissible_screen_skips_work_and_is_audited():
@@ -190,3 +198,156 @@ def test_locked_and_undeclared_variables_are_refused():
     with pytest.raises(ValueError, match="not declared"):
         optimize(EXPERIMENT, rogue, SEARCH, evaluate)
     assert increments(-0.1, 0.05, 0.05) == (-0.1, -0.05, 0.0, 0.05)
+
+
+def test_a_partial_enumeration_is_not_exhaustive_and_a_full_one_is():
+    every = tuple(Variable(name=n, element=n, values=(0.05,)) for n in EXPERIMENT.search.variables)
+    full = optimize(EXPERIMENT, DesignSpace(variables=every), SEARCH, evaluate, replicates=20)
+    assert full["exhaustive"] and full["unsearched_variables"] == []
+    assert not run()["exhaustive"]
+
+
+def test_a_design_outside_declared_bounds_is_shown_but_never_recommended():
+    tight = DesignSpace(variables=(
+        Variable(name="shelf.top_y", element="shelf", values=increments(-0.08, 0, 0.04)),))
+    result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, cost_model=FLAT,
+                      holdout=HOLDOUT, confirm=confirm, replicates=50)
+    outside = candidate(result, "shelf.top_y=-0.15")  # the declared design "lower"
+    assert not outside["within_space"] and outside["confirmations"] == {}
+    assert result["recommended"] != "shelf.top_y=-0.15"
+
+
+def test_a_finalist_limit_cannot_hide_a_tradeoff():
+    result = run(cost_model=PRICED, max_finalists=1)
+    assert result["decision"] == "tradeoffs" and result["recommended"] is None
+
+
+def test_only_front_candidates_are_confirmed():
+    result = run()
+    assert candidate(result, "shelf.top_y=-0.05")["confirmations"] == {}
+
+
+def test_a_gain_that_harms_a_group_is_not_recommended():
+    groups = ["short"] * 6 + ["long"] * 2
+    search = study(8, groups=groups, policies=POLICIES)
+    holdout = study(8, seed=9083, prefix="h", groups=groups, policies=POLICIES)
+
+    def lopsided(design, edits, s, variant=""):
+        if edits:
+            statuses = ["pass"] * 6 + ["fail"] * 2
+        else:
+            statuses = ["fail"] * 6 + ["pass"] * 2
+        return ledger(s, statuses, design, variant=variant)
+
+    def attempt(**options):
+        return optimize(EXPERIMENT, SPACE, search, lopsided, check=passing_checks, cost_model=FLAT,
+                        holdout=holdout, confirm=lopsided, replicates=50, **options)
+
+    strict = attempt()
+    assert strict["decision"] == "abstain" and strict["confirmed"] == []
+    assert candidate(strict, "shelf.top_y=-0.15")["confirmations"] == {}
+    assert attempt(max_group_loss=1.0)["confirmed"]
+
+
+def test_the_group_limit_also_applies_to_held_out_bodies():
+    groups = ["short"] * 6 + ["long"] * 2
+    search = study(8, groups=groups, policies=POLICIES)
+    holdout = study(8, seed=9083, prefix="h", groups=groups, policies=POLICIES)
+
+    def heldout_harm(design, edits, s, nuisance):
+        statuses = ["pass"] * 6 + ["fail"] * 2 if edits else ["fail"] * 6 + ["pass"] * 2
+        return ledger(s, statuses, design, variant=nuisance)
+
+    result = optimize(EXPERIMENT, SPACE, search, evaluate, check=passing_checks, cost_model=FLAT,
+                      holdout=holdout, confirm=heldout_harm, replicates=50)
+    assert result["decision"] == "abstain"
+    assert any("group loss limit" in r for r in result["reasons"])
+
+
+@pytest.mark.parametrize("where", ["search", "holdout"])
+def test_unresolved_outcomes_are_not_an_improvement(where):
+    def vague(design, edits, s, variant=""):
+        statuses = ["unknown"] * 8 if edits else outcomes(edits, s)
+        return ledger(s, statuses, design, variant=variant)
+
+    result = run(**({"evaluate": vague} if where == "search" else {"confirm": vague}))
+    assert result["decision"] == "abstain" and result["confirmed"] == []
+
+
+@pytest.mark.parametrize("broken", ["base", "candidate"])
+def test_a_holdout_error_blocks_the_recommendation(broken):
+    def crashing(design, edits, s, nuisance):
+        statuses = outcomes(edits, s)
+        if nuisance == "load" and (design == "base") == (broken == "base"):
+            statuses[0] = None
+        return ledger(s, statuses, design, variant=nuisance)
+
+    result = run(confirm=crashing)
+    assert result["decision"] == "abstain"
+    assert any("errors block" in r for r in result["reasons"])
+
+
+def test_an_invalid_assembly_is_rejected_before_simulation():
+    calls = []
+
+    def counted(design, edits, s):
+        calls.append(design)
+        return evaluate(design, edits, s)
+
+    def checks(edits):
+        verdict = passing_checks(edits)
+        if dict(edits).get("door.hinge_side") == "right":
+            verdict["valid_assembly"] = "fail"
+        return verdict
+
+    result = run(evaluate=counted, check=checks)
+    assert result["recommended"] == "shelf.top_y=-0.15"
+    assert not any("hinge_side=right" in c for c in calls) and len(result["rejected"]) == 4
+
+
+def test_unresolved_constraints_cannot_displace_a_fully_checked_design():
+    def checks(edits):
+        verdict = passing_checks(edits)
+        if dict(edits).get("shelf.top_y") == -0.15:
+            verdict["valid_assembly"] = "unknown"
+        return verdict
+
+    result = run(check=checks)
+    assert result["recommended"] == "shelf.top_y=-0.1"
+    assert any("shelf.top_y=-0.15" in r for r in result["reasons"])  # and it says what it passed over
+
+
+def test_effort_alone_cannot_make_designs_dominate_each_other_in_a_cycle():
+    s = study(3, policies=POLICIES)
+    passes = {0.05: (0, 1), 0.1: (1, 2), 0.15: (0, 2)}
+    effort = {0.05: [1, 2, 0], 0.1: [0, 1, 2], 0.15: [2, 0, 1]}
+    three = DesignSpace(variables=(
+        Variable(name="shelf.top_y", element="shelf", values=tuple(-d for d in passes)),))
+
+    def cyclic(design, edits, s):
+        drop = -dict(edits).get("shelf.top_y", 0)
+        statuses = ["pass" if i in passes.get(drop, ()) else "fail" for i in range(3)]
+        return ledger(s, statuses, design, effort=[float(x) for x in effort.get(drop, [0, 0, 0])])
+
+    result = optimize(EXPERIMENT, three, s, cyclic, check=passing_checks, cost_model=FLAT, replicates=20)
+    assert {"shelf.top_y=-0.05", "shelf.top_y=-0.1", "shelf.top_y=-0.15"} <= set(result["front"])
+
+
+def test_confirmation_must_use_the_searched_scene_and_respond_to_perturbations():
+    def stale(design, edits, s, nuisance):
+        return ledger(s, outcomes(edits, s), design, revision="stale", variant=nuisance)
+
+    with pytest.raises(ValueError, match="scene revision"):
+        run(confirm=stale)
+    with pytest.raises(ValueError, match="ignored"):
+        run(confirm=lambda design, edits, s, nuisance: evaluate(design, edits, s))
+
+
+def test_holdout_and_study_must_cover_what_was_searched():
+    with pytest.raises(ValueError, match="declared policies"):
+        optimize(EXPERIMENT, SPACE, study(8), evaluate)
+    with pytest.raises(ValueError, match="task and policy"):
+        run(holdout=study(8, seed=9083, prefix="h"))
+    grouped = study(8, groups=["a"] * 8, policies=POLICIES)
+    with pytest.raises(ValueError, match="group"):
+        optimize(EXPERIMENT, SPACE, grouped, evaluate, holdout=HOLDOUT)

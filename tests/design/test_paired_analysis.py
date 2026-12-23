@@ -86,8 +86,14 @@ def test_bootstrap_resamples_clusters_and_is_reproducible():
 def test_only_one_frozen_study_can_be_paired():
     with pytest.raises(ValueError, match="different frozen studies"):
         compare(ledger(study(2), ["pass"] * 2), ledger(study(2, seed=1), ["pass"] * 2))
-    s = study(3)
-    assert s.digest == Study(**{**dict(s), "trials": s.trials[::-1]}).digest
+    s = study(4, groups=["a", "a", "b", "b"])
+    flipped = Study(**{**dict(s), "trials": s.trials[::-1]})
+    assert s.digest == flipped.digest
+    # the same outcomes listed in another order must still pair body with body
+    a = ledger(s, ["pass", "pass", "fail", "fail"])
+    b = ledger(flipped, ["pass", "pass", "fail", "fail"], "b")  # p3 and p2 now pass
+    result = compare(a, b)
+    assert result["change"]["lost"] == 0.5 and result["groups"]["arm=a"]["lower"] == -1
 
 
 def test_unassigned_duplicate_and_unevidenced_results_are_rejected():
@@ -99,3 +105,22 @@ def test_unassigned_duplicate_and_unevidenced_results_are_rejected():
         Study(**{**dict(s), "trials": s.trials * 2})
     with pytest.raises(ValueError, match="requires evidence"):
         Result(key=s.trials[0].key, status="pass")
+
+
+def test_bootstrap_uses_trial_weights():
+    s = study(2, weights=[9.0, 1.0])
+    result = compare(ledger(s, ["fail", "fail"]), ledger(s, ["pass", "fail"], "b"))
+    assert result["change"]["lower"] == 0.9
+    # resamples are all-first (1), mixed (0.9) or all-second (0); unweighted would give 0.5
+    assert result["sampling_interval"]["lower"] == (0, 1)
+    values = compare(ledger(s, ["fail", "fail"]), ledger(s, ["pass", "fail"], "b"), level=0.2)
+    assert values["sampling_interval"]["lower"] == (0.9, 0.9)
+
+
+def test_split_clusters_and_colliding_group_labels_are_rejected():
+    s = study(1, draws=2)
+    split = (s.trials[0], s.trials[1].model_copy(update={"cluster": "other"}))
+    with pytest.raises(ValueError, match="more than one cluster"):
+        Study(**{**dict(s), "trials": split})
+    with pytest.raises(ValueError, match="cannot contain"):
+        type(s.trials[0])(**{**dict(s.trials[0]), "groups": (("a=b", "c"),)})

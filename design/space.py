@@ -5,7 +5,7 @@ ids and the constraint check. Numeric values are deltas from base in metres on t
 manufacturing increment; string values replace `original`.
 """
 
-from math import prod
+from math import isclose
 
 from pydantic import NonNegativeFloat, model_validator
 
@@ -79,9 +79,17 @@ class DesignSpace(Record):
     def searchable(self):
         return [v for v in self.variables if not v.locked and len(v.choices) > 1]
 
-    @property
-    def size(self):
-        return prod(len(v.choices) for v in self.searchable)
+    def permits(self, edits):
+        """True only if every edit is an allowed value of an unlocked variable."""
+        def allowed(name, value):
+            variable = self.by_name.get(name)
+            if variable is None:
+                return False
+            if isinstance(value, str):
+                return value in variable.choices
+            return any(not isinstance(c, str) and isclose(c, value, abs_tol=1e-9) for c in variable.choices)
+
+        return all(allowed(name, value) for name, value in edits)
 
     def edits(self, assignment):
         """Canonical edit tuple: sorted, no-ops removed."""

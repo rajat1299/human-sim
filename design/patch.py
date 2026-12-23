@@ -12,12 +12,15 @@ def export_patch(result, candidate_id, space):
         raise ValueError(f"unknown candidate {candidate_id}")
     if not candidate["edits"]:
         raise ValueError("the baseline has nothing to patch")
-    edits, reverse, locations, impacted, unresolved = [], [], [], set(), []
+    edits, reverse, locations, impacted, unresolved, instructions = [], [], [], set(), [], []
     for name, value in candidate["edits"]:
         variable = space.by_name.get(name)
         edits.append((name, value))
         reverse.append((name, variable.original if isinstance(value, str) else -value))
-        locations.append({"variable": name, "element": variable.element if variable else None})
+        element = variable.element if variable else None
+        locations.append({"variable": name, "element": element})
+        change = f"set to {value}" if isinstance(value, str) else f"change by {value:+g} m"
+        instructions.append(f"{element or 'unidentified element'}: {change} ({name})")
         if variable and variable.impacted:
             impacted.update((variable.element, *variable.impacted))
         else:
@@ -29,6 +32,7 @@ def export_patch(result, candidate_id, space):
         "edits": edits,
         "reverse_edits": reverse,
         "locations": locations,
+        "instructions": instructions,  # for edits world/ cannot write to a copy
         "impacted_ids": sorted(impacted),
         "unresolved_impacts": unresolved,
         "constraints": candidate["constraints"],
