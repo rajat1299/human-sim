@@ -6,8 +6,10 @@ Callables supplied by the integrator:
   check(edits) -> {constraint: "pass" | "fail" | "unknown"}
   screen(edits) -> trial keys PROVEN to fail (an exclusion bound, not a heuristic)
 
-Evidence digests must cover the nuisance. An edited scene needs its own revision, and
-every confirmation except geometry must report the revision that was searched.
+Every edited scene needs its own revision. A confirmation ledger declares the nuisance it
+applied; every one except geometry must report the revision that was searched, so carry
+stance, friction and load in the trial's uncertainty draw rather than in the scene. The
+declaration is trusted: identical evidence is flagged but cannot prove a run was skipped.
 
 The result never claims a global optimum.
 """
@@ -28,9 +30,8 @@ PAIRED = {"effort": "effort", "time": "time_s"}  # minimized, compared trial by 
 
 
 def _group_loss(comparison):
-    """Worst conservative loss over prespecified groups (the whole study if none)."""
-    groups = comparison["groups"].values() or [comparison["change"]]
-    return max(0.0, *(-g["lower"] for g in groups))
+    """Worst conservative loss over the policies and prespecified groups."""
+    return max(0.0, *(-g["lower"] for g in comparison["groups"].values()))
 
 
 def _search(variables, space, score, budget, seeds, rng):
@@ -145,9 +146,14 @@ def _validate(experiment, space, study, holdout):
         raise ValueError("search study is for another scenario than the experiment")
     if study.seed != experiment.seed:
         raise ValueError("search study does not use the experiment seed")
-    missing = {p.id for p in experiment.policies} - {t.key.policy for t in study.trials}
-    if missing:
-        raise ValueError(f"study has no trials for declared policies {sorted(missing)}")
+    declared_policies = {p.id for p in experiment.policies}
+    for name, cohort in (("study", study), ("holdout", holdout)):
+        if cohort is None:
+            continue
+        if {t.key.policy for t in cohort.trials} != declared_policies:
+            raise ValueError(f"{name} trials must cover exactly the declared policies")
+        if experiment.population.weighting == "uniform" and len({t.weight for t in cohort.trials}) > 1:
+            raise ValueError(f"{name} weights are not uniform as the experiment declares")
     if holdout is None:
         return
     if holdout.seed != experiment.population.holdout_seed:
@@ -179,15 +185,17 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     def run(edits):
         if edits not in ledgers:
             ledger = checked(evaluate(design_id(edits), edits, study), edits, study)
-            if edits and ledger.revision == ledgers[()].revision:
-                raise ValueError(f"{design_id(edits)} was evaluated on the unedited scene revision")
+            if ledger.nuisance is not None:
+                raise ValueError("a search ledger cannot carry a nuisance perturbation")
+            if any(ledger.revision == other.revision for other in ledgers.values()):
+                raise ValueError(f"{design_id(edits)} was evaluated on another design's scene revision")
             ledgers[edits] = ledger
         return ledgers[edits]
 
     def constraints_of(edits):
         cost = cost_model.cost(edits) if cost_model else None
         reported = dict(check(edits)) if check else {}
-        constraints = {}
+        constraints = dict(reported)  # a reported failure counts even if undeclared
         for name in experiment.search.constraints:
             if name != "within_budget":
                 constraints[name] = reported.get(name, "unknown")
@@ -305,21 +313,23 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     if holdout is None or confirm is None:
         reasons.append("no held-out detailed confirmation was available")
     elif finalists:
-        def confirmed(edits, nuisance, nominal=None):
+        def confirmed(edits, nuisance):
             ledger = checked(confirm(design_id(edits), edits, holdout, nuisance), edits, holdout)
+            if ledger.nuisance != nuisance:
+                raise ValueError(f"evaluator did not declare the {nuisance} perturbation")
             # only a geometry perturbation may move the scene
             if nuisance != "geometry" and ledger.revision != ledgers[edits].revision:
                 raise ValueError(f"{nuisance} confirmation ran on another scene revision than the search")
-            if nominal is not None:
-                before = {r.key: r.evidence for r in nominal.results if r.evidence}
-                if any(before.get(r.key) == r.evidence for r in ledger.results if r.evidence):
-                    raise ValueError(f"evaluator ignored the {nuisance} perturbation")
             return ledger
 
         def perturbed(edits):
-            nominal = confirmed(edits, NUISANCES[0])
-            return {NUISANCES[0]: nominal,
-                    **{n: confirmed(edits, n, nominal) for n in NUISANCES[1:]}}
+            out = {n: confirmed(edits, n) for n in NUISANCES}
+            nominal = [(r.key, r.evidence) for _, r in out[NUISANCES[0]].rows()]
+            for n in NUISANCES[1:]:
+                if [(r.key, r.evidence) for _, r in out[n].rows()] == nominal:
+                    reasons.append(f"{design_id(edits)}: every {n} result is identical to nominal; "
+                                   "check that the evaluator applied it")
+            return out
 
         references = perturbed(())
         errors += [f"base/{n}" for n, ledger in references.items() if not summarize(ledger)["publishable"]]
@@ -373,10 +383,12 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
             reasons.append(f"{ahead} score at least as well but have unresolved constraints "
                            "or lie outside declared bounds")
     if not any(t.groups for t in study.trials):
-        reasons.append("no prespecified groups: only the overall change was limited")
+        reasons.append("no prespecified groups: losses were limited by policy only")
     cohort = {"declared": experiment.population.identities,
               "search_by_policy": bodies,
-              "holdout": len({t.key.participant for t in holdout.trials}) if holdout else 0}
+              "holdout_by_policy": {p.id: len({t.key.participant for t in holdout.trials
+                                               if t.key.policy == p.id})
+                                    for p in experiment.policies} if holdout else {}}
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
     return {

@@ -12,11 +12,11 @@ Consumed: `contracts.inputs.Experiment`, `contracts.records.Outcome`, `Patch`, `
 
 ## Tests
 
-`uv run pytest -q` (Python 3.13.18, default dependencies): 167 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
+`uv run pytest -q` (Python 3.13.18, default dependencies): 174 passed, 6 skipped, 0 failed. The skips are other owners' tests for the optional `physics` and `gnm` extras. `docs/human-sim/oracle.py` matches `expected.json`.
 
 Every outcome the design tests use is a made-up fixture or the supplied diagnostic. **No design has been evaluated by a real simulation.**
 
-Two Opus 5.6 reviews were run. Both found ways to get an unsupported "recommend". The reported cases were fixed and have regression tests. The fixes made after the second review have not had a third review.
+Three Opus 5.6 reviews were run. Each found ways to get an unsupported "recommend". The reported cases were fixed and have regression tests. The fixes made after the third review have not been reviewed again.
 
 ## Input digests (SHA-256)
 
@@ -53,7 +53,7 @@ result = optimize(experiment, space, study, evaluate, check=check, cost_model=co
 ```
 
 - `evaluate(design_id, edits, study) -> Ledger`
-- `confirm(design_id, edits, study, nuisance) -> Ledger` for `nominal`, `stance`, `friction`, `load`, `geometry`. Evidence digests must cover the nuisance. Only `geometry` may change the scene revision.
+- `confirm(design_id, edits, study, nuisance) -> Ledger` for `nominal`, `stance`, `friction`, `load`, `geometry`. The ledger sets `nuisance` to the one applied. Only `geometry` may change the scene revision, so carry the others in the trial uncertainty draw.
 - `check(edits) -> {constraint: "pass" | "fail" | "unknown"}` (world/)
 - `screen(edits) -> trial keys proven to fail` (optional)
 - `DesignSpace` comes from world/: variables, source element, allowed deltas, current value, dependent ids, locked flag.
@@ -63,6 +63,9 @@ result = optimize(experiment, space, study, evaluate, check=check, cost_model=co
 
 - No recommendation is made when any declared policy has fewer bodies than `population.identities`. The front and confirmations are still returned and `reasons` states the shortfall. This was decided on 2026-12-23 by the project coordinator (a Claude session), not by the owner, and is one condition in `design/search.py`. No minimum is applied to the holdout cohort.
 - The sampling interval is reported and does not gate the decision.
+- The nuisance declaration is trusted. An evaluator that labels a run without applying the perturbation cannot be detected from ledgers; wholly identical evidence is only flagged.
+- Study and holdout must cover exactly the declared policies, with equal weights under `uniform` weighting. Other weightings are not validated.
+- Losses are limited per policy and per prespecified group.
 - No group loss limit or budget is declared in `experiment.json`. The default limit is zero loss. A missing cost model leaves `within_budget` unknown, so nothing is recommended.
 - v1 outcomes carry no scene revision, so ledgers read from a run use a `standin:` revision and `export_patch` writes no contract patch for them.
 - The coordinate search climbs on verified mass only and can miss interacting edits.
@@ -79,6 +82,16 @@ Each example is rejected by the current models. To reproduce, validate the `cont
 | Stated edit semantics | `Patch` + `"edit_semantics": "absolute"` | `extra_forbidden` | the experiment uses deltas; the patch example looks absolute |
 | Group loss limit | `Experiment.search` + `"max_group_loss": 0.0` | `extra_forbidden` | the declared constraint has nowhere to live |
 | Categorical design edits | `Design` `{"id": "x", "edits_m": [["door.hinge_side", "left"]]}` | `float_type` | `door.hinge_side` is a declared search variable |
+
+## What `hs optimize` and `hs compare` need to call this code
+
+`runtime/` still uses its own comparison and an optimizer that always abstains. Codex owns it.
+
+1. `hs compare`: build both sides with `ledgers_from_run` and call `compare`. This works on today's run bundles.
+2. `hs optimize`: call `design.optimize`. It needs from `runtime/` an `evaluate` that runs an edited scene on a named cohort, a `confirm` that applies each of the five nuisances and declares it, a holdout cohort drawn with `population.holdout_seed`, and a distinct scene revision per design.
+3. From `world/`: the `DesignSpace` with current values, and the constraint `check`.
+4. From a registry: a `CostModel` with a budget.
+5. `hs export`: call `export_patch`, which withholds the contract patch until revisions are real scene digests.
 
 ## Next dependency
 

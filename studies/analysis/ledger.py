@@ -81,6 +81,7 @@ class Ledger(Record):
     study: Study
     design: Name
     revision: Name  # scene revision digest this design was evaluated on
+    nuisance: Name | None = None  # perturbation applied in a confirmation run
     results: tuple[Result, ...]
 
     @model_validator(mode="after")

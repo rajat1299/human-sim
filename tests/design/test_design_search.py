@@ -354,15 +354,18 @@ def test_confirmation_must_use_the_searched_scene_and_respond_to_perturbations()
 
     with pytest.raises(ValueError, match="scene revision"):
         run(confirm=stale)
-    with pytest.raises(ValueError, match="ignored"):
-        run(confirm=lambda design, edits, s, nuisance: evaluate(design, edits, s))
 
 
 def test_holdout_and_study_must_cover_what_was_searched():
     with pytest.raises(ValueError, match="declared policies"):
         optimize(EXPERIMENT, SPACE, study(8), evaluate)
-    with pytest.raises(ValueError, match="task and policy"):
+    with pytest.raises(ValueError, match="holdout trials must cover"):
         run(holdout=study(8, seed=9083, prefix="h"))
+    other_task = study(8, seed=9083, prefix="h", policies=POLICIES)
+    other_task = Study(**{**dict(other_task), "trials": tuple(
+        t.model_copy(update={"key": t.key.model_copy(update={"task": "wave"})}) for t in other_task.trials)})
+    with pytest.raises(ValueError, match="task and policy"):
+        run(holdout=other_task)
     grouped = study(8, groups=["a"] * 8, policies=POLICIES)
     with pytest.raises(ValueError, match="group"):
         optimize(EXPERIMENT, SPACE, grouped, evaluate, holdout=HOLDOUT)
@@ -386,7 +389,7 @@ def test_a_failed_finalist_does_not_hide_what_it_displaced():
 
     def heldout(design, edits, s, nuisance):
         unlucky = dict(edits).get("shelf.top_y") == -0.1
-        return mixed(design, () if unlucky else edits, s, variant=nuisance + design)
+        return mixed(design, () if unlucky else edits, s, variant=nuisance)
 
     experiment = EXPERIMENT.model_copy(update={"designs": EXPERIMENT.designs[:1]})
     result = optimize(experiment, space, SEARCH, mixed, check=passing_checks, cost_model=Cost(),
@@ -413,7 +416,7 @@ def test_every_edit_and_perturbation_must_reach_the_evaluator():
     def unedited(design, edits, s):
         return ledger(s, outcomes(edits, s), design, revision="rev-base")
 
-    with pytest.raises(ValueError, match="unedited scene"):
+    with pytest.raises(ValueError, match="another design"):
         run(evaluate=unedited)
 
     def moved(design, edits, s, nuisance):
@@ -423,13 +426,37 @@ def test_every_edit_and_perturbation_must_reach_the_evaluator():
     with pytest.raises(ValueError, match="friction confirmation"):
         run(confirm=moved)
 
-    def mostly_cached(design, edits, s, nuisance):
-        real = evaluate(design, edits, s, "nominal")
-        fresh = evaluate(design, edits, s, nuisance).results[0]
-        return real.model_copy(update={"results": (fresh, *real.results[1:])})
+    with pytest.raises(ValueError, match="did not declare the nominal"):
+        run(confirm=lambda design, edits, s, nuisance: evaluate(design, edits, s))
+    with pytest.raises(ValueError, match="did not declare the friction"):
+        run(confirm=lambda design, edits, s, nuisance:
+            evaluate(design, edits, s, "nominal" if nuisance == "nominal" else "stance"))
 
-    with pytest.raises(ValueError, match="ignored"):
-        run(confirm=mostly_cached)
+
+def test_two_designs_cannot_share_a_scene_revision():
+    def snapped(design, edits, s):
+        revision = "rev-snapped" if edits else "rev-base"
+        return ledger(s, outcomes(edits, s), design, revision=revision)
+
+    with pytest.raises(ValueError, match="another design"):
+        run(evaluate=snapped)
+
+
+def test_evidence_that_a_nuisance_cannot_change_is_accepted_and_flagged():
+    def invariant(design, edits, s, nuisance):
+        return evaluate(design, edits, s).model_copy(update={"nuisance": nuisance})
+
+    result = run(confirm=invariant)
+    assert result["recommended"] == "shelf.top_y=-0.15"
+    assert any("identical to nominal" in r for r in result["reasons"])
+
+
+def test_only_geometry_may_confirm_on_a_moved_scene():
+    def jittered(design, edits, s, nuisance):
+        revision = f"{design}-jittered" if nuisance == "geometry" else None
+        return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
+
+    assert run(confirm=jittered)["recommended"] == "shelf.top_y=-0.15"
 
 
 def test_the_study_must_belong_to_the_experiment():
@@ -478,3 +505,41 @@ def test_one_thin_policy_is_a_shortfall():
     result = optimize(EXPERIMENT, SPACE, lopsided, evaluate, check=passing_checks, cost_model=FLAT,
                       replicates=50)
     assert any("'seated': 1" in r and "standing" not in r for r in result["reasons"])
+
+
+def test_a_loss_for_one_policy_blocks_without_any_declared_groups():
+    def seated_loses(design, edits, s, variant=""):
+        def status(t):
+            number = int(t.key.participant[1:])
+            if t.key.policy == "standing":
+                return "pass" if edits else "fail"
+            return "pass" if not edits or number < 4 else "fail"
+        return ledger(s, [status(t) for t in s.trials], design, variant=variant)
+
+    result = run(evaluate=seated_loses, confirm=seated_loses)
+    assert result["decision"] == "abstain" and result["confirmed"] == []
+
+
+def test_the_cohort_must_match_the_declared_policies_and_weighting():
+    with pytest.raises(ValueError, match="exactly the declared policies"):
+        optimize(EXPERIMENT, SPACE, study(9, policies=(*POLICIES, "crawl")), evaluate)
+    skewed = study(8, policies=POLICIES, weights=[1000.0] + [1.0] * 7)
+    with pytest.raises(ValueError, match="not uniform"):
+        optimize(EXPERIMENT, SPACE, skewed, evaluate)
+
+
+def test_no_patch_is_written_against_a_stand_in_revision():
+    def stand_in(design, edits, s):
+        return ledger(s, outcomes(edits, s), design, revision=f"standin:{design}")
+
+    result = optimize(EXPERIMENT, SPACE, SEARCH, stand_in, check=passing_checks, replicates=20)
+    exported = export_patch(result, "shelf.top_y=-0.15", SPACE)
+    assert exported["patch"] is None and "scene digest" in exported["review"]["patch_withheld"]
+
+
+def test_a_reported_failure_counts_even_if_the_experiment_did_not_declare_it():
+    def extra(edits):
+        return {**passing_checks(edits), "clear_opening": "fail" if edits else "pass"}
+
+    result = run(check=extra)
+    assert result["decision"] == "abstain" and result["rejected"]
