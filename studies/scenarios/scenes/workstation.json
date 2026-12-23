@@ -1,0 +1,14 @@
+{
+  "schema": "human-sim.scene-inventory.v1",
+  "source": "fixture",
+  "objects": {
+    "bench": {"roles": ["support"]},
+    "rack": {"roles": ["support"]},
+    "part": {"roles": ["graspable"]},
+    "guard": {"roles": ["openable"]},
+    "start_button": {"roles": ["operable"], "requires": ["guard.open"]},
+    "floor": {"roles": ["support"]},
+    "entry": {}
+  },
+  "parameters": ["rack.top_y", "part.rest_z", "bench.top_y", "bench.depth", "guard.hinge_side"]
+}

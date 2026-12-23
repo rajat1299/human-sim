@@ -1,0 +1,85 @@
+"""Task-side records. The experiment input is Codex's contracts.Experiment; these
+cover what it cannot say yet (actors, alternatives, deadlines, recovery) plus the
+compiled graph. Local to tasks/ until Codex adds shared records."""
+
+import hashlib
+from typing import Literal
+
+from pydantic import Field, PositiveFloat
+
+from contracts.inputs import Name, Names, Record
+
+
+class SceneObject(Record):
+    roles: Names = ()
+    requires: Names = ()  # facts that must hold before this object can be taken or operated
+    station: Name | None = None  # where the item being served must be, e.g. faucet -> basin
+
+
+class Scene(Record):
+    """What the task compiler needs from a scene: ids, semantic roles, parameter names."""
+
+    schema_id: Literal["human-sim.scene-inventory.v1"] = Field(alias="schema")
+    source: Name
+    objects: dict[Name, SceneObject]
+    parameters: Names = ()
+
+
+class Actor(Record):
+    id: Name
+    hands: int = Field(default=2, ge=1)
+
+
+class Step(Record):
+    id: Name
+    op: Name
+    target: Name
+    actor: Name = "actor"
+    via: Name | None = None
+    to: Name | None = None
+    after: Names = ()
+    volume_m3: PositiveFloat | None = None
+    deadline_s: PositiveFloat | None = None
+    uses: Names = ()  # exclusive resources held while the step runs
+    choice: Name | None = None  # steps sharing a choice are alternatives; exactly one runs
+    recovers: Name | None = None  # runs only after that step fails, then it is retried
+
+
+class TaskSpec(Record):
+    schema_id: Literal["human-sim.task.v1"] = Field(alias="schema")
+    id: Name
+    actors: tuple[Actor, ...] = Field(default=(Actor(id="actor"),), min_length=1)
+    initial: Names
+    goals: Names = Field(min_length=1)
+    invariants: Names = ()
+    steps: tuple[Step, ...] = Field(min_length=1)
+    deadline_s: PositiveFloat | None = None
+
+
+class CompiledStep(Step):
+    preconditions: Names
+    absent: Names  # fact patterns that must not match
+    add: Names
+    delete: Names  # fact patterns removed before `add`
+    contacts: tuple[tuple[Name, Name], ...]  # (link, object) pairs allowed during the step
+    observe: Names  # objects the actor must see
+    controls: Names
+    termination: Names
+    failure_evidence: Names
+    free_hands: int
+
+
+class CompiledTask(Record):
+    schema_id: Literal["human-sim.compiled-task.v1"] = Field(alias="schema")
+    task_id: Name
+    scene_source: Name
+    actors: tuple[Actor, ...]
+    initial: Names
+    goals: Names
+    invariants: Names
+    steps: tuple[CompiledStep, ...]
+    witness_order: Names  # one symbolically valid order, not a motion witness
+    deadline_s: PositiveFloat | None = None
+
+    def digest(self):
+        return hashlib.sha256(self.model_dump_json().encode()).hexdigest()

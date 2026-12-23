@@ -1,0 +1,40 @@
+{
+  "schema": "human-sim.experiment.v1",
+  "id": "workstation-load-and-start",
+  "mode": "synthetic_study",
+  "units": "si",
+  "seed": 230127,
+  "scene": "registry://workstation/bench",
+  "roundtrip": "ifc",
+  "bindings": ["bench", "rack", "part", "guard", "start_button", "floor"],
+  "additional_bindings": ["entry"],
+  "population": {"generator": "gnm-v4-body", "identities": 1000, "pair_across_designs": true, "weighting": "uniform", "holdout_seed": 9084},
+  "policies": [
+    {"id": "standing", "strategies": ["step", "turn", "lean", "switch_hand"]},
+    {"id": "seated", "device": "registry://devices/powered-chair", "strategies": ["roll", "turn", "lean", "switch_hand"], "transfer": false}
+  ],
+  "diagnostics": ["fixed_stance_wrist", "point_visibility", "door_sweep", "return_path"],
+  "initial": ["guard.closed", "part.on_rack", "start_button.off", "actor.at_entry"],
+  "actions": [
+    {"id": "go_rack", "op": "approach", "target": "rack", "after": []},
+    {"id": "take", "op": "grasp_and_remove", "target": "part", "after": ["go_rack"]},
+    {"id": "load", "op": "place", "target": "part", "to": "bench", "after": ["take"]},
+    {"id": "go_guard", "op": "approach", "target": "guard", "after": ["load"]},
+    {"id": "open", "op": "open", "target": "guard", "after": ["go_guard"]},
+    {"id": "start", "op": "activate", "target": "start_button", "after": ["open"]},
+    {"id": "close", "op": "close", "target": "guard", "after": ["start"]},
+    {"id": "return", "op": "navigate", "target": "entry", "after": ["close"]}
+  ],
+  "goals": ["part.stable_on_bench", "start_button.on", "guard.closed", "actor.at_entry"],
+  "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "within_capacity"],
+  "designs": [
+    {"id": "base", "edits_m": []},
+    {"id": "lower_rack", "edits_m": [["rack.top_y", -0.15]]},
+    {"id": "part_forward", "edits_m": [["part.rest_z", 0.1]]}
+  ],
+  "edit_semantics": "delta_from_base",
+  "search": {"variables": ["rack.top_y", "bench.top_y", "bench.depth", "guard.hinge_side"], "constraints": ["valid_assembly", "preserve_storage", "fixed_structure", "within_budget"], "primary": "verified_task_mass", "secondary": ["effort", "time", "cost", "worst_group_loss"]},
+  "requires_registry": ["scene", "device", "capabilities", "contact_materials", "task_tolerances", "initial_poses", "cost_model", "edit_bounds", "solver_budgets", "validation_domains"],
+  "if_missing": "report_unresolved",
+  "outputs": ["trial_ledger", "witnesses", "paired_transitions", "pareto_set", "review_patch", "validation_report"]
+}
