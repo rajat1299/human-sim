@@ -45,7 +45,8 @@ sample and spread; each source has its licence and how it was read.
 
 - Lim, mid-wheel chair unoccupied width: printed as `72 ± 248` mm. Dropped.
 - Nepomuceno, women 41-50 shoulder flexion: mean is not the middle of its interval. Dropped.
-- Nepomuceno's text says kgf and its tables say newtons. Newtons fit the magnitudes.
+- Nepomuceno's text says kgf. Table S1 (shoulder) says newtons; Table S2 (wrist) states no unit.
+  Newtons are used for both because only they fit the magnitudes.
 - Douma used the break method, which reads above a held isometric effort.
 - Kudzia: 21 young adults, assumed tissue density. The recorded segments sum to 74.7 kg (men) and
   73.6 kg (women), above the 73.4 and 70.1 kg sample means, though the article's text says its
@@ -55,13 +56,16 @@ sample and spread; each source has its licence and how it was read.
 - Anders: the abstract means (162 and 241 N m) are not the centres of the paper's own intervals.
   The abstract means are recorded without an interval.
 - Sudoł: the paper does not define its +/- or name the liquid in the wet friction test.
-- Not recorded though published: Nepomuceno's elbow and other shoulder directions, and ages 18-20.
+- Published in these sources but not recorded, among others: Nepomuceno's elbow and other shoulder
+  directions and ages 18-20; Gill's shoulder external rotation; ages 80 and over in Tomkinson and
+  Gill; Douma's non-dominant side; Lim's scooter users' grip.
 - CDC intervals are for the mean, not the spread between people.
 - Finger friction on metal-look film and acrylic is one person, two readings each.
 
 ## Still missing
 
-- Strength: hip and ankle; torque at shoulder and elbow; strength over the joint range except at
+- Joint range: wrist, neck, trunk, shoulder rotation.
+- Strength: hip and ankle; torque at shoulder, elbow and wrist; strength over the joint range except at
   the knee; fatigue.
 - Wheelchair users' strength beyond grip, and their reach. How strength, range and size vary together in one person.
 - Friction: hand on metal, ceramic, cardboard and handles; cup on shelf, counter and table; compliance.
@@ -75,5 +79,8 @@ sample and spread; each source has its licence and how it was read.
 - Claude Opus 5.6 (medium) compared 293 records with their tables and found no wrong number. It
   found a mislabelled material, back-extension means that were not the published ones, and notes
   that called recorded or published data missing. All are fixed.
+- A second Opus check covered the 42 records added after that and found no wrong number. Its wording
+  and coverage notes are fixed.
+- Browser suite: 41 passed.
 - After the fixes: `uv run pytest studies/scenarios/tests` 113 passed. No other code changed.
 - Not checked against a primary copy: the CDC, door, mug and faucet values (39 records).

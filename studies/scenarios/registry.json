@@ -46,7 +46,7 @@
     },
     "registry://capabilities/published-v1": {
       "status": "partial",
-      "note": "sourced.json covers grip strength (healthy adults, and small samples of chair users), elbow, wrist, knee and shoulder forces, knee torque at three angles, back extension torque, joint ranges, segment mass, length, centre of mass and inertia, and usual walking speed, mostly for healthy adults. Lacks hip and ankle strength; strength over the joint range for any joint but the knee; fatigue and endurance; wheelchair users' strength beyond grip, and their reach; shoulder and elbow torque (only forces at a stated point); how these vary together in one person"
+      "note": "sourced.json covers grip strength (healthy adults, and small samples of chair users), elbow, wrist, knee and shoulder forces, knee torque at three angles, back extension torque, joint ranges (shoulder flexion and abduction, elbow, forearm, hip, knee, ankle), segment mass, length, centre of mass and inertia, and usual walking speed, mostly for healthy adults. Lacks hip and ankle strength; wrist torque; wrist, neck, trunk and shoulder-rotation ranges; strength over the joint range for any joint but the knee; fatigue and endurance; wheelchair users' strength beyond grip, and their reach; shoulder and elbow torque (only forces at a stated point); how these vary together in one person"
     },
     "registry://contact-materials/published-v1": {
       "status": "partial",
