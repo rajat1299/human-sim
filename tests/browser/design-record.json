@@ -1,0 +1,24 @@
+{
+  "decision": "abstain",
+  "recommended": null,
+  "confirmed": ["shelf.top_y=-0.15"],
+  "reasons": ["no held-out detailed confirmation was available",
+              "INVENTED RECORD: written for tests, no search produced it",
+              "<b>shown as text</b>"],
+  "scope": "best among evaluated candidates under these assumptions; no global optimum claim",
+  "exhaustive": false,
+  "screen_valid": false,
+  "unsearched_variables": ["counter.depth"],
+  "screened_out": {"a": {"verified_upper_bound": 0.0}},
+  "rejected": [{"id": "door.hinge_side=right", "edits": [["door.hinge_side", "right"]], "cost": null,
+                "constraints": {"fixed_structure": "fail"}}],
+  "candidates": [{
+    "id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]], "within_space": false, "on_front": false,
+    "constraints": {"valid_assembly": "unknown"},
+    "comparison": {"verdict": "regression", "publishable": true,
+                   "change": {"lower": -0.0000001, "upper": 0.9999999, "lost": 0.0003333333333333333, "possibly_lost": 0},
+                   "interval_note": "not demographic confidence and not solver uncertainty"},
+    "confirmations": {"load": {"verdict": "unresolved", "change": {"lower": -0.5, "possibly_lost": 0.000001}}},
+    "note with an empty value": "", "evidence": []
+  }]
+}

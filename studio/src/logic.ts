@@ -29,10 +29,17 @@ export const REASONS: Record<string, string> = {
   registry_unavailable: "scene, device and capability data are missing, so nothing was run",
 };
 
+/** The studio's one number formatter. Without places the number is exact; with them, a
+ *  nonzero value is still never shown as zero. */
+export function formatNumber(value: number, places?: number): string {
+  if (places === undefined) return String(value);
+  return value !== 0 && Number(value.toFixed(places)) === 0 ? String(Number(value.toPrecision(2))) : value.toFixed(places);
+}
+
 export function formatValue(value: number | null | undefined, unit: string | null | undefined): string {
   if (value === null || value === undefined) return "—";
-  if (unit === "m") return `${(value * 1000).toFixed(2)} mm`;
-  if (unit === "deg") return `${value.toFixed(2)}°`;
+  if (unit === "m") return `${formatNumber(value * 1000, 2)} mm`;
+  if (unit === "deg") return `${formatNumber(value, 2)}°`;
   return `${Number(value.toPrecision(6))}${unit ? ` ${unit}` : ""}`;
 }
 

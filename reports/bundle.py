@@ -12,7 +12,7 @@ Nothing here computes an outcome: statuses and measurements arrive already decid
 from collections import Counter
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PositiveFloat, model_validator
 
 from contracts import Experiment
 from contracts.records import Status
@@ -130,11 +130,6 @@ class Frame(Record):
     forces: tuple[Force, ...] = ()
 
 
-Verdict = Literal["regression", "unresolved", "no_regression", "error"]
-Change = Annotated[float, Field(ge=-1, le=1)]
-Share = Annotated[float, Field(ge=0, le=1)]
-
-
 class Stat(Record):
     label: Name
     value: float
@@ -203,82 +198,8 @@ class Comparison(Record):
     candidate: Name
     recommendation: str | None = None
     stats: tuple[Stat, ...] = ()
-    verdict: Verdict | None = None
-    note: str | None = None  # why there is no paired analysis, when it failed
-
-
-class HeldOut(Record):
-    """One held-out confirmation run of a candidate, as recorded."""
-
-    run: Name
-    change_lower: Change
-    lost: Share
-    possibly_lost: Share
-    verdict: Verdict
-    publishable: bool
-    worst_group: Name
-    worst_group_lower: Change
-
-
-class Proposal(Record):
-    """One candidate edit in a design search record."""
-
-    id: Name
-    edits: tuple[tuple[Name, float | str], ...]
-    constraints: dict[str, Status]
-    within_space: bool
-    # search-stage comparison with the unedited design
-    change_lower: Change
-    change_upper: Change
-    lost: Share
-    possibly_lost: Share
-    verdict: Verdict
-    on_front: bool
-    confirmed: bool
-    held_out: tuple[HeldOut, ...]
-
-
-class Rejected(Record):
-    id: Name
-    edits: tuple[tuple[Name, float | str], ...]
-    constraints: dict[str, Status]
-
-
-class DesignSearch(Record):
-    """What a design search recorded. The studio neither runs nor confirms it."""
-
-    decision: Literal["recommend", "tradeoffs", "abstain"]
-    recommended: str | None
-    reasons: tuple[str, ...]
-    scope: str
-    candidates: tuple[Proposal, ...]
-    rejected: tuple[Rejected, ...]
-    screened_out: tuple[Name, ...]
-    screen_valid: bool
-    unsearched: tuple[str, ...]
-    exhaustive: bool
-
-    @model_validator(mode="after")
-    def supported(self):
-        _unique("candidate", [*(c.id for c in self.candidates), *(r.id for r in self.rejected),
-                              *self.screened_out])
-        if self.exhaustive and self.unsearched:
-            raise ValueError("a search with unsearched variables is not exhaustive")
-        for c in self.candidates:
-            _unique(f"held-out run of {c.id}", (h.run for h in c.held_out))
-            if c.confirmed and (not c.held_out or any(h.change_lower <= 0 for h in c.held_out)):
-                raise ValueError(f"{c.id} is marked confirmed, which its held-out runs do not support")
-        if (self.decision == "recommend") != (self.recommended is not None):
-            raise ValueError("a recommendation names a candidate, and only a recommendation does")
-        if self.recommended is not None:
-            best = next((c for c in self.candidates if c.id == self.recommended), None)
-            if (best is None or not best.confirmed or not best.edits or not best.within_space
-                    or best.change_lower <= 0 or set(best.constraints.values()) - {"pass"}
-                    or not self.screen_valid or any(c.verdict == "error" for c in self.candidates)
-                    or any(not h.publishable for h in best.held_out)):
-                raise ValueError("the recommended candidate is unconfirmed, unimproved, out of "
-                                 "bounds or has an unmet constraint, or the search had errors")
-        return self
+    # studies.analysis.compare's own result, whole and unchanged
+    record: dict[str, JsonValue] | None = None
 
 
 class Run(Record):
@@ -311,7 +232,8 @@ class Bundle(Record):
     bodies: tuple[Body, ...] = Field(min_length=1)
     trials: tuple[Trial, ...]
     comparisons: tuple[Comparison, ...] = ()
-    search: DesignSearch | None = None
+    # a design.optimize result, whole and unchanged; the studio does not interpret it
+    search: dict[str, JsonValue] | None = None
 
     @model_validator(mode="after")
     def references(self):

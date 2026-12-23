@@ -109,21 +109,10 @@ def invented_bundle() -> Bundle:
         ],
         "bodies": bodies,
         "trials": trials,
-        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe.", "verdict": "regression"}],
-        "search": {
-            "decision": "abstain", "recommended": None, "scope": "invented record for testing",
-            "reasons": ["no held-out detailed confirmation was available"],
-            "candidates": [{"id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]],
-                            "constraints": {"valid_assembly": "unknown"}, "within_space": False,
-                            "change_lower": -0.25, "change_upper": 0.5, "lost": 0.25, "possibly_lost": 0.125,
-                            "verdict": "regression", "on_front": False, "confirmed": False,
-                            "held_out": [{"run": "load", "change_lower": -0.5, "lost": 0.5, "possibly_lost": 0.25,
-                                          "verdict": "regression", "publishable": True,
-                                          "worst_group": "policy: standing", "worst_group_lower": -0.75}]}],
-            "rejected": [{"id": "door.hinge_side=right", "edits": [["door.hinge_side", "right"]],
-                          "constraints": {"fixed_structure": "fail"}}],
-            "screened_out": ["a", "b"], "screen_valid": True, "unsearched": ["counter.depth"], "exhaustive": False,
-        },
+        "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe.",
+                         "record": {"verdict": "regression", "publishable": True,
+                                    "change": {"lower": -0.0000001, "lost": 0.0003333333333333333},
+                                    "interval_note": "not demographic confidence and not solver uncertainty"}}],
     }))
 
 

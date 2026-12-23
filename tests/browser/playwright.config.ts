@@ -18,7 +18,7 @@ export default defineConfig({
     { command: "uv run python -m reports serve --port 8781", cwd: "../..", url: ANALYTIC },
     {
       command: "uv run python -m tests.browser.invented tests/browser/.bundles/invented.json && " +
-        "uv run python -m reports serve tests/browser/.bundles/invented.json --port 8782",
+        "uv run python -m reports serve tests/browser/.bundles/invented.json --port 8782 --design tests/browser/design-record.json",
       cwd: "../..",
       url: INVENTED,
     },

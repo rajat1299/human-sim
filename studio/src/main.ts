@@ -1,6 +1,6 @@
 import type { Attempt, Bundle, Check, Design1 as Design, Experiment, Trial } from "./bundle";
 import {
-  BADGE, REASONS, STATUSES, changedChecks, findTrial, formatValue, measuresOf, nearestIndex,
+  BADGE, REASONS, STATUSES, changedChecks, findTrial, formatNumber, formatValue, measuresOf, nearestIndex,
   ordered, pairings, staleDesigns, statusFor, unpaired, unrunDesigns, unusable, violations,
   type Pairing, type Shown,
 } from "./logic";
@@ -502,8 +502,6 @@ function renderCompare(): void {
       ["Check", "Now pass (was not)", "No longer pass", "Unchanged", "Either side unknown or error", "Not assessed"], summary, { id: "summary-table", className: "heat" }),
     h("p", { className: "muted" }, "The last two columns can include bodies already counted to their left."),
     h("p", { className: "muted" }, "Counts are of saved synthetic bodies under this model. They are not a share of customers or users."),
-    stored?.verdict ? h("p", { id: "verdict" }, attributed(verdictText(stored.verdict, state.baseline))) : null,
-    stored?.note ? h("p", { className: "muted" }, attributed(stored.note)) : null,
     stored?.stats?.length ? table(bundle.run.verified ? "Stored statistics" : "Claimed statistics, not confirmed", ["Statistic", "Value", "Source"],
       stored.stats.map((s) => [s.label, `${s.value} ${s.unit}`, s.source])) : h("p", { className: "muted" }, "No paired bounds or intervals are stored for this pair."),
     h("p", { id: "recommendation" }, stored?.recommendation ? attributed(stored.recommendation) : "No recommendation is stored. The studio does not compute one."));
@@ -710,93 +708,30 @@ function renderExports(): void {
     (run.notes?.length ?? 0) > 0 && h("ul", {}, run.notes!.map((n) => h("li", {}, n))));
 }
 
-/** The paired verdict is about whole task outcomes, over every policy and body. */
-function verdictText(verdict: string, baseline: string): string {
-  const said: Record<string, string> = {
-    regression: "at least one trial that passed in the baseline is recorded as failing.",
-    no_regression: "no trial that passed in the baseline is recorded as lost. A single check can still get worse; see the table above.",
-    unresolved: "unresolved. It cannot be ruled out that trials were lost.",
-    error: "there were execution errors, so there is no verdict.",
-  };
-  const passed = bundle.trials.some((t) => t.design === baseline && t.status === "pass");
-  return `Paired verdict on task outcomes, across all policies and bodies: ${said[verdict]}${passed ? "" : " No trial is a verified pass in the baseline."}`;
+/** A design record under its own field names, every value shown: nothing is picked, reworded or summed up. */
+function fields(value: unknown): HTMLElement {
+  const leaf = (text: string) => h("span", { className: "leaf" }, text);
+  if (typeof value === "number") return leaf(formatNumber(value));
+  if (value === null || typeof value !== "object") return leaf(value === "" ? '""' : String(value));
+  const entries = Object.entries(value);
+  if (!entries.length) return leaf(Array.isArray(value) ? "[]" : "{}");
+  return h("dl", { className: "record" }, entries.flatMap(([name, item]) => [h("dt", {}, name), h("dd", {}, fields(item))]));
 }
 
-/** A record from a separate file: nothing here ran it or can tie it to the run shown. */
-function renderSearch(): void {
-  const search = bundle.search;
-  if (!search) return;
-  $("search").hidden = false;
-  const edited = (edits: [string, number | string][]) => edits.map(([name, value]) =>
-    typeof value === "number" ? `${name} ${value > 0 ? "+" : ""}${value} m` : `${name} = ${value}`).join("; ") || "unedited design";
-  // A nonzero loss or change must never round to 0.000.
-  const tiny = (v: number) => v !== 0 && Math.abs(v) < 0.0005;
-  const share = (v: number) => (tiny(v) ? "under 0.001" : v.toFixed(3));
-  const signed = (v: number) => (tiny(v) ? (v < 0 ? "just under 0" : "just over 0") : `${v > 0 ? "+" : ""}${v.toFixed(3)}`);
-  const limits = (c: { constraints: Record<string, string> }) =>
-    Object.entries(c.constraints).map(([k, v]) => `${words(k)}: ${v}`).join("; ") || "none recorded";
-  const heldOut = (c: (typeof search.candidates)[number]) => {
-    if (!c.held_out.length) return "not run";
-    if (c.held_out.some((h) => !h.publishable)) return "had execution errors";
-    if (!c.confirmed) return "no";
-    return search.decision === "abstain" ? "yes, but the record abstains" : "yes (recorded)";
-  };
-  const runs = search.candidates.flatMap((c) => c.held_out.map((h) => ({ c, h })));
-  const best = search.candidates.find((c) => c.id === search.recommended);
-  // These tables are wider than the column, so the keyboard must be able to scroll them.
-  const wide = (label: string, element: HTMLElement) => {
-    element.tabIndex = 0;
-    element.setAttribute("role", "region");
-    element.setAttribute("aria-label", label);
-    return element;
-  };
-  // A recommendation can stand with some losses; say so next to it, not only in a table.
-  const most = (pick: (h: (typeof runs)[number]["h"]) => number) => Math.max(0, ...(best?.held_out ?? []).map(pick));
-  const lost = most((h) => h.lost);
-  const maybe = most((h) => h.possibly_lost);
-  const group = most((h) => -h.worst_group_lower);
-  const found = (stage: string, fail: number, unsure: number, worst: number) => {
-    const parts = [
-      fail > 0 && `${share(fail)} of trials went from pass to fail`,
-      unsure > 0 && `${share(unsure)} went from pass to unknown or error`,
-      worst > 0 && `the worst group could be down by ${share(worst)}`,
-    ].filter(Boolean);
-    return parts.length ? `${stage}: ${parts.join("; ")}.` : "";
-  };
-  const losses = best ? [
-    found("At the search stage", best.lost, best.possibly_lost, 0),
-    found("In held-out runs, at most", lost, maybe, group),
-  ].filter(Boolean).join(" ") : "";
-  fill("search-body",
-    h("p", { className: "banner", role: "note" },
-      "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
-    h("p", { id: "search-decision" }, search.decision === "recommend"
-      ? `The record says: recommend ${edited(best!.edits)}. The studio has not confirmed it.`
-      : search.decision === "tradeoffs" ? "The record says: trade-offs, no single edit is recommended."
-        : "The record says: abstain, no edit is recommended."),
-    losses ? h("p", { id: "search-losses", className: "banner" }, losses) : null,
-    h("h3", {}, "Reasons given in the file"),
-    search.reasons.length ? h("ul", {}, search.reasons.map((r) => h("li", {}, r))) : h("p", {}, "None."),
-    wide("Candidates", table("Candidates as recorded. Changes are against the unedited design, as a share of paired trials, at the search stage.",
-      ["Edit", "Within declared bounds", "Passed the record's held-out checks", "Constraints", "Change, lower to upper",
-        "Pass became fail", "Pass became unknown or error", "Verdict", "On the front"],
-      search.candidates.map((c) => [edited(c.edits), c.within_space ? "yes" : "no, outside", heldOut(c), limits(c),
-        `${signed(c.change_lower)} to ${signed(c.change_upper)}`, share(c.lost), share(c.possibly_lost),
-        words(c.verdict), c.on_front ? "yes" : "no"]), { id: "search-table" })),
-    runs.length ? wide("Held-out runs", table("Every held-out run in the record",
-      ["Edit", "Run", "Change, lower bound", "Pass became fail", "Pass became unknown or error", "Verdict", "Worst group", "Execution errors"],
-      runs.map(({ c, h: held }) => [edited(c.edits), words(held.run), signed(held.change_lower), share(held.lost),
-        share(held.possibly_lost), words(held.verdict), `${held.worst_group}: ${signed(held.worst_group_lower)}`,
-        held.publishable ? "none" : "yes"]), { id: "held-out-table" })) : null,
-    search.rejected.length ? wide("Rejected edits", table("Edits rejected before simulation", ["Edit", "Constraints"],
-      search.rejected.map((c) => [edited(c.edits), limits(c)]), { id: "rejected-table" })) : null,
-    h("p", { id: "search-coverage" }, [
-      search.exhaustive ? "The record says every combination in the declared grid was considered." : "The record says the search did not cover everything.",
-      search.screen_valid ? "" : " The record says its screening bound was contradicted.",
-      search.screened_out.length ? ` ${search.screened_out.length} edits were screened out by a bound without a full evaluation.` : "",
-      search.unsearched.length ? ` Not searched: ${search.unsearched.join(", ")}.` : "",
-    ].join("")),
-    h("p", { className: "muted" }, `Recorded scope: ${search.scope}`));
+function renderRecords(): void {
+  const paired = (bundle.comparisons ?? []).filter((c) => c.record);
+  if (!paired.length && !bundle.search) return;
+  $("records").hidden = false;
+  const note = (text: string) => h("p", { className: "banner", role: "note" }, text);
+  fill("records-body",
+    h("p", { className: "muted" }, "Field names and values are the record's own. The studio adds no units, wording or summary."),
+    paired.length ? note(bundle.run.verified
+      ? "PAIRED ANALYSIS · Computed by studies.analysis from the stored rows of this run."
+      : "PAIRED ANALYSIS · Claimed by this run, not confirmed.") : null,
+    paired.map((c) => h("section", { id: `record-${c.candidate}` }, h("h3", {}, `${c.baseline} → ${c.candidate}`), fields(c.record))),
+    bundle.search ? h("section", { id: "record-search" }, h("h3", {}, "Design search"),
+      note("FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
+      fields(bundle.search)) : null);
 }
 
 function render(): void {
@@ -810,11 +745,12 @@ function render(): void {
   renderCompare();
   renderAuthoring();
   renderExports();
+  $("records-stale").hidden = stale().size === 0;
   renderFrame();
   if (key) document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
 }
 
-renderSearch();
+renderRecords();
 render();
 document.body.dataset.ready = "true";
 if (!offline && state.draft) {

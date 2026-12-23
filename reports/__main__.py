@@ -6,15 +6,23 @@ Without a source, the engine computes the supplied constructed kitchen, labeled 
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
 
 from .bundle import Bundle
 from .export import checks_csv, report_html
-from .runs import diagnostic, load, search_record
+from .runs import diagnostic, load
 from .schema import studio_schema
 from .serve import server
+
+
+def _finite(text):
+    value = float(text)
+    if not math.isfinite(value):  # it would reach the page as null
+        raise ValueError(f"{text} is not a finite number")
+    return value
 
 
 def main(argv=None):
@@ -46,7 +54,9 @@ def main(argv=None):
             if bundle.search:
                 print("--design replaces the search record already in the bundle", file=sys.stderr)
             try:
-                record = search_record(json.loads(args.design.read_bytes()))
+                record = json.loads(args.design.read_bytes(), parse_float=_finite, parse_constant=_finite)
+                if not (isinstance(record, dict) and {"decision", "candidates"} <= record.keys()):
+                    raise ValueError("it has no decision and candidates")
                 bundle = Bundle.model_validate_json(json.dumps(
                     {**bundle.model_dump(mode="json", by_alias=True), "search": record}))
             except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:

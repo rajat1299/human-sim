@@ -12,14 +12,14 @@ h3 { font-size: 14px; margin: 14px 0 6px; }
 main {
   display: grid; gap: 12px; padding: 12px;
   grid-template-columns: minmax(180px, 220px) minmax(0, 1fr) minmax(360px, 440px);
-  grid-template-areas: "nav stage inspector" "nav compare inspector" "nav search inspector" "nav more more";
+  grid-template-areas: "nav stage inspector" "nav compare inspector" "nav records inspector" "nav more more";
   align-items: start;
 }
 nav, main > section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; min-width: 0; }
 #selectors { grid-area: nav; } #stage { grid-area: stage; } #inspector { grid-area: inspector; }
-#compare { grid-area: compare; } #search { grid-area: search; min-width: 0; } #more { grid-area: more; }
+#compare { grid-area: compare; } #records { grid-area: records; min-width: 0; } #more { grid-area: more; }
 @media (max-width: 1100px) {
-  main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "stage" "inspector" "compare" "search" "more"; }
+  main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "stage" "inspector" "compare" "records" "more"; }
 }
 .banner { margin: 4px 0 0; padding: 6px 10px; border: 2px solid var(--unknown); border-radius: 4px; background: #fff7e6; }
 .banner.stale { border-color: var(--fail); background: #fdecec; }
@@ -67,3 +67,7 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 8px; top: 8px; background: var(--panel); padding: 6px; z-index: 10; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Long records scroll on screen and print in full. */
+@media screen { #records-body { max-height: 70vh; overflow: auto; } }
+dl.record { margin: 0; overflow-wrap: anywhere; }
+dl.record dl.record { border-left: 1px solid #cbd5e1; padding-left: 8px; }

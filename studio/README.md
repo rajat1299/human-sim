@@ -13,6 +13,7 @@ python -m reports html runs/chair -o chair.html   # one offline file
 python -m reports csv runs/chair
 
 # Show a design.optimize result (saved as JSON) beside a run, as that file's claim.
+# Every field is shown under its own name; the studio does not interpret or check it.
 # The design branch writes these results. Merging it also adds paired analysis to comparisons.
 python -m reports serve --design search.json
 

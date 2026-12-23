@@ -5,6 +5,8 @@
  * and run json-schema-to-typescript to regenerate this file.
  */
 
+export type JsonValue = unknown;
+
 export interface Bundle {
   schema: "human-sim.studio-bundle.v0";
   run: Run;
@@ -19,7 +21,9 @@ export interface Bundle {
   bodies: [Body, ...Body[]];
   trials: Trial[];
   comparisons?: Comparison[];
-  search?: DesignSearch | null;
+  search?: {
+    [k: string]: JsonValue;
+  } | null;
 }
 export interface Run {
   id: string;
@@ -340,62 +344,7 @@ export interface Comparison {
   candidate: string;
   recommendation?: string | null;
   stats?: Stat[];
-  verdict?: ("regression" | "unresolved" | "no_regression" | "error") | null;
-  note?: string | null;
-}
-/**
- * What a design search recorded. The studio neither runs nor confirms it.
- */
-export interface DesignSearch {
-  decision: "recommend" | "tradeoffs" | "abstain";
-  recommended: string | null;
-  reasons: string[];
-  scope: string;
-  candidates: Proposal[];
-  rejected: Rejected[];
-  screened_out: string[];
-  screen_valid: boolean;
-  unsearched: string[];
-  exhaustive: boolean;
-}
-/**
- * One candidate edit in a design search record.
- */
-export interface Proposal {
-  id: string;
-  edits: [string, number | string][];
-  constraints: Constraints;
-  within_space: boolean;
-  change_lower: number;
-  change_upper: number;
-  lost: number;
-  possibly_lost: number;
-  verdict: "regression" | "unresolved" | "no_regression" | "error";
-  on_front: boolean;
-  confirmed: boolean;
-  held_out: HeldOut[];
-}
-export interface Constraints {
-  [k: string]: "pass" | "fail" | "unknown" | "error";
-}
-/**
- * One held-out confirmation run of a candidate, as recorded.
- */
-export interface HeldOut {
-  run: string;
-  change_lower: number;
-  lost: number;
-  possibly_lost: number;
-  verdict: "regression" | "unresolved" | "no_regression" | "error";
-  publishable: boolean;
-  worst_group: string;
-  worst_group_lower: number;
-}
-export interface Rejected {
-  id: string;
-  edits: [string, number | string][];
-  constraints: Constraints1;
-}
-export interface Constraints1 {
-  [k: string]: "pass" | "fail" | "unknown" | "error";
+  record?: {
+    [k: string]: JsonValue;
+  } | null;
 }

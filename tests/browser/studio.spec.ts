@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { formatValue } from "../../studio/src/logic";
 import { ANALYTIC, INVENTED, MOTION, SERVICE } from "./playwright.config";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -411,52 +412,35 @@ test.describe("invented test data", () => {
     await expect(page.locator("#recommendation")).toHaveText("Claimed by this run, not confirmed: Lower is certified safe.");
   });
 
-  test("shows a design search record as an unconfirmed claim from another file", async ({ page }) => {
-    const record = page.locator("#search");
-    await expect(record).toContainText("FROM A SEPARATE FILE");
-    await expect(record).toContainText("abstain, no edit is recommended");
-    await expect(record).toContainText("-0.250 to +0.500");
-    await expect(record).toContainText("valid assembly: unknown");
-    for (const text of ["shelf.top_y -0.15 m", "-0.500", "policy: standing: -0.750", "no, outside",
-      "door.hinge_side = right", "2 edits were screened out", "Not searched: counter.depth"]) {
-      await expect(record).toContainText(text);
-    }
-    await page.getByRole("combobox", { name: "Candidate" }).selectOption("lower");
-    await expect(page.locator("#verdict")).toContainText("Claimed by this run, not confirmed: Paired verdict on task outcomes, across all policies and bodies");
-  });
-
-  test("keeps an unresolved verdict when nothing passed in the baseline", async ({ page }) => {
-    await page.evaluate(() => {
-      const element = document.getElementById("bundle-data")!;
-      const bundle = JSON.parse(element.textContent!);
-      for (const trial of bundle.trials) if (trial.design === "base") Object.assign(trial, { status: "unknown", witness: null });
-      bundle.comparisons[0].verdict = "unresolved";
-      element.textContent = JSON.stringify(bundle);
-      const script = document.createElement("script");
-      script.textContent = [...document.querySelectorAll("script")].at(-1)!.textContent;
-      document.body.append(script);
-    });
-    await page.getByRole("combobox", { name: "Candidate" }).selectOption("lower");
-    await expect(page.locator("#verdict")).toContainText("unresolved. It cannot be ruled out that trials were lost. No trial is a verified pass in the baseline.");
-    await expect(page.locator("#verdict")).not.toContainText("none could be lost");
-  });
-
-  test("never rounds a recorded loss to zero, and reports both stages beside a recommendation", async ({ page }) => {
-    await page.evaluate(() => {
-      const element = document.getElementById("bundle-data")!;
-      const bundle = JSON.parse(element.textContent!);
-      const best = bundle.search.candidates[0];
-      Object.assign(bundle.search, { decision: "recommend", recommended: best.id });
-      Object.assign(best, { lost: 1 / 3000, possibly_lost: 0, change_lower: 0.5 });
-      Object.assign(best.held_out[0], { lost: 1 / 3000, possibly_lost: 0, worst_group_lower: 0.1 });
-      element.textContent = JSON.stringify(bundle);
-      const script = document.createElement("script");
-      script.textContent = [...document.querySelectorAll("script")].at(-1)!.textContent;
-      document.body.append(script);
-    });
-    await expect(page.locator("#search-losses")).toHaveText(
-      "At the search stage: under 0.001 of trials went from pass to fail. In held-out runs, at most: under 0.001 of trials went from pass to fail.");
-    await expect(page.locator("#held-out-table")).toContainText("under 0.001");
+  test("shows every field of every design record, on the page and in the exported report", async ({ page }, info) => {
+    const search = JSON.parse(readFileSync(join(ROOT, "tests/browser/design-record.json"), "utf8"));
+    const bundle = await page.evaluate(() => JSON.parse(document.getElementById("bundle-data")!.textContent!));
+    const wanted: [string, unknown][] = [["#record-search", search],
+      ...bundle.comparisons.filter((c: any) => c.record).map((c: any) => [`#record-${c.candidate}`, c.record] as [string, unknown])];
+    expect(wanted.length).toBeGreaterThan(1);
+    // Every name and value of the record, in order. A dropped, reworded or rounded one fails.
+    const walk = (value: unknown): string[] => {
+      if (value === null || typeof value !== "object") return [value === "" ? '""' : String(value)];
+      const entries = Object.entries(value);
+      if (!entries.length) return [Array.isArray(value) ? "[]" : "{}"];
+      return entries.flatMap(([name, item]) => [name, ...walk(item)]);
+    };
+    const check = async (shown: typeof page) => {
+      for (const [selector, record] of wanted) {
+        await expect(shown.locator(selector)).toBeVisible();
+        expect(await shown.locator(`${selector} dt, ${selector} .leaf`).allInnerTexts()).toEqual(walk(record));
+      }
+      await expect(shown.locator("#records")).toContainText("FROM A SEPARATE FILE");
+      await expect(shown.locator("#records")).toContainText("Claimed by this run, not confirmed");
+    };
+    await check(page);
+    const download = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Download offline report (HTML)" }).click();
+    const report = info.outputPath("report.html");
+    await (await download).saveAs(report);
+    const offline = await page.context().newPage();
+    await offline.goto(pathToFileURL(report).href);
+    await check(offline);
   });
 
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {
@@ -559,4 +543,10 @@ test.describe("invented test data", () => {
     await page.setViewportSize({ width: 420, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(420);
   });
+});
+
+test("never shows a nonzero measurement as zero", () => {
+  expect(formatValue(-1e-7, "m")).toBe("-0.0001 mm");
+  expect(formatValue(0.001, "deg")).toBe("0.001°");
+  expect(formatValue(0, "m")).toBe("0.00 mm");
 });

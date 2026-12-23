@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pydantic import ValidationError
 from api.client import Client
 from api.main import create_app
 from reports import export, runs
-from reports.bundle import Bundle, DesignSearch
+from reports.bundle import Bundle
 from reports.schema import studio_schema
 from reports.serve import server, validate_experiment
 from runtime.execution import evaluate, save, scenario, serialize, verify
@@ -365,59 +366,28 @@ def test_studio_type_checks():
     subprocess.run(["npx", "tsc", "--noEmit"], check=True, cwd=STUDIO)
 
 
-def test_a_design_record_cannot_recommend_what_it_does_not_support():
-    change = {"lower": 0.5, "upper": 0.5, "lost": 0.0, "possibly_lost": 0.0}
-    run = {"change": change, "publishable": True, "verdict": "no_regression",
-           "groups": {"policy=standing": {"lower": 0.5}}}
-    held = {"nominal": run}
-    best = {"id": "a", "edits": [["shelf.top_y", -0.1]], "constraints": {"fixed_structure": "pass"},
-            "within_space": True, "on_front": True, "confirmations": held,
-            "comparison": {"change": change, "verdict": "no_regression"}}
-    found = {"decision": "recommend", "recommended": "a", "reasons": [], "scope": "s",
-             "confirmed": ["a"], "candidates": [best], "rejected": [], "screened_out": {}, "screen_valid": True,
-             "unsearched_variables": [], "exhaustive": True}
-
-    def read(**changed):
-        record = runs.search_record({**found, **changed})
-        return DesignSearch.model_validate_json(json.dumps(record))
-
-    assert read().recommended == "a"
-    worse = {"load": {**run, "change": {**change, "lower": -0.5, "lost": 0.5}}}
-    assert runs.search_record({**found, "candidates": [{**best, "confirmations": {**held, **worse}}]})[
-        "candidates"][0]["held_out"][1]["change_lower"] == -0.5
-    for broken in (dict(confirmed=[]), dict(recommended="b"), dict(decision="abstain"), dict(screen_valid=False),
-                   dict(screened_out={"a": {}}), dict(unsearched_variables=["x"])):
-        with pytest.raises(ValidationError):
-            read(**broken)
-    for flaw in (dict(constraints={"fixed_structure": "unknown"}), dict(within_space=False),
-                 dict(confirmations={}), dict(confirmations={**held, **worse}), dict(edits=[]),
-                 *(dict(confirmations={**held, "load": {**run, **bad}}) for bad in (
-                     dict(publishable="no"), dict(publishable=False),
-                     dict(change={**change, "lower": float("nan")}), dict(change={**change, "lost": 7}))),
-                 dict(constraints={"fixed_structure": "certified safe"}),
-                 dict(comparison={"change": {**change, "lower": 7}, "verdict": "no_regression"})):
-        with pytest.raises(ValidationError):
-            read(candidates=[{**best, **flaw}])
-    with pytest.raises(ValueError):
-        runs.search_record({**found, "confirmed": "a"})
-    errored = {**best, "confirmations": {**held, "load": {**run, "publishable": False}}}
-    assert read(decision="abstain", recommended=None, candidates=[errored]).candidates[0].confirmed
-    with pytest.raises(ValueError):
-        runs.search_record({**found, "candidates": [{**best, "confirmations": {
-            "nominal": {**run, "groups": {"a=1": {"lower": 0.5}, "b=1": {"lower": float("nan")}}}}}]})
+def test_a_design_file_reaches_the_report_unchanged(tmp_path):
+    source = json.loads((Path(__file__).parent / "design-record.json").read_text())
+    out = tmp_path / "bundle.json"
+    subprocess.run([sys.executable, "-m", "reports", "json", "--design",
+                    str(Path(__file__).parent / "design-record.json"), "-o", str(out)],
+                   check=True, cwd=runs.DOCS.parents[1])
+    assert Bundle.model_validate_json(out.read_bytes()).search == source
 
 
-def test_the_command_line_explains_a_wrong_design_file(tmp_path):
-    (tmp_path / "wrong.json").write_text('{"result": 1}')
+@pytest.mark.parametrize("text", ['{"result": 1}', "[1]", '{"decision": "abstain", "candidates": [NaN]}',
+                                  '{"decision": "abstain", "candidates": [1e400]}', "{"])
+def test_the_command_line_explains_a_wrong_design_file(tmp_path, text):
+    (tmp_path / "wrong.json").write_text(text)
     done = subprocess.run([sys.executable, "-m", "reports", "json", "--design", str(tmp_path / "wrong.json")],
                           cwd=runs.DOCS.parents[1], capture_output=True, text=True)
     assert done.returncode == 2 and "not a usable design.optimize result" in done.stderr
     assert "Traceback" not in done.stderr
 
 
-def test_paired_analysis_from_the_design_branch_is_shown():
-    pytest.importorskip("studies.analysis")
-    lower = next(c for c in runs.diagnostic().comparisons if c.candidate == "lower")
-    assert lower.verdict == "no_regression"
-    values = {(s.source, s.label): s.value for s in lower.stats}
-    assert values[("studies.analysis.compare", "Proved fail became verified pass")] == 1.0
+def test_paired_analysis_from_the_design_branch_is_kept_whole():
+    analysis = pytest.importorskip("studies.analysis")
+    result = evaluate(json.loads((DOCS / "kitchen.json").read_text()))
+    base, *others = analysis.ledgers_from_run(result).values()
+    shown = {c.candidate: c.record for c in runs.diagnostic().comparisons}
+    assert shown == {o.design: json.loads(json.dumps(analysis.compare(base, o))) for o in others}
