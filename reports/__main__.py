@@ -13,7 +13,7 @@ from pathlib import Path
 from .bundle import Bundle
 from .export import checks_csv, report_html
 from .links import patch, read_record, scenario, scene
-from .runs import diagnostic, load
+from .runs import ENGINE_CLAIM, diagnostic, load
 from .schema import studio_schema
 from .serve import server
 
@@ -45,7 +45,11 @@ def main(argv=None):
             else:  # a file carries its own claims, and nothing here can re-check them
                 bundle = Bundle.model_validate_json(args.source.read_bytes())
                 bundle = bundle.model_copy(update={
-                    "run": bundle.run.model_copy(update={"verified": False}),
+                    "run": bundle.run.model_copy(update={
+                        "verified": False,
+                        "fixture_label": bundle.run.fixture_label
+                        and bundle.run.fixture_label.replace(ENGINE_CLAIM, ""),
+                        "notes": tuple(f"The file says: {n}" for n in bundle.run.notes)}),
                     "linked": tuple(e.model_copy(update={"origin": "bundle"}) for e in bundle.linked)})
         except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
             parser.error(f"cannot show {args.source or 'the diagnostic'}: {error!r}"[:600])

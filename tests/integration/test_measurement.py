@@ -59,11 +59,14 @@ class Study:
         self.consents.write_text(json.dumps(records))
 
     def add(self, trial_id, participant="p001", design="base", outcome="completed",
-            layout="a", csv="time_ms,X,Y,Z\n1000,0,1000,0\n2000,100,1000,0\n", **changes):
+            layout="a", csv="time_ms,X,Y,Z\n1000,0,1000,0\n2000,100,1000,0\n", capture=None,
+            **changes):
         self.lock()
         export = self.root / f"export-{trial_id}"
         export.mkdir()
-        (export / "mocap.csv").write_text(csv)
+        header, *rows = csv.splitlines()
+        (export / "mocap.csv").write_text(
+            "\n".join([f"{header},capture", *(f"{row},{capture or trial_id}" for row in rows)]) + "\n")
         session = {
             "frame": FRAME, "trial_id": trial_id, "participant_id": participant,
             "layout_id": layout, "design_id": design, "task_id": "retrieve",
@@ -482,3 +485,10 @@ def test_predicted_wrist_uses_the_named_actor_and_every_timestamp(tmp_path):
     del raw["samples"][1]["landmarks"]["actor/right_wrist"]
     with pytest.raises(ValueError, match="incomplete wrist"):
         Series.from_right_wrist(Trajectory.model_validate_json(json.dumps(raw)), "actor")
+
+
+def test_one_capture_cannot_count_as_two_participants(tmp_path):
+    study = Study(tmp_path)
+    study.add("t1", participant="p001", capture="one")
+    with pytest.raises(ValueError, match="already imported"):
+        study.add("t2", participant="p002", capture="one")

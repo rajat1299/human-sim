@@ -69,7 +69,7 @@ def plan(trial):
     waits = trial.get("waits_s", [0., 1., 2.])
     for actor in trial["actors"]:
         radius = actor.get("goal_radius_m", 0.)
-        if actor.get("fixed") and dist(actor["start"], actor["goal"]) > radius + 1e-9:
+        if actor.get("fixed") and dist(actor["start"], actor["goal"]) > radius + trial.get("uncertainty_m", 0) + 1e-9:
             return dict(status="fail", reason="fixed_root_outside_goal", actor=actor["id"],
                         trajectory=None, attempts=[])
     choices = product(*(_routes(actor, waits) for actor in trial["actors"]))

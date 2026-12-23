@@ -107,6 +107,9 @@ def load_service_run(client: Client, run: str, *, deadline=None, expected_source
     return Bundle.model_validate_json(json.dumps(bundle))
 
 
+ENGINE_CLAIM = " The engine computed these results."
+
+
 def from_result(result: dict, verified: bool = False) -> Bundle:
     result = json.loads(encode(result))  # the same plain types whether fresh or replayed
     build = {FIXTURE_SCOPE: _fixture, "synthetic_motion": _motion, "full_task": _ledger}
@@ -119,7 +122,7 @@ def from_result(result: dict, verified: bool = False) -> Bundle:
     run["id"] = f"run-{digest(result)[:12]}"
     run["verified"] = verified
     if not verified and "fixture_label" in run:
-        run["fixture_label"] = run["fixture_label"].replace(" The engine computed these results.", "")
+        run["fixture_label"] = run["fixture_label"].replace(ENGINE_CLAIM, "")
     run["code_revision"] = result["revision"]["code"][:12]
     run["inputs_sha256"] = {"input (canonical JSON)": result["source"],
                             "run result (canonical JSON)": digest(result)}
@@ -471,14 +474,19 @@ def _ledger(result):
         "unresolved": r["outcome"]["reasons"], "checks": [],
     } for r in rows]
     missing = ", ".join(result.get("unresolved", [])) or "not stated"
+    # search and held-out runs name their bodies alike, so say which this is
+    held_out = result.get("cohort") == "holdout"
     return {
         "run": {
-            "title": f"Full task: {experiment['id']}",
+            "title": f"Full task: {experiment['id']}" + (" (held-out cohort)" if held_out else ""),
             "complete": False,
             "experiment_ran": True,
-            "notice": f"No solver ran for these assignments ({result.get('reason', 'unresolved')}). "
+            "notice": ("Held-out cohort. " if held_out else "") +
+                      f"No solver ran for these assignments ({result.get('reason', 'unresolved')}). "
                       "Every result is unknown, which is not a failure.",
-            "notes": [f"Missing registry entries: {missing}.",
+            "notes": [*([f"Held-out cohort, seed {experiment['population']['holdout_seed']}. Its "
+                         "identities are different people from the search cohort's."] if held_out else []),
+                      f"Missing registry entries: {missing}.",
                       "Identities are numbered slots; no body geometry is stored for them."],
         },
         "experiment": experiment,

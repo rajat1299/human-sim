@@ -3,6 +3,7 @@
 Roots and devices retain their orientation. All tracks share a time grid.
 This checker makes no claim about gait, balance, forces or skin surfaces.
 """
+from heapq import heappop, heappush
 from itertools import combinations
 from math import cos, dist, hypot, isfinite, sin
 
@@ -24,8 +25,13 @@ def _parts(actor, start, end):
         yield actor["id"] + "/" + part["id"], _shift(start, offset, 1), _shift(end, offset, 1), part["radius_m"]
 
 
-def _door_bound(door, a, b, radius, start, end):
-    """A rotating vertical panel. Bound the gap with a relative speed limit."""
+def _door_bound(door, a, b, radius, start, end, threshold=0.):
+    """A rotating vertical panel. Bound the gap with a relative speed limit.
+
+    Returns the smallest gap measured (an actual distance at an actual time, within
+    0.1 mm of the minimum unless the budget runs out), its time, and "pass" only when
+    the whole interval is proven at least `threshold` clear.
+    """
     pivot, width = door["pivot_m"], door["width_m"]
     omega = door["omega_rad_s"]
     half = door["thickness_m"] / 2
@@ -39,24 +45,27 @@ def _door_bound(door, a, b, radius, start, end):
         return hypot(max(0, -u, u - width), max(0, -y, y - door["height_m"]),
                      max(0, abs(v) - half)) - radius
 
-    pending = [(start, end)]
-    best = (float("inf"), start)
-    for _ in range(4096):
-        if not pending:
-            return (*best, "pass")
-        lo, hi = pending.pop()
+    best = min((gap(start), start), (gap(end), end))
+    pending = []
+
+    def push(lo, hi):
+        nonlocal best
         mid = (lo + hi) / 2
         measured = gap(mid)
-        if measured < 0:
-            return measured, mid, "fail"
-        lower = measured - rate * (hi - lo) / 2
-        if lower >= 0:
-            best = min(best, (lower, mid))
-        elif hi - lo < 1e-8:
-            return lower, mid, "unknown"
-        else:
-            pending.extend([(mid, hi), (lo, mid)])
-    return lower, mid, "unknown"
+        best = min(best, (measured, mid))
+        heappush(pending, (measured - rate * (hi - lo) / 2, lo, hi))
+
+    push(start, end)
+    for _ in range(4096):
+        lower, lo, hi = pending[0]
+        if (lower >= best[0] - 1e-4 and (lower >= threshold or best[0] < threshold)) or hi - lo < 1e-8:
+            break
+        heappop(pending)
+        push(lo, (lo + hi) / 2)
+        push((lo + hi) / 2, hi)
+    lower = pending[0][0]
+    status = "pass" if lower >= threshold else "fail" if best[0] < 0 else "unknown"
+    return (*best, status)
 
 
 def _validate(trial, trajectory):
@@ -70,6 +79,11 @@ def _validate(trial, trajectory):
             or samples[0]["t"] != 0 or samples[-1]["t"] > trial["deadline_s"]):
         raise ValueError("invalid actors or time range")
     for sample in samples:
+        # this model checks roots and controls only, so it must not certify anything else
+        claims = [k for k, v in sample.items()
+                  if k not in ("t", "roots", "controls") and v not in (None, [], (), {})]
+        if claims:
+            raise ValueError(f"unverified sample fields {sorted(claims)}")
         if (not isinstance(sample["roots"], dict) or not isinstance(sample["controls"], dict)
                 or set(sample["roots"]) != ids or set(sample["controls"]) != ids
                 or not finite_number(sample["t"])):
@@ -98,6 +112,8 @@ def _verify(trial, trajectory):
 
     def record(gap, time, pair, status=None):
         nonlocal closest
+        if not isfinite(gap):
+            raise ValueError("nonfinite separation")
         evidence = dict(pair=pair, clearance_m=gap, t=time)
         if closest is None or gap < closest["clearance_m"]:
             closest = evidence
@@ -106,7 +122,10 @@ def _verify(trial, trajectory):
         elif gap < 0:
             failures.append(dict(evidence, reason="collision"))
 
-    for sample, following in zip(samples, samples[1:]):
+    # the world keeps moving after arrival, so hold the stopped actors until the deadline
+    last = samples[-1]
+    held = [{**last, "t": trial["deadline_s"]}] if last["t"] < trial["deadline_s"] else []
+    for sample, following in zip(samples, [*samples[1:], *held]):
         start, end = sample["t"], following["t"]
         dt = end - start
         if dt <= 0:
@@ -133,7 +152,7 @@ def _verify(trial, trajectory):
                                          box["min"], box["max"])
                     record(gap - radius, start + dt * u, [part, box["id"]])
                 for door in trial.get("doors", []):
-                    gap, t, status = _door_bound(door, p, q, radius, start, end)
+                    gap, t, status = _door_bound(door, p, q, radius, start, end, uncertainty)
                     record(gap, t, [part, door["id"]], status)
         for first, second in combinations(assemblies, 2):
             for name, p, q, r in first:
@@ -144,8 +163,11 @@ def _verify(trial, trajectory):
         failures.append(dict(reason="replay_drift", drift_m=drift))
     for actor in trial["actors"]:
         name = actor["id"]
-        if dist(positions[name], actor["goal"]) > actor.get("goal_radius_m", 0) + EPS:
+        margin = actor.get("goal_radius_m", 0) - dist(positions[name], actor["goal"])
+        if margin < -uncertainty - EPS:
             failures.append(dict(reason="goal", actor=name, t=samples[-1]["t"]))
+        elif margin < uncertainty - EPS:
+            pending.append(dict(reason="uncertain_goal", actor=name, t=samples[-1]["t"]))
     return dict(status="fail" if failures else "unknown" if pending else "pass",
                 violations=failures, unresolved=pending, closest=closest, max_drift_m=drift,
                 min_clearance_m=closest["clearance_m"] if closest else None,

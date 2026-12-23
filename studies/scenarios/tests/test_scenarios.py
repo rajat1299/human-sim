@@ -399,3 +399,30 @@ def test_a_foreign_kitchen_without_quota_dimensions_still_loads(monkeypatch):
 
     monkeypatch.setattr(world, "kitchen_constraints", unmeasurable)
     assert "preserve_storage" in load(KITCHEN).unchecked_assembly["(scene)"]
+
+
+def test_a_handled_object_without_geometry_and_an_unchecked_swing_block_judgement():
+    loaded = load(KITCHEN)
+    nodes = tuple(n.model_copy(update={"collision": ()}) if n.id == "cup" else n
+                  for n in loaded.scene.scene.nodes)
+    scene = loaded.scene.model_copy(
+        update={"scene": loaded.scene.scene.model_copy(update={"nodes": nodes})})
+    blocked = replace(loaded, scene=scene, unchecked_assembly={"base": ["sweep:door"]}).blocked
+    assert {"scene:cup.geometry", "check:sweep:door"} <= set(blocked["allowed_contacts_only"])
+
+
+def test_a_listed_fixed_structure_constraint_is_judged(tmp_path):
+    data = json.loads(WORKSTATION.read_text())
+    data.update(
+        id="shared-aisle-wider", scene="registry://aisle/narrow",
+        bindings=["aisle", "floor", "wall", "end_east"], additional_bindings=["end_west"],
+        initial=["actor.at_end_west"], goals=["actor.at_end_east"],
+        invariants=["allowed_contacts_only"],
+        actions=[{"id": "go", "op": "navigate", "target": "end_east"}],
+        designs=[{"id": "base", "edits_m": []}, {"id": "wide", "edits_m": [["aisle.width", 0.3]]}])
+    data["search"].update(variables=["aisle.width"],
+                          constraints=["valid_assembly", "fixed_structure"])
+    path = tmp_path / "aisle.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ScenarioError, match="fixed_structure"):
+        load(path)

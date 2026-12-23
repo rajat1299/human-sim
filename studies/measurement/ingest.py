@@ -158,6 +158,10 @@ def import_export(export, registration_path, consents_path, out, ledger):
     target = out / "trials" / f"{trial.participant_id}__{trial.trial_id}.json"
     if any(out.glob(f"trials/*__{trial.trial_id}.json")):
         raise ValueError(f"duplicate trial_id {trial.trial_id}")
+    captured = {s["sha256"] for s in streams}
+    for other in out.glob("trials/*.json"):
+        if captured & {s["sha256"] for s in json.loads(other.read_text())["streams"]}:
+            raise ValueError(f"a capture in {trial.trial_id} was already imported as {other.stem}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(trial.model_dump_json())
     log_data(ledger, op="import", trial_id=trial.trial_id, sha256=digest(target))

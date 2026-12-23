@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import asynccontextmanager
 from threading import Event, Thread
 
@@ -22,8 +23,9 @@ def create_app(root=None, tokens=None):
     @asynccontextmanager
     async def lifespan(app):
         stop = Event()
-        with pool() as executor:
-            app.state.executor = executor
+        # validation has its own worker, so long or cancelled runs cannot queue uploads
+        with pool() as executor, pool(1) as checker:
+            app.state.executor, app.state.checker = executor, checker
             thread = Thread(target=serve, args=(stores.values(), executor, stop), daemon=True)
             thread.start()
             try:
@@ -62,9 +64,11 @@ def create_app(root=None, tokens=None):
             data.extend(chunk)
         try:
             raw = json.loads(data)
-            await asyncio.get_running_loop().run_in_executor(app.state.executor, validate_upload, raw)
+            await asyncio.get_running_loop().run_in_executor(app.state.checker, validate_upload, raw)
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, "invalid or unsupported input")
+        except BrokenProcessPool:
+            raise HTTPException(503, "validation worker stopped; retry")
         try:
             return job(store, store.submit(raw, version, idempotency_key))
         except ValueError:

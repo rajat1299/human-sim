@@ -1,13 +1,34 @@
-from concurrent.futures import ProcessPoolExecutor, TimeoutError
+from concurrent.futures import Executor, ProcessPoolExecutor, TimeoutError
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
-from threading import Event
+from threading import Event, Lock
 
 from .execution import evaluate, revision, validate
 from .store import encode
 
 
-def pool():
-    return ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn"))
+class Pool(Executor):
+    """A process pool that is replaced after a worker dies, instead of staying broken."""
+
+    def __init__(self, workers=2):
+        self._new = lambda: ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))
+        self._executor, self._lock = self._new(), Lock()
+
+    def submit(self, fn, /, *args, **kwargs):
+        with self._lock:
+            try:
+                return self._executor.submit(fn, *args, **kwargs)
+            except BrokenProcessPool:
+                self._executor.shutdown(wait=False)
+                self._executor = self._new()
+                return self._executor.submit(fn, *args, **kwargs)
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        self._executor.shutdown(wait, cancel_futures=cancel_futures)
+
+
+def pool(workers=2):
+    return Pool(workers)
 
 
 def validate_upload(raw):

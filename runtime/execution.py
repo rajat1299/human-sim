@@ -29,7 +29,11 @@ def revision():
         except ModuleNotFoundError:
             continue
         if spec:
-            for directory in spec.submodule_search_locations or []:
+            found = {Path(d).resolve() for d in spec.submodule_search_locations or []}
+            if len(found) > 1:
+                raise RuntimeError(f"{package} is split across {sorted(map(str, found))}; "
+                                   "the code digest cannot say which one runs")
+            for directory in found:
                 if package == "studies.scenarios":
                     files["registry.json"] = (Path(directory) / "registry.json").read_text()
                 for path in Path(directory).rglob("*.py"):
@@ -253,6 +257,11 @@ def serialize(result):
     return result
 
 
+def fixture_pair(raw):
+    """Designs differ only in their variant, so everything else must match to pair two runs."""
+    return digest({k: v for k, v in raw.items() if k != "variants"})
+
+
 def evaluate(raw, *, cohort="search"):
     return _evaluate(raw, cohort, revision())
 
@@ -270,7 +279,7 @@ def _evaluate(raw, cohort, producer):
         for name, evidence in evaluate_fixture(raw).items():
             status = "pass" if evidence["reach"] == evidence["sight"] == "pass" else (
                 "fail" if "fail" in (evidence["reach"], evidence["sight"]) else "unknown")
-            rows.append({"design": name, "pair": digest([model.body.model_dump(), model.policy.model_dump()]),
+            rows.append({"design": name, "pair": fixture_pair(raw),
                          "policy": model.policy.id, "status": status, "evidence": evidence})
     else:
         count, seed = model.population.identities, model.seed
@@ -350,6 +359,11 @@ def replay(path):
     return result
 
 
+def _only(item, fields):
+    if set(item) != set(fields.split()):
+        raise ValueError(f"unexpected or missing fields: {sorted(set(item) ^ set(fields.split()))}")
+
+
 def verify_motion(trial, row):
     from engine.verify import verify as check
     from engine.verify.trajectory import verify_route
@@ -358,6 +372,7 @@ def verify_motion(trial, row):
     if row["pair"] != digest(trial) or row["design"] != trial["id"]:
         raise ValueError("motion identity mismatch")
     evidence = row["evidence"]
+    _only(evidence, "trajectory verification certificate attempts")
     if certificate != evidence["certificate"]:
         raise ValueError("invalid exclusion")
     attempts = evidence["attempts"]
@@ -377,6 +392,7 @@ def verify_motion(trial, row):
         raise ValueError("invalid attempt sequence")
     passes = []
     for attempt, routes in zip(attempts, expected, strict=True):
+        _only(attempt, "strategy duration_s check trajectory")
         if attempt["strategy"] != [label for label, _, _ in routes]:
             raise ValueError("invalid attempt strategy")
         trajectory = attempt["trajectory"]
@@ -438,6 +454,13 @@ def _verify_run(result):
         raise ValueError("unexpected scene claims")
     if scope != "full_task" and any(encode(r.get("outcome")) != encode(record(result, r)) for r in rows):
         raise ValueError("outcome mismatch")
+    # an added claim must not ride along with verified evidence (full_task is compared whole)
+    if scope != "full_task":
+        _only({k: v for k, v in result.items() if k != "optimization"},
+              "schema revision scope validation input source outcomes")
+        extra = "policy" if scope == FIXTURE_SCOPE else "reason"
+        for row in rows:
+            _only(row, f"design pair status evidence outcome {extra}")
     if scope == "synthetic_motion":
         row, = rows
         verify_motion(result["input"], row)
@@ -452,7 +475,7 @@ def _verify_run(result):
         model = validate(result["input"])
         if not isinstance(model, Fixture):
             raise ValueError("expected a diagnostic fixture")
-        pair = digest([model.body.model_dump(), model.policy.model_dump()])
+        pair = fixture_pair(result["input"])
         if [r["design"] for r in rows] != [variant.id for variant in model.variants]:
             raise ValueError("fixture variant mismatch")
         if any(r["pair"] != pair or r["policy"] != model.policy.id for r in rows):
@@ -478,6 +501,8 @@ def _verify_run(result):
 def compare(a, b):
     if a["scope"] != b["scope"]:
         raise ValueError("scope mismatch")
+    if a["revision"]["code"] != b["revision"]["code"]:
+        raise ValueError("runs were produced by different code")
     if a["scope"] == "full_task" and any(
             not run["input"]["population"]["pair_across_designs"] for run in (a, b)):
         raise ValueError("paired comparison requires paired cohorts")

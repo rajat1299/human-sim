@@ -15,6 +15,12 @@ def _name(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _only(item, fields):
+    """A misspelt or unsupported constraint must not be silently dropped."""
+    if extra := sorted(set(item) - set(fields.split())):
+        raise ValueError(f"unsupported fields {extra}")
+
+
 def validate_trial(trial):
     def number(x, positive=False):
         if not finite_number(x) or x < 0 or (positive and x == 0):
@@ -22,6 +28,15 @@ def validate_trial(trial):
 
     if not isinstance(trial, dict) or not isinstance(trial["actors"], list):
         raise ValueError("invalid trial")
+    _only(trial, "id actors deadline_s uncertainty_m budget waits_s boxes doors")
+    for actor in trial["actors"]:
+        _only(actor, "id start goal radius_m speed_m_s goal_radius_m fixed routes parts")
+        for part in actor.get("parts", []):
+            _only(part, "id offset_m radius_m")
+    for box in trial.get("boxes", []):
+        _only(box, "id min max velocity_m_s")
+    for door in trial.get("doors", []):
+        _only(door, "id pivot_m width_m height_m thickness_m initial_rad omega_rad_s")
     number(trial["deadline_s"], True)
     number(trial.get("uncertainty_m", 0))
     if not trial["actors"] or not _name(trial["id"]):

@@ -21,6 +21,7 @@ from contracts import Experiment
 from contracts.inputs import Record
 from tasks import CompiledTask, TaskError, TaskSpec, compile_task, inventory, to_record
 from tasks.ops import INVARIANTS
+from world.patch import _changed_nodes
 
 REGISTRY = Path(__file__).parent / "registry.json"
 # needed to run any task, whether or not an Experiment lists them in requires_registry
@@ -127,6 +128,11 @@ class Scenario:
             if "geometry" in facts:
                 why += [f"scene:{element}.geometry" for element in self.scene.missing_elements]
             why += [f"check:{c}" for c in SCENE_CHECKS.get(name, ()) if c in unsure]
+            if name == "allowed_contacts_only":
+                why += [f"check:{c}" for c in sorted(unsure)
+                        if c == "hinges_attached" or c.partition(":")[0] == "sweep" and c[6:] in moved]
+            if "geometry" in facts:
+                why += [f"scene:{thing}.geometry" for thing in touched if not nodes[thing].collision]
             if why:
                 found[name] = list(dict.fromkeys(why))
         return found
@@ -329,6 +335,10 @@ def _validate(experiment, scene, source, base):
                                              search.constraints)
             except ScenarioError as error:
                 problems.append(str(error))
+            if "fixed_structure" in search.constraints:
+                structural = {n.id for n in scene.scene.nodes if "structural" in n.roles}
+                if moved := sorted(structural & _changed_nodes(scene, candidate)):
+                    problems.append(f"design {design.id} fails fixed_structure: {moved} changed")
         designs[design.id] = candidate
     if problems:
         raise ScenarioError(f"{experiment.id}: " + "; ".join(problems))

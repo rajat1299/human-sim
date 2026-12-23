@@ -19,7 +19,9 @@ def check_contact(normal_n, tangent_n, friction, slip_m_s, slip_limit_m_s,
         raise ValueError("invalid contact inputs")
     cone = friction * normal_n - hypot(*tangent_n)
     slip = slip_limit_m_s - slip_m_s
-    statuses = [margin(normal_n, force_uncertainty_n), margin(cone, force_uncertainty_n),
+    # the cone margin moves with both forces, so it carries (1 + friction) times their uncertainty
+    statuses = [margin(normal_n, force_uncertainty_n),
+                margin(cone, (1 + friction) * force_uncertainty_n),
                 margin(slip)]
     return dict(status="fail" if "fail" in statuses else "unknown" if "unknown" in statuses else "pass",
                 cone_margin_n=cone, unilateral_margin_n=normal_n, slip_margin_m_s=slip)
@@ -86,6 +88,8 @@ def fill(intervals, *, requested_m3, capacity_m3, dry_mass_kg, density_kg_m3,
                         volume_m3=volume)
         history.append(dict(volume_m3=volume, mass_kg=dry_mass_kg + volume * density_kg_m3,
                             liquid_centroid_fraction=volume / (2 * capacity_m3)))
+    if missed > 0:
+        return dict(status="fail", reason="missed_vessel", volume_m3=volume, missed_m3=missed)
     return dict(status=margin(tolerance_m3 - abs(volume - requested_m3)),
                 scope="cylindrical_fill_and_tilt_screen", history=history,
                 missed_m3=missed, volume_m3=volume)

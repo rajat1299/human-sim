@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 
@@ -388,6 +390,31 @@ def test_ladle_that_would_tip_off_the_moved_cup_is_not_accepted(tmp_path):
         shape = m.shape(bowl)
         shape.Representations[0].Items = [bowl, handle]
         m.element("IfcFurniture", "ladle", m.place((0.4, 0.4, 0.6)), shape)
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"cup.rest_x": -0.02}, ["table", "cup"])
+    assert report.status == "unverified", report
+
+
+def test_a_declared_support_does_not_excuse_a_new_fall(tmp_path):
+    ifcopenshell = pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"table": block(m, "table", (0, 0, 0), (1, 1, 0.5)),
+                 "cup": block(m, "cup", (0.4, 0.4, 0.5), (0.06, 0.06, 0.1))}
+        m.element("IfcSlab", "floor", m.place((-1, -1, -0.1)), m.shape(m.box((3, 3, 0.1))))
+        bowl, handle = m.box((0.05, 0.05, 0.02)), m.box((0.15, 0.01, 0.01))
+        handle.Position = m.axes((0.05, 0.02, 0.01))
+        shape = m.shape(bowl)
+        shape.Representations[0].Items = [bowl, handle]
+        ladle = m.element("IfcFurniture", "ladle", m.place((0.4, 0.4, 0.6)), shape)
+        record = json.dumps({"node_id": "ladle", "roles": ["utensil"], "deps": ["cup"]})
+        prop = m.f.create_entity("IfcPropertySingleValue", Name="record",
+                                 NominalValue=m.f.create_entity("IfcText", record))
+        pset = m.f.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(),
+                                 Name="HumanSim", HasProperties=[prop])
+        m.f.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(),
+                          RelatedObjects=[ladle], RelatingPropertyDefinition=pset)
         return parts
 
     report = accepted_or_not(tmp_path, build, {"cup.rest_x": -0.02}, ["table", "cup"])

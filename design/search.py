@@ -122,6 +122,11 @@ def _dominates(a, b, objectives, ledgers):
     return passed == _passed(theirs) and any(g > EPS and n == len(passed) for g, n in paired)
 
 
+# ponytail: a Ledger keeps only labels, so nothing ties its results to the edits, cohort or
+# nuisance they claim. Rebuild optimize() on typed trial records before turning this on.
+NAME_DESIGNS = False
+
+
 def _recommendable(candidate):
     """Every constraint passed and every edit inside the declared bounds and increments."""
     return candidate["within_space"] and set(candidate["constraints"].values()) <= {"pass"}
@@ -448,6 +453,10 @@ def optimize(experiment: Experiment, space: DesignSpace, study: Study,
         reasons.append("the search did not cover the whole grid; a better edit may exist")
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
+    if not NAME_DESIGNS and (best_candidate or qualified):
+        best_candidate, qualified = None, []
+        reasons.append("no design is named best or confirmed: the results are not bound to typed trials")
+
     return {
         "decision": decision,
         "recommended": None,

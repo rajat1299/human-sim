@@ -482,3 +482,21 @@ def test_hs_exports_and_serves_the_verified_report(tmp_path, capsys, monkeypatch
     monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve_one_request)
     main(["studio", str(path), "--port", "0"])
     assert "http://127.0.0.1:" in capsys.readouterr().err
+
+
+def test_a_held_out_run_says_so():
+    raw = json.loads(json.dumps(EXPERIMENT))
+    raw["population"].update(identities=2, holdout_identities=2)
+    bundle = runs.from_result(evaluate(raw, cohort="holdout"))
+    assert "held-out" in bundle.run.title
+    assert "Held-out cohort" in export.checks_csv(bundle)
+
+
+def test_a_reopened_file_does_not_claim_the_engine_computed_it(tmp_path):
+    from reports.__main__ import main
+
+    source, output = tmp_path / "bundle.json", tmp_path / "out.json"
+    source.write_text(runs.diagnostic().model_dump_json(by_alias=True))
+    main(["json", str(source), "-o", str(output)])
+    run = Bundle.model_validate_json(output.read_bytes()).run
+    assert "engine computed" not in run.fixture_label and not run.verified

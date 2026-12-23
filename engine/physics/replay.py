@@ -100,6 +100,12 @@ def replay_dynamics(model, samples, *, timestep_s, position_tolerance, velocity_
             mj.mj_normalizeQuat(model, q)
             if _peak(q - sample["qpos"]) > 1e-9:
                 raise ValueError("invalid orientation")
+            limited = model.actuator_ctrllimited.astype(bool)
+            low, high = model.actuator_ctrlrange[limited].T
+            ctrl = np.array(sample["ctrl"], dtype=float)[limited]
+            if ((ctrl < low - 1e-9) | (ctrl > high + 1e-9)).any():
+                # MuJoCo would clamp silently and reproduce a command the actuator cannot give
+                return dict(status="fail", reason="control_limit", t=sample["t"])
             if i:
                 duration = sample["t"] - samples[i-1]["t"]
                 if duration <= 0 or not isfinite(duration):

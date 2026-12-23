@@ -33,7 +33,7 @@ def ledgers_from_run(run):
         trial = Trial(key=key, weight=record.weight, cluster=record.cluster, groups=groups)
         if trials.setdefault(key, trial) != trial:
             raise ValueError("inconsistent paired assignment")
-        settings.add(canonical_digest([record.cohort, record.fidelity, record.solver_config]))
+        settings.add(canonical_digest([record.fidelity, record.solver_config]))
         seeds.add(record.seeds["cohort"])
         revision = record.scene_revision or "standin:" + canonical_digest(
             [record.scene, designs.get(design, design)])

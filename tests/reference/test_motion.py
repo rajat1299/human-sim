@@ -171,3 +171,52 @@ def test_inner_exclusion_and_outer_tangency():
     assert result["base"]["reach"] == "pass"
     assert result["base"]["outer_margin_mm"] == 0.
     assert verify_fixture(raw, result)["status"] == "pass"
+
+
+def _person(x0, x1, z=0., **extra):
+    return dict(id="p", start=[x0, .8, z], goal=[x1, .8, z], radius_m=.19, speed_m_s=1., **extra)
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: t.update(box=t.pop("boxes")),
+    lambda t: t["actors"][0].update(speed_limit=1),
+    lambda t: t["boxes"][0].update(rotation=[0, 0, 0, 1]),
+])
+def test_an_unknown_constraint_is_an_error_not_ignored(change):
+    trial = scenarios()["blocked"]
+    change(trial)
+    assert plan(trial)["status"] == "error"
+
+
+def test_the_track_is_checked_until_the_deadline():
+    cart = dict(id="cart", min=[-.1, 0, -1.6], max=[.1, 1, -1.4], velocity_m_s=[0, 0, 1])
+    trial = dict(id="late", actors=[_person(-1, 0)], boxes=[cart], deadline_s=5., waits_s=[0.])
+    assert plan(trial)["status"] == "unknown"
+
+
+def test_closest_approach_is_measured_not_a_bound():
+    door = dict(id="door", pivot_m=[0, 0, 0], width_m=1., height_m=2., thickness_m=.04,
+                initial_rad=0., omega_rad_s=1.)
+    wall = dict(id="wall", min=[-1, 0, 3.6], max=[1, 2, 3.7])
+    trial = dict(id="near", actors=[_person(-.2, .2, 3.)], doors=[door], boxes=[wall], deadline_s=1.)
+    closest = plan(trial)["check"]["closest"]
+    assert closest["pair"] == ["p", "wall"] and closest["clearance_m"] == pytest.approx(.41)
+
+
+def test_unverified_sample_claims_are_refused():
+    trial = scenarios()["step"]
+    track = plan(trial)["trajectory"]
+    track["samples"][0]["predicates"] = ["cup.grasped"]
+    assert verify(trial, track)["status"] == "error"
+
+
+def test_goal_within_uncertainty_is_not_decided():
+    for name in ("step", "fixed"):
+        trial = dict(scenarios()[name], uncertainty_m=.2)
+        assert plan(trial)["status"] == "unknown", name
+
+
+def test_overflow_is_not_clear():
+    box = dict(id="b", min=[-1, 0, -1], max=[1, 2, 1], velocity_m_s=[0, 0, 1e308])
+    trial = dict(id="nan", actors=[_person(0, .5)], boxes=[box], deadline_s=5.)
+    assert plan(trial)["status"] != "pass"

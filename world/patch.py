@@ -136,8 +136,9 @@ def _constraints(base, candidate, kitchen):
     # only things that rest, or that say nothing about what holds them, need this proof
     loose = {n.id for n in candidate.scene.nodes if "structural" not in n.roles
              and ("rests" in n.roles or not n.dependencies)}
-    doubtful = unsure | (tipping - tipped)  # "cannot tell" may have become "falls"
-    problems += [f"cannot prove {n} is still steady" for n in sorted(doubtful & loose)
+    # "cannot tell" may have become "falls", whatever the object declares it rests on
+    fallen = (tipping - tipped) - {n.id for n in candidate.scene.nodes if "structural" in n.roles}
+    problems += [f"cannot prove {n} is still steady" for n in sorted((unsure & loose) | fallen)
                  if changed & {n, *near.get(n, ())}]
     out.append(Constraint(name="support_contacts", status="unknown" if problems else "pass",
                           detail="; ".join(problems) or "ok"))

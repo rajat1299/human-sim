@@ -2,13 +2,18 @@ import json
 import time
 from pathlib import Path
 
+import importlib
+import os
+from concurrent.futures.process import BrokenProcessPool
+
 import pytest
 from fastapi.testclient import TestClient
 
 from api.client import Client
 from api.main import create_app
 from contracts import Event, Outcome
-from runtime.execution import compare, evaluate, replay, save, scenario, serialize, verify
+from runtime.execution import (compare, evaluate, replay, revision, save, scenario, serialize,
+                               verify, verify_run)
 from runtime.store import Store, encode
 
 DOCS = Path(__file__).resolve().parents[2] / "docs/human-sim"
@@ -287,3 +292,43 @@ def test_over_deadline_attempt_still_requires_the_declared_controls():
     attempt["trajectory"]["samples"][0]["controls"]["worker"][0] = 1.
     with pytest.raises(ValueError):
         verify_run(serialize(run))
+
+
+def test_revision_describes_only_the_code_that_runs(tmp_path, monkeypatch):
+    before = revision()["code"]
+    (tmp_path / "engine").mkdir()
+    (tmp_path / "engine" / "shadow.py").write_text("x = 1")
+    monkeypatch.syspath_prepend(str(tmp_path / "nothing"))
+    monkeypatch.setattr("sys.path", [*__import__("sys").path, str(tmp_path)])
+    importlib.invalidate_caches()
+    assert revision()["code"] == before
+
+
+def test_different_diagnostics_are_not_paired():
+    easier = read()
+    for point in (easier["wrist"], easier["mark"], easier["shelf"]["min"], easier["shelf"]["max"]):
+        point[1] -= 250
+    with pytest.raises(ValueError, match="unpaired"):
+        compare(evaluate(read()), evaluate(easier))
+
+
+def test_extra_claims_in_a_bundle_are_refused():
+    result = evaluate(read())
+    result["outcomes"][0]["evidence"]["grasp"] = "pass"
+    serialize(result)
+    with pytest.raises(ValueError):
+        verify_run(result)
+    result = scenario("step")
+    result["recommendation"] = "lower"
+    with pytest.raises(ValueError):
+        verify_run(result)
+
+
+def test_one_dead_worker_does_not_stop_the_service(tmp_path):
+    app = create_app(tmp_path, {"a": "alpha"})
+    with TestClient(app) as http:
+        http.headers["Authorization"] = "Bearer a"
+        with pytest.raises(BrokenProcessPool):
+            app.state.executor.submit(os._exit, 1).result()
+        response = http.post("/experiments", json=read(), headers={"Idempotency-Key": "after"})
+        assert response.status_code == 202

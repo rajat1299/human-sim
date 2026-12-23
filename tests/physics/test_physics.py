@@ -109,3 +109,28 @@ def test_filter_actuator_requires_all_activation_samples():
     assert replay(model, samples)["status"] == "error"
     del samples[-1]["act"]
     assert replay(model, samples)["status"] == "error"
+
+
+def test_friction_cone_carries_both_force_uncertainties():
+    result = check_contact(10, [4.89, 0], .5, 0, .001, force_uncertainty_n=.1)
+    assert result["status"] == "unknown"
+
+
+def test_liquid_that_misses_the_vessel_is_not_a_pass():
+    spill = dict(duration_s=10, flow_m3_s=1e-3, offset_m=5, opening_radius_m=.03, max_tilt_rad=0)
+    pour = dict(spill, duration_s=1, flow_m3_s=2e-4, offset_m=0)
+    result = fill([spill, pour], requested_m3=2e-4, capacity_m3=3e-4, dry_mass_kg=.2,
+                  density_kg_m3=1000, tilt_limit_rad=.1, tolerance_m3=1e-5)
+    assert result["status"] == "fail" and result["reason"] == "missed_vessel"
+
+
+def test_recorded_controls_beyond_the_actuator_limit_fail():
+    mj = pytest.importorskip("mujoco")
+    model = mj.MjModel.from_xml_string(
+        '<mujoco><option gravity="0 0 0"/><worldbody><body><joint name="j" type="slide"/>'
+        '<geom size=".1" mass="1"/></body></worldbody><actuator>'
+        '<motor joint="j" ctrlrange="-2 2"/></actuator></mujoco>')
+    samples = [dict(t=0, qpos=[0.], qvel=[0.], ctrl=[1e6]), dict(t=.1, qpos=[0.], qvel=[0.], ctrl=[0.])]
+    result = replay_dynamics(model, samples, timestep_s=.01, position_tolerance=10,
+                             velocity_tolerance=10)
+    assert result["status"] == "fail" and result["reason"] == "control_limit"

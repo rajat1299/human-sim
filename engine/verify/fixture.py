@@ -150,4 +150,10 @@ def verify_fixture(raw, result):
                 issues.append(f"{key}.exclusion")
         elif row.get("reach") != "unknown":
             issues.append(f"{key}.status")
+        # a field this checker does not recompute must not pass as verified
+        outcome = ({"witness", "witness_elbow_mm", "flexion_deg"} if row.get("reach") == "pass"
+                   else {"reason"})
+        if (not any(issue.startswith(f"{key}.") for issue in issues)
+                and set(row) != {*expected, "reach", "branches", *outcome}):
+            issues.append(f"{key}.fields")
     return {"status": "fail" if issues else "pass", "violations": issues}

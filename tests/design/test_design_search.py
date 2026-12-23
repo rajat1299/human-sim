@@ -38,6 +38,12 @@ SEARCH = study(8, policies=POLICIES)
 HOLDOUT = study(8, seed=9083, prefix="h", policies=POLICIES)
 
 
+@pytest.fixture(autouse=True)
+def name_designs(monkeypatch):
+    """The naming logic stays tested although it is switched off for real callers."""
+    monkeypatch.setattr("design.search.NAME_DESIGNS", True)
+
+
 def outcomes(edits, s):
     values = dict(edits)
     drop = -values.get("shelf.top_y", 0.0)
@@ -487,12 +493,12 @@ def test_the_study_must_belong_to_the_experiment():
         run(evaluate=lambda design, edits, s: ledger(s, outcomes(edits, s), "wrong"))
 
 
-def test_patch_lists_only_passed_constraints_and_respects_bounds():
+def test_patch_states_constraint_statuses_and_respects_bounds():
     def unsure(edits):
         return {**passing_checks(edits), "preserve_storage": "unknown"}
 
     exported = export_patch(run(check=unsure), "shelf.top_y=-0.15", SPACE)
-    assert "preserve_storage" not in exported["patch"].constraints
+    assert exported["patch"].constraint_statuses["preserve_storage"] == "unknown"
     tight = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", original=1.65,
                                             values=increments(-0.08, 0, 0.04)),), base_revision="rev-base")
     result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, replicates=20)
@@ -719,3 +725,17 @@ def test_no_patch_is_written_from_values_of_another_scene(revision):
     result = optimize(EXPERIMENT, space, SEARCH, evaluate, check=passing_checks, replicates=20)
     exported = export_patch(result, "shelf.top_y=-0.15", space)
     assert exported["patch"] is None and "not read from" in exported["review"]["patch_withheld"]
+
+
+def test_no_design_is_named_while_ledgers_are_unbound(monkeypatch):
+    monkeypatch.setattr("design.search.NAME_DESIGNS", False)
+    other = {"shelf.top_y=-0.15": (("door.hinge_side", "right"),),
+             "door.hinge_side=right": (("shelf.top_y", -0.15),)}
+
+    def swapped(design, edits, s, variant=""):
+        answer = evaluate(design, other.get(design, edits), s, variant)
+        return answer.model_copy(update={"design": design})
+
+    result = run(evaluate=swapped, confirm=lambda d, e, s, n: swapped(d, e, s, n))
+    assert result["best_candidate"] is None and result["confirmed"] == []
+    assert any("not bound to typed trials" in reason for reason in result["reasons"])
