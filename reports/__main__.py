@@ -26,9 +26,9 @@ def main(argv=None):
     parser.add_argument("-o", "--output", type=Path, help="write here instead of stdout")
     parser.add_argument("--design", type=Path, help="JSON of a design.optimize result to show beside the run")
     parser.add_argument("--patch", type=Path, action="append", default=[], help="JSON of a world PatchReport to show")
-    parser.add_argument("--scenario", type=Path, action="extend", nargs="+", default=[],
-                        help="scenario or experiment files to load and show, with their scene checks")
-    parser.add_argument("--scene", action="append", default=[], help="registry:// scene to check and show")
+    parser.add_argument("--scenario", type=Path, action="append", default=[],
+                        help="a scenario or experiment file to load and show; repeat for more")
+    parser.add_argument("--scene", action="append", default=[], help="registry:// scene or scene file to check and show")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     if (args.design or args.patch or args.scenario or args.scene) and args.command not in ("serve", "html", "json"):
@@ -44,7 +44,9 @@ def main(argv=None):
                 bundle = load(args.source)
             else:  # a file carries its own claims, and nothing here can re-check them
                 bundle = Bundle.model_validate_json(args.source.read_bytes())
-                bundle = bundle.model_copy(update={"run": bundle.run.model_copy(update={"verified": False})})
+                bundle = bundle.model_copy(update={
+                    "run": bundle.run.model_copy(update={"verified": False}),
+                    "linked": tuple(e.model_copy(update={"origin": "bundle"}) for e in bundle.linked)})
         except (OSError, RecursionError, KeyError, TypeError, AttributeError, ValueError) as error:
             parser.error(f"cannot show {args.source or 'the diagnostic'}: {error!r}"[:600])
         if args.design:  # validated like any file; shown as that file's claim

@@ -1,5 +1,6 @@
 """Records from other parts of the system, carried whole. Nothing here interprets them."""
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -39,37 +40,50 @@ def _plain(value):
     return json.loads(json.dumps(value, allow_nan=False))
 
 
-def _computed(what):
-    return (f"COMPUTED HERE · {what} on this machine, with the code installed now. "
-            "It is not part of the run shown, and no person or site was measured.")
-
-
 def scene_checks(compiled) -> dict:
-    """world.validate's constraints and the scene's own unresolved facts."""
+    """world's own checks and unresolved facts, including the kitchen's constraints."""
     import world
 
+    if {"wall_cabinet", "shelf", "cup"} <= {n.id for n in compiled.scene.nodes}:
+        try:
+            kitchen = [c.model_dump(mode="json") for c in world.kitchen_constraints(compiled)]
+        except KeyError as error:  # a foreign scene may lack the parametric kitchen's dimensions
+            kitchen = f"not checked: the scene has no {error}"
+    else:
+        kitchen = "not checked: not a kitchen scene"
     return _plain({
         "name": compiled.name,
         "digest": compiled.digest,
         "validate": [c.model_dump(mode="json") for c in world.validate(compiled)],
+        "kitchen_constraints": kitchen,
         "unresolved": [u.model_dump(mode="json") for u in compiled.unresolved],
         "missing_elements": compiled.missing_elements,
     })
 
 
-def _linked(ident, title, label, make):
+def _linked(title, producer, make):
     """One entry. A record that cannot be made stays on the page with the reason."""
+    entry = {"title": title, "producer": producer, "origin": "computed"}
     try:
-        return {"id": ident, "title": title, "label": label, "record": make()}
+        return {**entry, "record": make()}
     except Exception as error:  # world/ and importers raise their own types
-        return {"id": ident, "title": title, "label": label,
-                "unavailable": f"{type(error).__name__}: {error}"}
+        return {**entry, "unavailable": f"{type(error).__name__}: {error}"}
+
+
+def _named(path):
+    """A file's name and digest: enough to tell two apart without publishing local paths."""
+    path = Path(path)
+    try:
+        return f"{path.name}, sha256 {hashlib.sha256(path.read_bytes()).hexdigest()[:12]}"
+    except OSError:
+        return f"{path.name}, unreadable"
 
 
 def scene(ref: str) -> dict:
     import world
 
-    return _linked(f"scene-{ref}", f"Scene checks: {ref}", _computed("world.validate ran"),
+    title = ref if ref.startswith("registry://") else _named(ref)
+    return _linked(f"Scene checks: {title}", "world.validate",
                    lambda: scene_checks(world.compile_scene(ref)))
 
 
@@ -77,16 +91,15 @@ def scenario(path: Path) -> list[dict]:
     """The scenario's own report, then the checks of the scene it was built on."""
     from studies.scenarios.load import load
 
-    label = _computed("studies.scenarios.load ran")
     try:
         loaded = load(path)
     except Exception as error:
-        return [_linked(f"scenario-{path}", f"Scenario: {path.name}", label, lambda: _raise(error))]
-    name = loaded.spec.id
-    found = [_linked(f"scenario-{path}", f"Scenario: {name}", label, lambda: _plain(loaded.report()))]
+        return [_linked(f"Scenario: {_named(path)}", "studies.scenarios.load", lambda: _raise(error))]
+    name = f"{loaded.spec.id} ({_named(path)})"
+    found = [_linked(f"Scenario: {name}", "studies.scenarios.load", lambda: _plain(loaded.report()))]
     if loaded.scene is not None:
-        found.append(_linked(f"scenario-scene-{path}", f"Scene checks for scenario: {name}",
-                             _computed("world.validate ran"), lambda: scene_checks(loaded.scene)))
+        found.append(_linked(f"Base scene checks, edited designs not checked here: {name}",
+                             "world.validate", lambda: scene_checks(loaded.scene)))
     return found
 
 
@@ -96,7 +109,5 @@ def _raise(error):
 
 def patch(path: Path) -> dict:
     """A saved world PatchReport, as that file's claim."""
-    return {"id": f"patch-{path}", "title": f"Patch result: {Path(path).name}",
-            "label": "FROM A SEPARATE FILE · The studio did not make this patch, cannot check it and "
-                     "cannot tell whether it belongs to the run shown.",
+    return {"title": f"Patch result: {_named(path)}", "producer": "world.PatchReport", "origin": "file",
             "record": read_record(path, "status", "constraints")}

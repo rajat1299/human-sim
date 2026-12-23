@@ -36,7 +36,7 @@ export default defineConfig({
       env: { HS_PROJECT_TOKENS: JSON.stringify({ [TOKEN]: "browser-tests" }), HS_HOME: "tests/browser/.bundles/hs" },
     },
     {
-      command: `uv run python -m reports serve --service ${API} --port 8784`,
+      command: `uv run python -m reports serve --service ${API} --port 8784 --patch tests/browser/patch-record.json`,
       cwd: "../..",
       url: SERVICE,
       env: { HS_TOKEN: TOKEN },

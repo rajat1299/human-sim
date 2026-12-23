@@ -354,9 +354,10 @@ export interface Comparison {
  * A record from another part of the system, whole and unchanged.
  */
 export interface Linked {
-  id: string;
   title: string;
-  label: string;
+  producer: string;
+  origin: "computed" | "file" | "bundle";
+  carried?: boolean;
   record?: {
     [k: string]: JsonValue;
   } | null;

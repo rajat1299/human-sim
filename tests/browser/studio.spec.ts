@@ -391,6 +391,10 @@ test.describe("with the real service", () => {
     await expect(other.locator("#header")).toContainText("Kitchen shelf");
     await other.close();
 
+    // What was loaded at start stays on the new run's page, and says it may not match.
+    await expect(page.locator("#records h3").last()).toContainText("status in record: unverified");
+    await expect(page.locator("#records")).toContainText("may use a different experiment");
+
     // Run it again without pairing: the studio must not match bodies across designs.
     await page.locator("#authoring > summary").click();
     await page.getByText("Full experiment JSON").click();
@@ -427,7 +431,7 @@ test.describe("invented test data", () => {
     const search = JSON.parse(readFileSync(join(ROOT, "tests/browser/design-record.json"), "utf8"));
     const bundle = await page.evaluate(() => JSON.parse(document.getElementById("bundle-data")!.textContent!));
     const patch = JSON.parse(readFileSync(join(ROOT, "tests/browser/patch-record.json"), "utf8"));
-    const wanted: [string, unknown][] = [["#record-search", search], ["#linked-0", patch],
+    const wanted: [string, unknown][] = [["#record-search", search], ["#linked-1", patch],
       ...bundle.comparisons.filter((c: any) => c.record).map((c: any) => [`#record-${c.candidate}`, c.record] as [string, unknown])];
     expect(wanted.length).toBeGreaterThan(1);
     // Every name and value of the record, in order. A dropped, reworded or rounded one fails.
@@ -454,7 +458,11 @@ test.describe("invented test data", () => {
       }
       await expect(shown.locator("#records")).toContainText("FROM A SEPARATE FILE");
       await expect(shown.locator("#records")).toContainText("Claimed by this run, not confirmed");
-      await expect(shown.locator("#linked-0 h3")).toContainText("status: unverified");
+      await expect(shown.locator("#linked-1 h3")).toContainText("status in record: unverified");
+      // An entry the bundle file says was computed is not passed off as computed here.
+      await expect(shown.locator("#linked-0 h3")).toContainText("not available");
+      await expect(shown.locator("#linked-0")).toContainText("FROM THE BUNDLE FILE");
+      await expect(shown.locator("#linked-0")).toContainText("INVENTED, written for tests");
     };
     await check(page);
     const download = page.waitForEvent("download");
@@ -470,6 +478,18 @@ test.describe("invented test data", () => {
     }
     await offline.emulateMedia({ media: "print" });
     expect(await unreadable(offline), "in print").toBe(0);
+  });
+
+  test("marks records stale when any part of the draft changes", async ({ page }) => {
+    await expect(page.locator("#records-stale")).toBeHidden();
+    await page.locator("#authoring > summary").click();
+    await page.getByText("Full experiment JSON").click();
+    const json = page.getByLabel("Experiment JSON");
+    const draft = JSON.parse(await json.inputValue());
+    draft.population.identities += 1;
+    await json.fill(JSON.stringify(draft));
+    await page.getByRole("button", { name: "Apply JSON" }).click();
+    await expect(page.locator("#records-stale")).toBeVisible();
   });
 
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {

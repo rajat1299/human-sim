@@ -102,7 +102,8 @@ def server(bundle: Bundle, port: int = 8765, service: tuple[str, str] | None = N
                                   timeout=30) as http:
                     made = from_service(Client(http), json.loads(draft))
                 # Records loaded at start stay on every page, unresolved ones included.
-                made = made.model_copy(update={"search": bundle.search, "linked": bundle.linked})
+                made = made.model_copy(update={"search": bundle.search, "linked": tuple(
+                    e.model_copy(update={"carried": True}) for e in bundle.linked)})
                 _keep(pages, made, _pages(made))
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
                 return [f"service: {error}"], None

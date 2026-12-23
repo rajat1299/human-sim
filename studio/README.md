@@ -20,7 +20,7 @@ python -m reports serve --design search.json
 # Scene checks, saved patch reports and scenario state, each shown field by field.
 # These need the world/ branch, and --scenario also the tasks branch.
 python -m reports serve --scene registry://kitchen/adjustable --patch patch.json \
-  --scenario docs/human-sim/experiment.json studies/scenarios/shared_aisle.json
+  --scenario docs/human-sim/experiment.json --scenario studies/scenarios/shared_aisle.json
 
 # Edit an experiment and run it on the api
 HS_PROJECT_TOKENS='{"<token>":"local"}' uvicorn --factory api.main:create_app

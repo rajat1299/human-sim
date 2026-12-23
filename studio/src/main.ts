@@ -729,6 +729,18 @@ function fields(value: unknown, name = ""): HTMLElement {
   return shown;
 }
 
+/** Where a linked record came from, and what that does not establish. */
+function provenance(entry: NonNullable<Bundle["linked"]>[number]): string {
+  const from = {
+    computed: entry.record ? `MADE WITH THIS PAGE · ${entry.producer} ran when the page was built.`
+      : `NO RESULT · ${entry.producer} gave none when the page was built.`,
+    file: "FROM A SEPARATE FILE · The studio did not make this and cannot check it.",
+    bundle: `FROM THE BUNDLE FILE · Claims to be ${entry.producer} output. Not recomputed here.`,
+  }[entry.origin];
+  const later = entry.carried ? " It was loaded when the studio started; the run on this page may use a different experiment." : "";
+  return `${from} It is not part of the run shown, and nothing ties the two together.${later}`;
+}
+
 function renderRecords(): void {
   const comparisons = (bundle.comparisons ?? []).filter((c) => c.record || c.unavailable);
   const linked = bundle.linked ?? [];
@@ -747,8 +759,9 @@ function renderRecords(): void {
       fields(bundle.search)) : null,
     // The heading repeats the record's own status, so no state sits only deep inside it.
     linked.map((entry, i) => h("section", { id: `linked-${i}` },
-      h("h3", {}, visible(typeof entry.record?.status === "string" ? `${entry.title} · status: ${entry.record.status}` : entry.title)),
-      note(entry.label),
+      h("h3", {}, visible(entry.record === null || entry.record === undefined ? `${entry.title} · not available`
+        : typeof entry.record.status === "string" ? `${entry.title} · status in record: ${entry.record.status}` : entry.title)),
+      note(visible(provenance(entry))),
       entry.record ? fields(entry.record) : note(`Not available: ${visible(entry.unavailable!)}`))));
 }
 
@@ -763,7 +776,9 @@ function render(): void {
   renderCompare();
   renderAuthoring();
   renderExports();
-  $("records-stale").hidden = stale().size === 0;
+  // Records are not only about designs, so any change to the draft counts.
+  $("records-stale").hidden = stale().size === 0 && state.jsonText === null
+    && JSON.stringify(state.draft) === JSON.stringify(bundle.experiment ?? null);
   renderFrame();
   if (key) document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
 }

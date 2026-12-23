@@ -206,9 +206,11 @@ class Comparison(Record):
 class Linked(Record):
     """A record from another part of the system, whole and unchanged."""
 
-    id: Name
     title: Name
-    label: Name  # where it came from and what that does not establish
+    producer: Name  # the code whose output this is, or claims to be
+    # computed: made when the page was built. file, bundle: read from a file, never rechecked.
+    origin: Literal["computed", "file", "bundle"]
+    carried: bool = False  # loaded at start, now beside a run made later
     record: dict[str, JsonValue] | None = None
     unavailable: str | None = None
 
@@ -257,7 +259,6 @@ class Bundle(Record):
     def references(self):
         if (self.run.source == "fixture") != (self.run.fixture_label is not None):
             raise ValueError("fixture runs, and only fixture runs, carry a fixture_label")
-        _unique("linked record", (entry.id for entry in self.linked))
         designs = _unique("design", (d.id for d in self.designs))
         bodies = _unique("body", (b.id for b in self.bodies))
         nodes = {d.id: _unique(f"node in {d.id}", (n.id for n in d.scene)) for d in self.designs}

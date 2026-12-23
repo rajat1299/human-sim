@@ -1094,17 +1094,25 @@
       "additionalProperties": false,
       "description": "A record from another part of the system, whole and unchanged.",
       "properties": {
-        "id": {
-          "pattern": "\\S",
-          "type": "string"
-        },
         "title": {
           "pattern": "\\S",
           "type": "string"
         },
-        "label": {
+        "producer": {
           "pattern": "\\S",
           "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "computed",
+            "file",
+            "bundle"
+          ],
+          "type": "string"
+        },
+        "carried": {
+          "default": false,
+          "type": "boolean"
         },
         "record": {
           "anyOf": [
@@ -1133,9 +1141,9 @@
         }
       },
       "required": [
-        "id",
         "title",
-        "label"
+        "producer",
+        "origin"
       ],
       "title": "Linked",
       "type": "object"

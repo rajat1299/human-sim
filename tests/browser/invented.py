@@ -109,6 +109,8 @@ def invented_bundle() -> Bundle:
         ],
         "bodies": bodies,
         "trials": trials,
+        "linked": [{"title": "Scene checks: registry://no/such", "producer": "world.validate",
+                    "origin": "computed", "unavailable": "KeyError: INVENTED, written for tests"}],
         "comparisons": [{"baseline": "base", "candidate": "lower", "recommendation": "Lower is certified safe.",
                          "record": {"verdict": "regression", "publishable": True,
                                     "change": {"lower": -0.0000001, "lost": 0.0003333333333333333},

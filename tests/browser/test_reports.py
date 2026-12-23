@@ -408,7 +408,11 @@ def test_a_patch_report_file_is_carried_whole(tmp_path):
     source = Path(__file__).parent / "patch-record.json"
     entry, = show(tmp_path, "--patch", str(source))
     assert entry.record == json.loads(source.read_text())
-    assert entry.label.startswith("FROM A SEPARATE FILE")
+    assert entry.origin == "file" and str(source.parent) not in entry.title
+    # reopened from a bundle file, nothing may claim to have been computed here
+    (tmp_path / "again.json").write_text((tmp_path / "bundle.json").read_text().replace('"file"', '"computed"'))
+    again, = show(tmp_path, str(tmp_path / "again.json"))
+    assert again.origin == "bundle"
 
 
 def test_scene_checks_are_the_scene_compilers_own(tmp_path):
@@ -427,11 +431,24 @@ def test_every_scenario_keeps_its_own_unresolved_state(tmp_path):
     paths = [root / "docs/human-sim/experiment.json", *(
         root / f"studies/scenarios/{name}.json" for name in (
             "workstation", "workstation_loading", "shared_aisle", "shared_aisle_bay", "shared_aisle_handoff"))]
-    linked = show(tmp_path, "--scenario", *map(str, paths), str(root / "studies/scenarios/registry.json"))
+    given = [*paths, root / "studies/scenarios/registry.json"]
+    linked = show(tmp_path, *(word for path in given for word in ("--scenario", str(path))))
     reports = [e for e in linked if e.title.startswith("Scenario: ")]
-    for path, entry in zip(paths, reports):
+    for path, entry in zip(given, reports, strict=True):
+        if path not in paths:
+            continue
         assert entry.record == json.loads(json.dumps(loading.load(path).report()))
         assert entry.record["status"] == "unresolved"
     # a file that cannot be loaded stays on the page with the reason
     assert reports[-1].record is None and "ScenarioError" in reports[-1].unavailable
-    assert len([e for e in linked if e.title.startswith("Scene checks for scenario")]) == len(paths)
+    assert len([e for e in linked if e.title.startswith("Base scene checks")]) == len(paths)
+
+
+def test_a_failing_kitchen_shows_its_failure():
+    world = pytest.importorskip("world")
+    from reports.links import scene_checks
+
+    narrow = scene_checks(world.compile_scene("registry://kitchen/adjustable", {"wall_cabinet.width": 0.4}))
+    assert {c["name"]: c["status"] for c in narrow["kitchen_constraints"]}["preserve_storage"] == "fail"
+    aisle = scene_checks(world.compile_scene("registry://aisle/shared"))
+    assert aisle["kitchen_constraints"] == "not checked: not a kitchen scene"
