@@ -19,8 +19,10 @@ from .records import ParamSpec, Unresolved, sha256
 PSET = "HumanSim"
 C = Z_UP_TO_Y_UP[:3, :3]
 LARGE_COORDINATE = 10_000.0
-NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement", "IfcSpatialStructureElement",
-                "IfcSpatialElement", "IfcAnnotation", "IfcGrid", "IfcPort")
+NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement", "IfcSpace", "IfcBuilding",
+                "IfcBuildingStorey", "IfcSpatialZone", "IfcAnnotation", "IfcGrid", "IfcPort")
+NOT_SOLID = ("Axis", "FootPrint", "Box", "Annotation", "Profile", "Reference", "Clearance",
+             "Lighting")
 SYNONYMS = {"teacup": "cup", "mug": "cup", "shelve": "shelf", "bookshelf": "shelf",
             "countertop": "counter", "worktop": "counter", "tabletop": "table",
             "washbasin": "basin"}
@@ -89,15 +91,43 @@ def _assembled(element, geometry):
             and all(p in geometry or _assembled(p, geometry) for p in parts))
 
 
-def _count_items(items):
-    """Leaf solids, looking through mapped items (the usual form for typed products)."""
-    return sum(_count_items(i.MappingSource.MappedRepresentation.Items)
-               if i.is_a("IfcMappedItem") else 1 for i in items)
+def _leaves(item):
+    """The solids and shells an item is made of. Half-spaces only trim other solids."""
+    if item.is_a("IfcMappedItem"):
+        parts = item.MappingSource.MappedRepresentation.Items
+    elif item.is_a("IfcBooleanResult"):
+        parts = (item.FirstOperand, item.SecondOperand)
+    elif item.is_a("IfcCsgSolid"):
+        parts = (item.TreeRootExpression,)
+    elif item.is_a("IfcShellBasedSurfaceModel"):
+        parts = item.SbsmBoundary
+    elif item.is_a("IfcFaceBasedSurfaceModel"):
+        parts = item.FbsmFaces
+    elif item.is_a("IfcHalfSpaceSolid"):
+        return []
+    else:
+        return [item]
+    return [leaf for part in parts for leaf in _leaves(part)]
 
 
-def _body_items(element):
-    return max((_count_items(r.Items) for r in element.Representation.Representations
-                if r.RepresentationIdentifier in ("Body", None)), default=0)
+def _lost_solids(element, settings, cache):
+    """True when some solid in the element's body does not convert on its own.
+
+    The merged result cannot show this: a failed solid simply leaves no faces.
+    """
+    ifc = _ifc()
+    for representation in element.Representation.Representations:
+        if representation.RepresentationIdentifier in NOT_SOLID:
+            continue
+        for leaf in (x for item in representation.Items for x in _leaves(item)):
+            if leaf.id() not in cache:
+                try:
+                    cache[leaf.id()] = len(ifc.geom.create_shape(settings, leaf).faces) > 0
+                except Exception:  # any converter failure means the solid is not there
+                    cache[leaf.id()] = False
+            if not cache[leaf.id()]:
+                return True
+    return False
 
 
 def _hinge_side(element):
@@ -127,7 +157,7 @@ def load_ifc(path, overrides=None):
         raise ValueError("bindings must name distinct existing GlobalIds")
     ids = {e: by_guid.get(e.GlobalId) or records[e].get("node_id") or e.GlobalId for e in records}
 
-    geometry, representation = {}, {}
+    geometry, representation, converted = {}, {}, {}
     shaped = [e for e in physical if e.Representation]
     if shaped:
         settings = ifc.geom.settings()
@@ -142,8 +172,12 @@ def load_ifc(path, overrides=None):
                     faces = np.array(shape.geometry.faces).reshape(-1, 3)
                     items = np.array(shape.geometry.item_ids)
                     # one solid per representation item, so touching parts stay separate
-                    geometry[element] = (matrix, vertices,
-                                         [faces[items == i] for i in dict.fromkeys(items.tolist())])
+                    groups = [faces[items == i] for i in dict.fromkeys(items.tolist())]
+                    if element in geometry:  # one result per representation: keep them all
+                        _, earlier, previous = geometry[element]
+                        groups = previous + [group + len(earlier) for group in groups]
+                        vertices = np.vstack([earlier, vertices])
+                    geometry[element] = (matrix, vertices, groups)
                     representation[element] = str(shape.geometry.id)
                 if not iterator.next():
                     break
@@ -184,7 +218,7 @@ def load_ifc(path, overrides=None):
             missing.append(e.GlobalId)
             unresolved.append(Unresolved(node=node_id, fact="geometry",
                                          reason="no convertible solid"))
-        if e in geometry and len(meshes) and len(faces) < _body_items(e):
+        if e in geometry and _lost_solids(e, settings, converted):
             missing.append(e.GlobalId)
             unresolved.append(Unresolved(node=node_id, fact="geometry",
                                          reason="only some of its solids converted"))

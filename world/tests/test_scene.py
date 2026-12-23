@@ -363,3 +363,44 @@ def test_crossed_thin_sheets_intersect():
     crossed = scene.model_copy(update={"assets": assets})
     check = {c.name: c for c in validate(crossed, sweeps=False)}["intersecting_solids"]
     assert check.status == "fail" and "floor x table" in check.detail
+
+
+def test_door_swinging_into_an_open_surface_is_not_clear():
+    from world.records import Shape
+    from world.scene import tessellate
+    from world.frames import flat
+    scene = compile_scene(KITCHEN)
+    size = (1.0, 1.2, 0.55)
+    v, t = tessellate(Shape(kind="box", size=size))
+    # open toward the door, so the leaf passes in through the hole and touches nothing
+    faces = tuple(tuple(map(int, tri)) for tri in t if not all(v[i][2] < 0 for i in tri))
+    basket = Shape(kind="mesh", vertices=tuple(tuple(map(float, p)) for p in v), triangles=faces,
+                   transform=flat(pose((-1.4, 1.8, 0.025))))  # table-local: world (-0.1, 1.8, 1.025)
+    changed = scene.model_copy(update={"assets": {**scene.assets, "table/top": basket}})
+    status, found = sweep_joint(changed, "door_hinge")
+    assert status == "unknown", found
+
+
+def test_joint_that_cannot_rest_at_zero_is_unknown_not_a_crash():
+    data = json.loads(compile_scene(KITCHEN).model_dump_json())
+    data["scene"]["joints"][0].update(limits=[0.2, 1.0], initial=0.2)
+    scene = CompiledScene.model_validate_json(json.dumps(data))
+    check = {c.name: c.status for c in validate(scene)}
+    assert check[f"sweep:{data['scene']['joints'][0]['id']}"] == "unknown"
+
+
+def test_visibility_is_uncertain_with_unconverted_elements():
+    from world.scene import UNCERTAIN
+    scene = compile_scene(KITCHEN)
+    partial = scene.model_copy(update={"missing_elements": ("GHOST",)})
+    assert first_blocker(partial, (0, 2.4, 1.5), (0, 2.4, 1.0)) == UNCERTAIN
+    assert first_blocker(scene, (0, 2.4, 1.5), (0, 2.4, 1.0)) is None
+
+
+def test_cup_hung_under_its_shelf_is_not_supported():
+    data = json.loads(compile_scene(KITCHEN).model_dump_json())
+    for node in data["scene"]["nodes"]:
+        if node["id"] == "cup":
+            node["local"]["translation"][1] -= 0.118
+    hung = CompiledScene.model_validate_json(json.dumps(data))
+    assert {c.name: c.status for c in validate(hung, sweeps=False)}["supported"] == "fail"

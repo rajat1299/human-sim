@@ -212,12 +212,12 @@ def kitchen(params=None, facts=None):
 
     ax = p.appliance_x
     b.add("appliance", (ax + 0.3, 0, 0), roles=("appliance",), material="steel", deps=("floor",),
-          boxes=[("body", (ax + 0.002, 0.1, 0.02), (ax + 0.598, under - 0.002, front - 0.02)),
-                 ("plinth", (ax + 0.002, 0, 0.02), (ax + 0.598, 0.1, front - 0.095))],
+          boxes=[("body", (ax + 0.003, 0.1, 0.02), (ax + 0.597, under - 0.002, front - 0.02)),
+                 ("plinth", (ax + 0.003, 0, 0.02), (ax + 0.597, 0.1, front - 0.095))],
           **node_params("appliance"))
     b.add("appliance_door", (ax + 0.3, 0.1, front), parent="appliance", roles=("door", "panel", "openable"),
           material="steel",
-          boxes=[("panel", (ax + 0.002, 0.1, front - 0.02), (ax + 0.598, under - 0.002, front))])
+          boxes=[("panel", (ax + 0.003, 0.1, front - 0.02), (ax + 0.597, under - 0.002, front))])
     b.joint("appliance_hinge", "appliance_door", (ax + 0.3, 0.1, front), (1, 0, 0),
             (0, np.pi / 2))
 
@@ -394,7 +394,8 @@ def workstation(desk_height=0.74, monitor_distance=0.6):
                  ("neck", (-0.02, y + 0.012, z - 0.02), (0.02, y + 0.15, z)),
                  ("panel", (-0.3, y + 0.15, z - 0.02), (0.3, y + 0.5, z + 0.01))],
           sites={"screen_center": (0, y + 0.325, z + 0.01)})
-    b.add("keyboard", (0, y, 0.63), parent="desk", roles=("keyboard", "control", "rests"),
+    b.add("keyboard", (0, y, 0.63), parent="desk",
+          roles=("keyboard", "control", "operable", "rests"),
           deps=("desk",), boxes=[("body", (-0.22, y, 0.56), (0.22, y + 0.03, 0.70))],
           sites={"home_row": (0, y + 0.03, 0.63)})
     b.add("entry", (-1.2, 0, 1.5), roles=("frame",), sites={"pose": (-1.2, 0, 1.5)})

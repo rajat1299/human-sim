@@ -228,7 +228,7 @@ def test_moving_a_shelf_out_from_under_something_is_not_accepted(tmp_path, name)
     if name == "teacup":  # recognised as resting, so it travels with the shelf
         assert report.status == "accepted" and len(report.patch.impacted_ids) == 2
     else:
-        assert report.status == "unverified" and checks["resting_contents"] == "unknown"
+        assert report.status == "unverified" and checks["support_contacts"] == "unknown"
 
 
 def test_unknown_hinge_limits_block_acceptance(tmp_path):
@@ -257,3 +257,79 @@ def test_empty_or_crashing_rerun_is_not_a_match(tmp_path, params_file):
         export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "b",
                      rerun=lambda s: 1 / 0)
     assert not list((tmp_path / "b").iterdir())
+
+
+def accepted_or_not(tmp_path, build, edits, bind):
+    from .test_ifc import Model
+    m = Model()
+    elements = build(m)
+    source = m.save(tmp_path / "f.ifc")
+    ids = {"bindings": {k: elements[k].GlobalId for k in bind}}
+    base = compile_scene(source, ids)
+    return export_patch(source, edits, base.digest, tmp_path / "out", overrides=ids,
+                        rerun=lambda s: 1)
+
+
+def block(m, name, at, size):
+    return m.element("IfcFurniture", name, m.place(at), m.shape(m.box(size)))
+
+
+@pytest.mark.parametrize("case", ["wall", "side_panels"])
+def test_shelf_lifted_off_what_holds_its_side_is_not_accepted(tmp_path, case):
+    pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"shelf": block(m, "shelf", (0, 0, 1.5), (0.6, 0.3, 0.02))}
+        if case == "wall":
+            block(m, "wall", (0, 0.3, 0), (1, 0.1, 2.5))
+        else:
+            block(m, "left", (-0.05, 0, 0), (0.05, 0.3, 2))
+            block(m, "right", (0.6, 0, 0), (0.05, 0.3, 2))
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"shelf.top_y": 1.2 if case == "wall" else 0.6},
+                             ["shelf"])
+    assert report.status == "unverified", report
+
+
+def test_lid_left_behind_is_not_accepted(tmp_path):
+    pytest.importorskip("ifcopenshell")
+
+    def build(m):
+        parts = {"table": block(m, "table", (0, 0, 0), (1, 1, 0.5)),
+                 "cup": block(m, "cup", (0.4, 0.4, 0.5), (0.06, 0.06, 0.1))}
+        block(m, "lid", (0.4, 0.4, 0.6), (0.06, 0.06, 0.01))
+        return parts
+
+    report = accepted_or_not(tmp_path, build, {"cup.rest_x": 0.055}, ["table", "cup"])
+    assert report.status != "accepted", report
+
+
+def test_cup_past_the_edge_of_a_turned_table_is_not_accepted(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    c = np.cos(np.pi / 4)
+
+    def build(m):
+        table = m.element("IfcFurniture", "table", m.place((0, 0, 0), x=(c, c, 0)),
+                          m.shape(m.box((1, 1, 0.5))))
+        return {"table": table, "cup": block(m, "cup", (-0.05, 0.66, 0.5), (0.1, 0.1, 0.1))}
+
+    report = accepted_or_not(tmp_path, build, {"cup.rest_x": 0.385, "cup.rest_z": 0.385},
+                             ["table", "cup"])
+    assert report.status == "rejected", report
+    assert {c_.name: c_.status for c_ in report.constraints}["valid_assembly"] == "fail"
+
+
+@pytest.mark.parametrize("answer", [[], {}, "", False, None])
+def test_empty_answers_do_not_count_as_a_match(tmp_path, params_file, answer):
+    base = compile_scene(params_file)
+    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
+                          rerun=lambda s: answer)
+    assert report.status == "unverified"
+
+
+def test_rerun_may_return_arrays(tmp_path, params_file):
+    base = compile_scene(params_file)
+    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
+                          rerun=lambda s: site(s, "cup.grasp"))
+    assert report.status == "accepted"

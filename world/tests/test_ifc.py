@@ -262,3 +262,46 @@ def test_partial_conversion_inside_a_mapped_item_is_reported(tmp_path):
                         m.shape(item, "MappedRepresentation"))
     scene = load_ifc(m.save(tmp_path / "a.ifc"))
     assert element.GlobalId in scene.missing_elements
+
+
+def body(m, items, identifier="Body"):
+    return m.f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=m.context, RepresentationIdentifier=identifier,
+        RepresentationType="SweptSolid", Items=items)
+
+
+def with_representations(m, name, *representations):
+    return m.element("IfcFurniture", name, m.place((0, 0, 0)), m.f.create_entity(
+        "IfcProductDefinitionShape", Representations=list(representations)))
+
+
+def test_every_body_representation_is_kept(tmp_path):
+    m = Model()
+    far = m.box((0.1, 0.1, 0.1))
+    far.Position = m.axes((2, 0, 0))
+    element = with_representations(m, "pair", body(m, [m.box((0.1, 0.1, 0.1))]), body(m, [far]))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    v = meshes(scene)[element.GlobalId][0]
+    assert v[:, 0].min() == pytest.approx(0) and v[:, 0].max() == pytest.approx(2.1)
+    assert not scene.missing_elements
+
+
+@pytest.mark.parametrize("case", ["union", "Facetation", "Body-FallBack", ""])
+def test_a_solid_that_does_not_convert_is_reported(tmp_path, case):
+    m = Model()
+    good, bad = m.box((0.1, 0.1, 0.1)), m.box((0.1, 0.1, 0.0))
+    if case == "union":
+        items, identifier = [m.f.create_entity("IfcBooleanResult", Operator="UNION",
+                                               FirstOperand=good, SecondOperand=bad)], "Body"
+    else:
+        items, identifier = [good, bad], case
+    element = with_representations(m, "part", body(m, items, identifier))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert element.GlobalId in scene.missing_elements
+
+
+def test_site_terrain_is_an_obstacle_not_an_omission(tmp_path):
+    m = Model()
+    site = m.element("IfcSite", "ground", m.place((0, 0, -1)), m.shape(m.box((5, 5, 0.5))))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert site.GlobalId in meshes(scene)

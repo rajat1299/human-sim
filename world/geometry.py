@@ -78,6 +78,8 @@ def hull(points, **kw):
     """Without `normals`/`edges`, segments and triangles get theirs; larger point sets
     measure penetration along sampled directions, which can only overstate it."""
     p = np.array(points, float).reshape(-1, 3)
+    if len(p) > 3 and "normals" not in kw:
+        kw.setdefault("inexact", True)  # sampled directions: depth is only a bound
     if len(p) == 2 and "edges" not in kw:
         kw["edges"] = p[1:] - p[:1]
     if len(p) == 3 and "edges" not in kw:
@@ -130,13 +132,19 @@ def _extent(shape, directions):
 
 
 def inradius(shape):
-    """Half the thinnest width, plus the ball radius. Zero for a flat triangle."""
-    if len(shape.points) == 1 or len(shape.points) == 2 and not shape.disk:
-        return shape.radius
-    directions = _GENERIC if shape.normals is None else np.vstack([_GENERIC, shape.normals])
+    """A lower bound on half the thinnest width, plus the ball radius.
+
+    It limits how much overlap may be forgiven, so it must never overstate. A convex
+    polytope is thinnest along a face normal or a cross of two edges; without both,
+    only the ball radius is claimed.
+    """
     if shape.disk:
-        side = np.cross(shape.axis, (1.0, 0, 0) if abs(shape.axis[0]) < 0.9 else (0, 1.0, 0))
-        directions = np.vstack([shape.axis, side])
+        height = float(np.linalg.norm(shape.points[1] - shape.points[0]))
+        return min(shape.disk, height / 2) + shape.radius
+    if len(shape.points) <= 2 or shape.normals is None or shape.edges is None:
+        return shape.radius
+    directions = np.vstack([shape.normals,
+                            np.cross(shape.edges[:, None], shape.edges[None]).reshape(-1, 3)])
     length = np.linalg.norm(directions, axis=1)
     low, high = _extent(shape, directions[length > 1e-9] / length[length > 1e-9, None])
     return float((high - low).min()) / 2 + shape.radius
@@ -282,8 +290,8 @@ def deforming(frames, error=0.0, radius=0.0, convex=False):
     def at(t):
         i = min(int(t * steps), steps - 1)
         w = t * steps - i
-        return Convex(frames[i] * (1 - w) + frames[i + 1] * w, radius, error=error,
-                      outer=not convex)
+        points = frames[i] * (1 - w) + frames[i + 1] * w
+        return Convex(points, radius, error=error, outer=not convex, inexact=len(points) > 3)
 
     def bound(t0, t1):
         first = min(int(t0 * steps), steps - 1)
@@ -320,7 +328,6 @@ def sweep(a, b, margin=0.0, windows=(), resolution=1 / 4096, budget=4000):
     """
     spent = 0
     first_unknown = None
-    deepest = None
 
     def limit(t0, t1):
         # inside a legal window the contact may overlap by `penetration`
@@ -341,11 +348,8 @@ def sweep(a, b, margin=0.0, windows=(), resolution=1 / 4096, budget=4000):
         error = shape_a.error + shape_b.error
         allowed, legal = limit(t0, t1)
         floor = allowed
-        if floor < 0:
-            nonlocal deepest
-            if deepest is None:
-                deepest = 0.5 * (inradius(shape_a) + inradius(shape_b))
-            floor = max(floor, -deepest)
+        if floor < 0:  # recomputed each time: a deforming proxy changes width
+            floor = max(floor, -0.5 * (inradius(shape_a) + inradius(shape_b)))
         if d - error - a.bound(t0, t1) - b.bound(t0, t1) > floor:
             return None
         # a proven violation at this instant: needs a real surface and an exact depth
