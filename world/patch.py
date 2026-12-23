@@ -10,9 +10,9 @@ from contracts import Patch
 
 from . import kitchen as builders
 from .compile import compile_scene, load_params, params_document
-from .frames import from_transform, to_transform
+from .frames import apply, from_transform, to_transform
 from .records import Constraint, PatchReport
-from .scene import bounds, subtree, validate, world_transforms
+from .scene import SUPPORT_TOLERANCE, bounds, subtree, tessellate, validate, world_transforms
 
 MOVABLE = {"top_y": 1, "rest_x": 0, "rest_z": 2}  # IFC edits that are pure translations
 TOLERANCE = 1e-5
@@ -80,6 +80,24 @@ def _compare(expected, actual):
     return tuple(issues)
 
 
+def _resting(cs):
+    """(upper, lower) node pairs where a part of one sits on top of a part of the other."""
+    transforms = world_transforms(cs)
+    boxes = []
+    for node in cs.scene.nodes:
+        for name in node.collision:
+            v = apply(transforms[node.id], tessellate(cs.assets[name])[0])
+            boxes.append((node.id, v.min(0), v.max(0)))
+    return {(a, b) for a, a_low, a_high in boxes for b, b_low, b_high in boxes
+            if a != b and abs(a_low[1] - b_high[1]) <= SUPPORT_TOLERANCE
+            and all(min(a_high[i], b_high[i]) - max(a_low[i], b_low[i]) > TOLERANCE
+                    for i in (0, 2))}
+
+
+# facts that change geometry or motion; masses and friction do not affect these checks
+BLOCKING_FACTS = ("geometry", "hinge_")
+
+
 def _constraints(base, candidate, kitchen):
     checks = validate(candidate)
     problems = [c for c in checks if c.name != "missing_facts" and c.status != "pass"]
@@ -89,6 +107,15 @@ def _constraints(base, candidate, kitchen):
                       detail="; ".join(f"{c.name}: {c.detail}" for c in problems) or "ok")]
     if kitchen:
         out += builders.kitchen_constraints(candidate)
+    lost = sorted(f"{a} was on {b}" for a, b in _resting(base) - _resting(candidate))
+    out.append(Constraint(name="resting_contents", status="unknown" if lost else "pass",
+                          detail="no longer touching: " + "; ".join(lost) if lost else "ok"))
+    facts = sorted(f"{u.node}.{u.fact}" for u in candidate.unresolved)
+    blocking = any(u.fact.rpartition(".")[2].startswith(BLOCKING_FACTS)
+                   for u in candidate.unresolved)
+    out.append(Constraint(name="missing_facts", status="unknown" if facts else "pass",
+                          detail=("blocks acceptance: " if blocking else "") +
+                          ("; ".join(facts) or "ok")))
     fixed = {n.id for n in base.scene.nodes if "structural" in n.roles}
     moved = fixed & _changed_nodes(base, candidate)
     out.append(Constraint(name="fixed_structure", status="fail" if moved else "pass",
@@ -144,10 +171,11 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
 
     source: a kitchen parameter JSON or an IFC file. overrides: how the source was
     compiled; parameter overrides are written into a parametric copy. rerun: scene ->
-    comparable result, run on the intended scene and on the reimported copy.
+    comparable result, run on the intended scene and on the reimported copy. A match
+    shows the copy behaves as intended, not that the result is a good one.
 
-    Status "accepted" needs a matching rerun and every constraint passing (cost is
-    exempt while there is no cost model). "unverified" means nothing failed but
+    Status "accepted" needs a matching rerun and every constraint passing. Exempt: cost
+    (no cost model) and missing facts that change no geometry, both listed in the report. "unverified" means nothing failed but
     something could not be checked. A "rejected" copy is renamed *.rejected.*.
     `patch.reverse_edits` uses the same convention as `edits`, so it can be re-applied.
     """
@@ -161,8 +189,9 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"{source.stem}.candidate{source.suffix}"
     rejected = out_dir / f"{source.stem}.rejected{source.suffix}"
-    if target.resolve() == source.resolve() or target.exists() or target.is_symlink():
-        raise FileExistsError(f"refusing to overwrite {target}")
+    for path in (target, rejected):
+        if path.resolve() == source.resolve() or path.exists() or path.is_symlink():
+            raise FileExistsError(f"refusing to overwrite {path}")
 
     new, old, reverse, unapplied = {}, {}, {}, []
     for name, change in edits.items():
@@ -218,12 +247,22 @@ def export_patch(source, edits, base_digest, out_dir, *, overrides=None, rerun=N
                    if not _same(reimported.parameter(name), value)]
     outcome = "not_run"
     if rerun is not None:
-        outcome = "matched" if rerun(intended) == rerun(reimported) else "mismatched"
+        try:
+            first, second = rerun(intended), rerun(reimported)
+        except Exception:
+            target.unlink()  # a copy with no verdict must not linger
+            raise
+        if first != second:
+            outcome = "mismatched"
+        elif first is not None:
+            outcome = "matched"
     impacted = sorted(_changed_nodes(base, reimported))
     has_kitchen = ({"wall_cabinet", "shelf", "cup"} <= {n.id for n in base.scene.nodes}
                    and "width" in base.node("wall_cabinet").parameters)
     constraints = _constraints(base, reimported, has_kitchen)
-    unchecked = [c for c in constraints if c.status == "unknown" and c.name != "within_budget"]
+    unchecked = [c for c in constraints
+                 if c.status == "unknown" and c.name != "within_budget"
+                 and (c.name != "missing_facts" or c.detail.startswith("blocks"))]
     if comparison or unapplied or outcome == "mismatched" or any(
             c.status == "fail" for c in constraints):
         status = "rejected"

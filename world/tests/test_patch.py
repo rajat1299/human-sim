@@ -209,3 +209,51 @@ def test_patch_into_a_non_convex_surface_is_not_accepted(tmp_path):
                           overrides=ids, rerun=lambda s: s.parameter("cup.rest_x"))
     assert report.status != "accepted", report
     assert {c.name: c.status for c in report.constraints}["valid_assembly"] != "pass"
+
+
+@pytest.mark.parametrize("name", ["teacup", "crate"])
+def test_moving_a_shelf_out_from_under_something_is_not_accepted(tmp_path, name):
+    pytest.importorskip("ifcopenshell")
+    from .test_ifc import Model
+    m = Model("MILLI")
+    shelf = m.element("IfcFurniture", "shelf", m.place((0, 0, 1500)),
+                      m.shape(m.box((600, 300, 20))))
+    m.element("IfcFurniture", name, m.place((200, 100, 1520)), m.shape(m.box((60, 60, 100))))
+    source = m.save(tmp_path / "f.ifc")
+    ids = {"bindings": {"shelf": shelf.GlobalId}}
+    base = compile_scene(source, ids)
+    report = export_patch(source, {"shelf.top_y": -0.15}, base.digest, tmp_path / "out",
+                          overrides=ids, rerun=lambda s: s.parameter("shelf.top_y"))
+    checks = {c.name: c.status for c in report.constraints}
+    if name == "teacup":  # recognised as resting, so it travels with the shelf
+        assert report.status == "accepted" and len(report.patch.impacted_ids) == 2
+    else:
+        assert report.status == "unverified" and checks["resting_contents"] == "unknown"
+
+
+def test_unknown_hinge_limits_block_acceptance(tmp_path):
+    pytest.importorskip("ifcopenshell")
+    from .test_ifc import Model
+    m = Model()
+    wall = m.place((0, 0, 0))
+    m.element("IfcWall", "wall", wall, m.shape(m.box((0.1, 0.1, 2))))
+    m.element("IfcDoor", "leaf", m.place((0.1, 0, 0), wall), m.shape(m.box((0.8, 0.04, 2))),
+              OperationType="SINGLE_SWING_LEFT")
+    shelf = m.element("IfcFurniture", "shelf", m.place((2, 2, 1)), m.shape(m.box((0.5, 0.3, 0.02))))
+    source = m.save(tmp_path / "f.ifc")
+    base = compile_scene(source)
+    report = export_patch(source, {f"{shelf.GlobalId}.top_y": -0.1}, base.digest, tmp_path / "out",
+                          rerun=lambda s: 1)
+    facts = {c.name: c for c in report.constraints}["missing_facts"]
+    assert report.status == "unverified" and "hinge_limits" in facts.detail
+
+
+def test_empty_or_crashing_rerun_is_not_a_match(tmp_path, params_file):
+    base = compile_scene(params_file)
+    report = export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "a",
+                          rerun=lambda s: None)
+    assert report.status == "unverified"
+    with pytest.raises(ZeroDivisionError):
+        export_patch(params_file, {"shelf.top_y": -0.15}, base.digest, tmp_path / "b",
+                     rerun=lambda s: 1 / 0)
+    assert not list((tmp_path / "b").iterdir())

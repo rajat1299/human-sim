@@ -1,5 +1,5 @@
 """Spatial queries: convex proxies, GJK distance, conservative swept tests and a triangle BVH."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 
 import numpy as np
@@ -26,6 +26,11 @@ class Convex:
     normals: np.ndarray | None = None
     edges: np.ndarray | None = None
     outer: bool = False
+    inexact: bool = False  # penetration depth is only an upper bound
+
+    @property
+    def curved(self):
+        return self.disk > 0 or self.inexact
 
     def support(self, d):
         p = self.points[np.argmax(self.points @ d)]
@@ -48,7 +53,7 @@ class Convex:
         axis, normals, edges = (None if v is None else v @ r.T
                                 for v in (self.axis, self.normals, self.edges))
         return Convex(apply(matrix, self.points), self.radius, self.disk, axis, self.error,
-                      normals, edges, self.outer)
+                      normals, edges, self.outer, self.inexact)
 
     def max_radius(self, origin=(0, 0, 0), axis=None):
         """Farthest point from a point, or from an axis line through `origin`."""
@@ -122,6 +127,31 @@ def _extent(shape, directions):
         radial = shape.disk * np.sqrt(np.clip(1 - (directions @ shape.axis) ** 2, 0, 1))
         low, high = low - radial, high + radial
     return low, high
+
+
+def inradius(shape):
+    """Half the thinnest width, plus the ball radius. Zero for a flat triangle."""
+    if len(shape.points) == 1 or len(shape.points) == 2 and not shape.disk:
+        return shape.radius
+    directions = _GENERIC if shape.normals is None else np.vstack([_GENERIC, shape.normals])
+    if shape.disk:
+        side = np.cross(shape.axis, (1.0, 0, 0) if abs(shape.axis[0]) < 0.9 else (0, 1.0, 0))
+        directions = np.vstack([shape.axis, side])
+    length = np.linalg.norm(directions, axis=1)
+    low, high = _extent(shape, directions[length > 1e-9] / length[length > 1e-9, None])
+    return float((high - low).min()) / 2 + shape.radius
+
+
+def eroded(shape, amount):
+    """A cylinder shrunk by `amount` on every face; other shapes are returned unchanged."""
+    if not shape.disk:
+        return shape
+    middle = shape.points.mean(0)
+    half = shape.points - middle
+    length = np.linalg.norm(half[0])
+    scale = max(length - amount, length / 2) / length
+    return replace(shape, points=middle + half * scale,
+                   disk=max(shape.disk - amount, shape.disk / 2))
 
 
 def core_penetration(a, b):
@@ -284,10 +314,13 @@ def sweep(a, b, margin=0.0, windows=(), resolution=1 / 4096, budget=4000):
 
     Adaptive subdivision: an interval is clear only when the midpoint clearance
     exceeds the margin by more than both motion bounds and proxy errors.
+    Allowed overlap is capped below the depth a proxy reaches on its way through the
+    other, so no allowance can turn a pass-through into "clear".
     Returns the earliest violation it can prove; "unknown" when it cannot decide.
     """
     spent = 0
     first_unknown = None
+    deepest = None
 
     def limit(t0, t1):
         # inside a legal window the contact may overlap by `penetration`
@@ -306,12 +339,18 @@ def sweep(a, b, margin=0.0, windows=(), resolution=1 / 4096, budget=4000):
         shape_a, shape_b = a.at(mid), b.at(mid)
         d = distance(shape_a, shape_b)
         error = shape_a.error + shape_b.error
-        floor, legal = limit(t0, t1)
+        allowed, legal = limit(t0, t1)
+        floor = allowed
+        if floor < 0:
+            nonlocal deepest
+            if deepest is None:
+                deepest = 0.5 * (inradius(shape_a) + inradius(shape_b))
+            floor = max(floor, -deepest)
         if d - error - a.bound(t0, t1) - b.bound(t0, t1) > floor:
             return None
         # a proven violation at this instant: needs a real surface and an exact depth
         here = d + error <= limit(mid, mid)[0] and not (shape_a.outer or shape_b.outer)
-        if d < 0 and limit(mid, mid)[0] < 0 and (shape_a.disk or shape_b.disk):
+        if d < 0 and limit(mid, mid)[0] < 0 and (shape_a.curved or shape_b.curved):
             here = False
         if t1 - t0 <= resolution:
             if here:

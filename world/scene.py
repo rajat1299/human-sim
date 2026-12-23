@@ -11,6 +11,7 @@ from .records import Constraint
 CONTACT_TOLERANCE = 0.001  # touching faces closer than this are not intersections
 SUPPORT_TOLERANCE = 0.002
 HINGE_REACH = 0.03
+MAX_EDGES = 128  # beyond this, penetration depth uses sampled directions only
 CYLINDER_SEGMENTS = 32
 
 
@@ -104,9 +105,10 @@ def _convexes(shape, world):
     if g.is_convex(np.array(shape.vertices), shape.triangles):
         tri = v[np.array(shape.triangles)]
         normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        edges = (np.roll(tri, -1, 1) - tri).reshape(-1, 3)
-        return [g.hull(v, normals=_directions(normals), edges=_directions(edges),
-                       error=shape.error)], True
+        edges = _directions((np.roll(tri, -1, 1) - tri).reshape(-1, 3))
+        inexact = len(edges) > MAX_EDGES  # all edge pairs would be quadratic
+        return [g.hull(v, normals=_directions(normals), edges=None if inexact else edges,
+                       inexact=inexact, error=shape.error)], True
     return [g.hull(v[list(tri)], error=shape.error) for tri in shape.triangles], False
 
 
@@ -131,22 +133,25 @@ def colliders(cs, q=None, nodes=None):
     return out
 
 
-def _enclosures(cs, q, point, candidates):
-    """For each non-solid asset: (node, asset, "inside" | "open") when `point` may be in it.
+def _enclosures(cs, q, point, region, candidates):
+    """For each non-solid asset: (node, asset, "inside" | "open") when a proxy may be in it.
 
     Loose triangles cannot see a proxy that is wholly within them, so ray parity is run
-    per asset; a surface that is not closed cannot answer at all.
+    per asset. A surface that is not closed cannot answer: it is "open" whenever the
+    proxy's `region` (low, high) reaches its box, because it may have come in by the hole.
     """
     transforms = world_transforms(cs, q)
     for node_id, asset in sorted({(c.node, c.asset) for c in candidates if not c.solid}):
         vertices, triangles = tessellate(cs.assets[asset])
         vertices = apply(transforms[node_id], vertices)
-        if (point < vertices.min(0)).any() or (point > vertices.max(0)).any():
-            continue
+        low, high = vertices.min(0), vertices.max(0)
         if not g.is_closed(triangles):
-            yield node_id, asset, "open"
-        elif _inside_mesh(vertices, triangles, point):
-            yield node_id, asset, "inside"
+            if not ((region[0] > high).any() or (region[1] < low).any()):
+                yield node_id, asset, "open"
+        elif (low <= point).all() and (point <= high).all():
+            inside = _inside_mesh(vertices, triangles, point)
+            if inside is not False:
+                yield node_id, asset, "inside" if inside else "open"
 
 
 def site(cs, ref, q=None):
@@ -182,11 +187,13 @@ def first_blocker(cs, eye, target, q=None, ignore=()):
 
 
 def _inside_mesh(vertices, triangles, point):
-    """Ray parity on a closed surface; a skew direction avoids edges and vertices."""
+    """Ray parity on a closed surface. None when two rays disagree (one grazed an edge)."""
     tri = vertices[triangles]
-    direction = np.array([0.5377, 0.6721, 0.5087])
-    t = g._ray_triangles(point, direction, tri)
-    return int(((t > 1e-9) & np.isfinite(t)).sum()) % 2 == 1
+    answers = set()
+    for direction in ((0.5377, 0.6721, 0.5087), (-0.6113, 0.3529, -0.7083)):
+        t = g._ray_triangles(point, np.array(direction), tri)
+        answers.add(int(((t > 1e-9) & np.isfinite(t)).sum()) % 2 == 1)
+    return answers.pop() if len(answers) == 1 else None
 
 
 class Nearest(NamedTuple):
@@ -203,10 +210,14 @@ def nearest(cs, shape, q=None, ignore=()):
         d = g.distance(shape, c.shape) - c.shape.error - shape.error
         if d < best[0]:
             best = (d, c.node)
-    certain = True
-    for node_id, _, state in _enclosures(cs, q, shape.points.mean(0), every):
+    certain = not cs.missing_elements
+    centre = shape.points.mean(0)
+    for node_id, asset, state in _enclosures(cs, q, centre, shape.aabb(), every):
         if state == "inside":
-            best = min(best, (-shape.radius, node_id))
+            # to get out it must cross to the nearest face and then clear its own size
+            face = min(g.distance(g.sphere(centre, 0), c.shape) for c in every
+                       if (c.node, c.asset) == (node_id, asset))
+            best = min(best, (-(max(face, 0) + shape.max_radius(centre)), node_id))
         else:
             certain = False
     return Nearest(*best, certain)
@@ -263,10 +274,13 @@ def sweep_link(cs, link, motion, mode="move", allowances=(), q=None, margin=0.0,
         if result.status != "clear":
             contacts.append(Contact(c.node, c.asset, result))
     # with no surface crossed, containment cannot change, so one instant decides it
-    for node_id, asset, state in _enclosures(cs, q, motion.at(0).points.mean(0), every):
+    for node_id, asset, state in _enclosures(cs, q, motion.at(0).points.mean(0), (low, high),
+                                             every):
         contacts.append(Contact(node_id, asset, g.Sweep(
             "hit" if state == "inside" else "unknown", 0.0, None,
             "enclosed" if state == "inside" else "open_surface")))
+    contacts += [Contact(e, "", g.Sweep("unknown", 0.0, None, "not_converted"))
+                 for e in cs.missing_elements if e not in ignore]
     return _verdict(contacts)
 
 
@@ -318,11 +332,12 @@ def sweep_joint(cs, joint_id, q0=None, q1=None, q=None, margin=0.0):
             if result.status != "clear":
                 found.append((m.node, Contact(c.node, c.asset, result)))
     # a static part enclosed by a moving non-convex one, or the reverse, at the start
-    for node_id, asset, state in (
-            *(e for m in carried for e in _enclosures(cs, base, m.shape.points.mean(0), fixed)),
-            *(e for c in fixed for e in _enclosures(cs, base, c.shape.points.mean(0), carried))):
-        found.append((joint.child, Contact(node_id, asset, g.Sweep(
-            "unknown", 0.0, None, "enclosure"))))
+    for inner, outer in ((carried, fixed), (fixed, carried)):
+        for c in inner:
+            for node_id, asset, _ in _enclosures(cs, base, c.shape.points.mean(0),
+                                                 c.shape.aabb(), outer):
+                found.append((joint.child, Contact(node_id, asset, g.Sweep(
+                    "unknown", 0.0, None, "enclosure"))))
     unchecked = [f"{joint.child} carries no geometry"] if not carried else []
     unchecked += [f"{e} was not converted" for e in cs.missing_elements]
     found += [(joint.child, Contact(joint.child, "", g.Sweep("unknown", q0, None, why)))
@@ -355,9 +370,22 @@ def validate(cs, q=None, sweeps=True):
             if not (a.solid and b.solid):
                 if d - error <= 0:
                     unknowns.append(pair)
-            elif d + error < -CONTACT_TOLERANCE:
+                continue
+            # never tolerate as much overlap as a thin part reaches by passing through
+            tolerance = min(CONTACT_TOLERANCE,
+                            0.5 * (g.inradius(a.shape) + g.inradius(b.shape)))
+            if a.shape.curved or b.shape.curved:
+                # depth is only an upper bound here; prove it with exactly shrunk cylinders
+                if d - error >= -tolerance:
+                    continue
+                if (not (a.shape.inexact or b.shape.inexact) and error == 0 and
+                        g.distance(g.eroded(a.shape, tolerance), b.shape) < 0):
+                    failures.append(pair)
+                elif a.shape.inexact or b.shape.inexact or error:
+                    unknowns.append(f"{pair}: depth not bounded")
+            elif d + error < -tolerance:
                 failures.append(pair)
-            elif d - error < -CONTACT_TOLERANCE:
+            elif d - error < -tolerance:
                 unknowns.append(f"{pair}: within proxy error")
     unknowns += [f"{e}: element was not converted" for e in cs.missing_elements]
     for c in exact:

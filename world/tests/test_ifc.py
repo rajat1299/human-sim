@@ -245,3 +245,20 @@ def test_partial_solids_proxies_and_assemblies_are_reconciled(tmp_path):
     assert proxy.GlobalId in scene.expected_elements and proxy.GlobalId in meshes(scene)
     assert whole.GlobalId not in scene.missing_elements
     assert partial.GlobalId in scene.missing_elements
+
+
+def test_partial_conversion_inside_a_mapped_item_is_reported(tmp_path):
+    m = Model()
+    source = m.f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=m.context, RepresentationIdentifier="Body",
+        RepresentationType="SweptSolid", Items=[m.box((0.1, 0.1, 0.1)), m.box((0.1, 0.1, 0.0))])
+    mapping = m.f.create_entity("IfcRepresentationMap", MappingOrigin=m.axes((0, 0, 0)),
+                                MappedRepresentation=source)
+    item = m.f.create_entity(
+        "IfcMappedItem", MappingSource=mapping,
+        MappingTarget=m.f.create_entity("IfcCartesianTransformationOperator3D",
+                                        LocalOrigin=m.point((0, 0, 0))))
+    element = m.element("IfcFurniture", "typed", m.place((0, 0, 0)),
+                        m.shape(item, "MappedRepresentation"))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    assert element.GlobalId in scene.missing_elements

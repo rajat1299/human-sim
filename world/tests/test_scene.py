@@ -307,3 +307,59 @@ def test_declared_limits_are_enforced_everywhere(ref, overrides):
 def test_declared_parameter_names_are_accepted():
     scene = compile_scene("registry://workstation/desk", {"desk.height": 0.8})
     assert scene.parameter("desk.height") == 0.8
+
+
+def test_allowance_cannot_swallow_a_proxy_into_a_non_convex_solid(tmp_path):
+    scene = mesh_scene(tmp_path, l_prism())
+    node = scene.scene.nodes[0].id
+    motion = g.rigid(g.sphere((0, 0, 0), 0.005), pose((-0.2, 0.1, 0.1)), pose((0.1, 0.1, 0.1)))
+    allow = [Allowance("finger", node, "grasp", penetration=0.005)]
+    assert sweep_link(scene, "finger", motion, mode="grasp", allowances=allow)[0] != "clear"
+
+
+def test_entering_an_open_surface_through_its_hole_is_not_clear(tmp_path):
+    from world.mesh import load_obj
+    from world.scene import tessellate
+    from world.records import Shape
+    v, t = tessellate(Shape(kind="box", size=(1.0, 1.0, 1.0)))
+    open_faces = [tri for tri in t if not all(v[i][0] > 0 for i in tri)]
+    (tmp_path / "o.obj").write_text(
+        "".join(f"v {x + .5} {y + .5} {z + .5}\n" for x, y, z in v)
+        + "".join(f"f {a + 1} {b + 1} {c + 1}\n" for a, b, c in open_faces))
+    scene = load_obj(tmp_path / "o.obj", units="m", up="y")
+    enter = g.rigid(g.sphere((0, 0, 0), 0.05), pose((1.5, .5, .5)), pose((.5, .5, .5)))
+    assert sweep_link(scene, "hand", enter)[0] == "unknown"
+
+
+def test_enclosed_clearance_covers_the_whole_proxy(tmp_path):
+    scene = mesh_scene(tmp_path, l_prism())
+    small = nearest(scene, g.sphere((0.1, 0.1, 0.1), 0.001))
+    assert small.clearance == pytest.approx(-0.101)
+
+
+def test_ray_through_a_shared_edge_does_not_flip_the_answer():
+    from world.scene import _inside_mesh, tessellate
+    from world.records import Shape
+    v, t = tessellate(Shape(kind="box", size=(1.0, 1.0, 1.0)))
+    start = np.array([0.5, 0.5, 0.1]) - 0.2 * np.array((0.5377, 0.6721, 0.5087))
+    assert _inside_mesh(v, t, start) is not False
+
+
+def test_unconverted_elements_make_queries_uncertain():
+    scene = compile_scene(KITCHEN).model_copy(update={"missing_elements": ("GHOST",)})
+    far = g.static(g.sphere((0, 2, 1.5), 0.01))
+    assert sweep_link(scene, "hand", far)[0] == "unknown"
+    assert not nearest(scene, g.sphere((0, 2, 1.5), 0.01)).certain
+
+
+def test_crossed_thin_sheets_intersect():
+    scene = compile_scene(KITCHEN)
+    from world.records import Shape
+    from world.frames import flat
+    assets = dict(scene.assets)
+    for name, y in (("floor/slab", 2.6), ("table/top", 2.6)):
+        x, z = (0, 1.5) if name == "floor/slab" else (-1.3, 0.5)
+        assets[name] = Shape(kind="box", size=(0.2, 0.0008, 0.2), transform=flat(pose((x, y, z))))
+    crossed = scene.model_copy(update={"assets": assets})
+    check = {c.name: c for c in validate(crossed, sweeps=False)}["intersecting_solids"]
+    assert check.status == "fail" and "floor x table" in check.detail

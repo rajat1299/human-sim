@@ -21,6 +21,9 @@ C = Z_UP_TO_Y_UP[:3, :3]
 LARGE_COORDINATE = 10_000.0
 NOT_ELEMENTS = ("IfcFeatureElement", "IfcVirtualElement", "IfcSpatialStructureElement",
                 "IfcSpatialElement", "IfcAnnotation", "IfcGrid", "IfcPort")
+SYNONYMS = {"teacup": "cup", "mug": "cup", "shelve": "shelf", "bookshelf": "shelf",
+            "countertop": "counter", "worktop": "counter", "tabletop": "table",
+            "washbasin": "basin"}
 KEYWORDS = {"shelf": ("shelf", "support"), "cup": ("cup", "graspable", "container", "rests"),
             "table": ("table", "support"), "handle": ("handle", "graspable"),
             "counter": ("counter", "support"), "faucet": ("faucet", "control", "water_source", "operable"),
@@ -72,8 +75,9 @@ def _roles(element):
         return (("floor", "structural") if floor else ("slab",)), 0.8, "IFC slab predefined type"
     name = f"{element.Name or ''} {getattr(element, 'ObjectType', None) or ''}".lower()
     words = set(re.findall(r"[a-z]+", name))  # whole words: a cupboard is not a cup
+    words = {SYNONYMS.get(w, w) for w in words | {w.removesuffix("s") for w in words}}
     for word, roles in KEYWORDS.items():
-        if word in words or f"{word}s" in words:
+        if word in words:
             return roles, 0.5, f"name contains '{word}'"
     return (), 0.0, "no affordance inferred"
 
@@ -85,8 +89,14 @@ def _assembled(element, geometry):
             and all(p in geometry or _assembled(p, geometry) for p in parts))
 
 
+def _count_items(items):
+    """Leaf solids, looking through mapped items (the usual form for typed products)."""
+    return sum(_count_items(i.MappingSource.MappedRepresentation.Items)
+               if i.is_a("IfcMappedItem") else 1 for i in items)
+
+
 def _body_items(element):
-    return max((len(r.Items) for r in element.Representation.Representations
+    return max((_count_items(r.Items) for r in element.Representation.Representations
                 if r.RepresentationIdentifier in ("Body", None)), default=0)
 
 

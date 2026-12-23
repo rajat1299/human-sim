@@ -130,3 +130,19 @@ def test_concave_deforming_surface_is_not_a_proven_hit():
                   for z in (-.05, .05)])
     assert g.sweep(g.deforming(np.stack([u, u])), g.static(g.sphere((0, 0.2, 0), 0.02))
                    ).status == "unknown"
+
+
+@pytest.mark.parametrize("sheet", [0.0008, 0.001, 0.002])
+def test_no_floor_lets_a_proxy_through_a_thin_sheet(sheet):
+    panel = g.static(g.box(pose(), (1, 1, sheet)))
+    ball = g.rigid(g.sphere((0, 0, 0), 0.005), pose((0, 0, 0.2)), pose((0, 0, -0.2)))
+    assert g.sweep(ball, panel, windows=[g.Window(0, 1, 0.006)]).status != "clear"
+    slider = g.slide(g.box(pose((-0.2, 0, 0)), (0.1, 0.1, sheet)), (1, 0, 0), 0, 0.4)
+    in_the_way = g.static(g.box(pose(), (0.05, 0.1, sheet)))
+    assert g.sweep(slider, in_the_way, -0.001).status != "clear"
+
+
+def test_cylinder_depth_bound_is_not_a_proof():
+    peg = g.cylinder(pose(), 0.035, 0.1)
+    assert g.distance(g.eroded(peg, 0.001), g.box(pose((0.0849, 0, 0)), (0.1, 0.1, 0.1))) > 0
+    assert g.distance(g.eroded(peg, 0.001), g.box(pose((0.08, 0, 0)), (0.1, 0.1, 0.1))) < 0
