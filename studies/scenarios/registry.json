@@ -28,6 +28,11 @@
       "world": "registry://workstation/loading",
       "note": "geometry and limits from world/: design assumptions, not measurements"
     },
+    "registry://aisle/shared": {
+      "status": "provisional",
+      "world": "registry://aisle/shared",
+      "note": "world/ geometry at its default width; not a measured corridor"
+    },
     "registry://aisle/narrow": {
       "status": "provisional",
       "world": "registry://aisle/shared",
@@ -79,6 +84,14 @@
       "scene": "registry://aisle/narrow",
       "capabilities": "registry://capabilities/published-v1",
       "contact_materials": "registry://contact-materials/published-v1",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "take-aisle-parcel": {
+      "scene": "registry://aisle/shared",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
+    "open-loading-guard": {
+      "scene": "registry://workstation/loading",
       "task_tolerances": "registry://tolerances/authored-v1"
     },
     "workstation-load-and-start": {

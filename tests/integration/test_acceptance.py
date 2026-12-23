@@ -148,12 +148,52 @@ def check_seeded_planner_defects():
         assert any(v["reason"] == "replay_drift" for v in report["violations"]), report
 
 
+def statuses(attempt):
+    return {c["predicate"]: c["status"] for c in attempt["checks"]}
+
+
+def check_second_task_no_code_change():
+    """A task authored as data, on another scene, goes through the same planner and verifier."""
+    from runtime.trial import recheck, run_trial
+
+    task = ROOT / "studies/scenarios/loading_guard.json"
+    outcome = run_trial(task)
+    found = statuses(outcome["attempts"][-1])
+    assert found["step:go"] == found["step:open"] == "pass"
+    assert found["collision"] == found["self_collision"] == found["door_motion"] == "pass"
+    assert found["goals"] == "pass"
+    assert outcome["status"] == "unknown", "a synthetic body decides nothing"
+    assert recheck(task, outcome)["integrity"] == "valid"
+
+
+def check_reachable_wrist_impossible_grip():
+    """The aisle parcel is over 90 mm every way, the most the synthetic hand opens. The hand
+    gets to it without a collision, and no grip exists."""
+    from runtime.trial import run_trial
+
+    outcome = run_trial(ROOT / "studies/scenarios/aisle_parcel.json")
+    assert len(outcome["attempts"]) == 2, "both hands are tried"
+    best = statuses(outcome["attempts"][0])
+    assert best["hand_at:take"] == "pass" and best["grip:take"] == "fail"
+    assert best["step:take"] != "pass", "a two-handed carry is not modelled, so not a fail"
+    assert best["collision"] == best["self_collision"] == "pass"
+    assert best.get("grasp_geometry") is None, "nothing was ever held"
+    assert outcome["status"] != "pass" and outcome["witness"] is None
+
+
+FULL_PATH = {
+    "seeded_planner_defects": check_seeded_planner_defects,
+    "second_task_no_code_change": check_second_task_no_code_change,
+    "reachable_wrist_impossible_grip": check_reachable_wrist_impossible_grip,
+}
+
+
 @pytest.mark.parametrize("criterion", CRITERIA)
 def test_acceptance(criterion):
     needs, shows = CRITERIA[criterion]
     require(*needs)
-    if criterion == "seeded_planner_defects":
-        check_seeded_planner_defects()
+    if criterion in FULL_PATH:
+        FULL_PATH[criterion]()
         return
     not_runnable(f"packages exist but this check is not written yet: {shows}")
 
