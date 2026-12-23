@@ -176,26 +176,43 @@ def test_what_the_sweep_cannot_bound_leaves_collision_unknown(walked):
     assert checks(edited(scene, nested), task, still)["collision"]["status"] == "unknown"
 
 
-def test_a_surface_that_swallows_the_body_is_seen(walked):
-    scene, task, samples = walked
-    start = samples[0]["roots"]["actor"]["translation"]
-    outline = [(2, 2), (0, 2), (0, 0), (4, 0), (4, 4), (2, 4)]  # an L, from its inner corner
+def add_shell(data, corner):
+    """A closed L-shaped prism, not convex, 4 x 4 m and 4 m tall, its outer corner at `corner`."""
+    outline = [(2, 2), (0, 2), (0, 0), (4, 0), (4, 4), (2, 4)]  # from its inner corner
     corners = [(x, y, z) for y in (-1.0, 3.0) for x, z in outline]
     n = len(outline)
     faces = [t for i in range(1, n - 1) for t in ((0, i, i + 1), (n, n + i + 1, n + i))]
     for i in range(n):
         j = (i + 1) % n
         faces += [(i, n + i, n + j), (i, n + j, j)]
+    add_node(data, "shell", (1, 1, 1), (0, 0, 0))
+    data["scene"]["assets"]["shell/b"].update(
+        kind="mesh", size=None, vertices=[list(map(float, v)) for v in corners],
+        triangles=[list(t) for t in faces], transform=at(*corner).reshape(-1).tolist())
 
-    def shell(data):
-        add_node(data, "shell", (1, 1, 1), (0, 0, 0))
-        data["scene"]["assets"]["shell/b"].update(
-            kind="mesh", size=None, vertices=[list(map(float, v)) for v in corners],
-            triangles=[list(t) for t in faces],
-            transform=at(start[0] - 1, 0, start[2] - 1).reshape(-1).tolist())
 
-    found = checks(edited(scene, shell), task, samples[:1])["collision"]
+def test_a_surface_that_swallows_the_body_is_seen(walked):
+    scene, task, samples = walked
+    start = samples[0]["roots"]["actor"]["translation"]
+    shell = edited(scene, lambda data: add_shell(data, (start[0] - 1, 0, start[2] - 1)))
+    found = checks(shell, task, samples[:1])["collision"]
     assert found["status"] != "pass" and "shell" in found["involved_ids"]
+
+
+def test_a_moving_part_that_starts_inside_a_solid_is_unknown(walked):
+    scene, task, samples = walked
+
+    def buried(data):
+        add_node(data, "flap", (0.3, 0.4, 0.02), (11.0, 1.0, 1.0))
+        hinge = copy.deepcopy(next(j for j in data["scene"]["joints"] if j["id"] == "door_hinge"))
+        hinge.update(id="h2", child="flap", parent="floor", pivot=[11, 0, 1], axis=[0, 1, 0])
+        node(data, "flap")["parent"], node(data, "flap")["dependencies"] = "floor", ["floor"]
+        data["scene"]["joints"].append(hinge)
+        add_shell(data, (10, 0, 0))
+
+    moves = [later(samples, 0, h2=0.0), later(samples, 3, h2=1.5)]
+    found = checks(edited(scene, buried), task, moves)["collision"]
+    assert found["status"] == "unknown" and {"flap", "shell"} <= set(found["involved_ids"])
 
 
 def test_a_held_object_is_swept_against_both_arms_and_the_feet(walked):
@@ -307,6 +324,56 @@ def test_grips_that_exist_are_accepted_and_edge_grips_are_not(walked):
     assert held_box(walked, (0.03, 0.016, 0.03), (0, 0, 0)) == (True, "held")  # a thin bar
     assert held_box(walked, (0.06, 0.1, 0.02), (0, 0, 0.0215))[0] is False  # 0.5 mm of pad
     assert held_box(walked, (0.06, 0.1, 0.05), (0.005, 0, 0))[0] is False  # off centre
+
+
+def test_a_hand_far_from_the_cup_never_holds_it_however_it_is_turned(walked):
+    """Fingers nearly along the cup's axis once left one direction of the offset unchecked."""
+    scene, task, samples = walked
+    run = verifier._Run(BODY, scene, task, {"samples": samples})
+    index = grasped(samples)
+    centre = run.target("cup", run.angles[index])[0]
+    zero = {**dict.fromkeys(reduced.JOINT_NAMES, 0.0), "x": 0.0, "z": 0.0, "yaw": 0.0,
+            "l_grip": 0.05, "r_grip": run.poses[index]["r_grip"]}
+
+    def raised(flex, wrist):  # elbow chosen so the fingers point up
+        return {**zero, "r_flex": flex, "r_wflex": wrist, "r_elbow": np.pi - flex - wrist}
+
+    arm = min(((f, w) for w in np.linspace(-0.6, 1.2, 19) for f in np.linspace(-0.8, 3, 100)
+               if 0 <= np.pi - f - w <= 2.5),
+              key=lambda a: abs(run.grip(raised(*a), "r")[0][1] - centre[1]) + 0.01 * abs(a[1]))
+    for tilt in (0.0, 0.001, 0.01, 0.05):
+        for away in (0.3, 0.9):
+            pose = {**raised(*arm), "r_wdev": tilt}
+            point = run.grip(pose, "r")[0]
+            pose["x"], pose["z"] = centre[0] - point[0], centre[2] - point[2] + away
+            assert run.holds(pose, run.angles[index], "cup", "r")[0] is False, (tilt, away)
+        pose["z"] -= away  # touching, but no side grip is modelled from below
+        assert run.holds(pose, run.angles[index], "cup", "r")[0] is not True, tilt
+
+
+def test_a_grip_that_fails_holds_nothing(walked):
+    scene, task, samples = walked
+    index = grasped(samples)
+    loose = copy.deepcopy(samples[:index + 1])
+    loose[-1]["joints"]["actor/r_grip"] = [0.09]
+    asked = task.model_copy(update={"goals": ("actor.holding_cup",)})
+    found = checks(scene, asked, loose)
+    assert found["grasp_geometry"]["status"] == "fail"
+    assert found["goals"]["status"] != "pass"
+    assert found["object_motion"]["status"] == "fail"
+    assert found["step:take"]["status"] != "pass"
+
+
+def test_a_grip_too_weak_to_lift_does_not_take(walked):
+    scene, task, samples = walked
+
+    def heavy(data):
+        node(data, "cup")["parameters"].update(mass_kg=5.0, friction=0.5)
+
+    asked = task.model_copy(update={"goals": ("actor.holding_cup",)})
+    found = checks(edited(scene, heavy), asked, samples, record=reduced.human(1.0))
+    assert found["grasp_force"]["status"] == "fail"
+    assert found["step:take"]["status"] == "fail" and found["goals"]["status"] != "pass"
 
 
 def test_a_grip_that_creeps_along_the_handle_is_not_holding_it(walked):

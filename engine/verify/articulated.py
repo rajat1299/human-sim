@@ -30,7 +30,9 @@ FINGER_CONTACT_M = 0.004  # finger pads may overlap a held surface by this much
 FLOOR_CONTACT_M = 0.003
 PRESENTED_M = 0.03  # grip centre to object surface: the hand is there
 RESTING_M = 0.001  # what an object may keep touching as it is lifted
-MIN_PAD_OVERLAP_M = 0.005
+MIN_PAD_OVERLAP_M = 0.005  # of each finger's inner face along the object
+TOUCH_M = 0.001  # a finger this near the surface is on it
+FINGERS_ALONG_AXIS = 0.7  # |cos| beyond which the grip is not a side grip, and is not modelled
 WIDE = "wider_than_one_hand_opens"
 GRAVITY = 9.81
 HAND_PARTS = ("palm", "thumb", "finger")
@@ -205,6 +207,7 @@ class _Run:
         self._zero = world_transforms(cs, {name: 0.0 for name in self.scene_joints})
         self.covered = {"collision": {"actor"}, "self_collision": {"actor"}}
         self.grips = {}  # node -> True, False or None (not modelled) at the grasp
+        self.strong = {}  # node -> the same for the grip force
         self.held = self._holds()  # node -> (first sample, hand, relative)
 
     def note(self, predicate, status, reason, ids, index, measured=None, threshold=None,
@@ -256,19 +259,17 @@ class _Run:
         centre, axis, half, faces = found
         point, r = self.grip(pose, hand)
         offset = centre - point
-        ahead = -r[:, 1] - axis * (-r[:, 1] @ axis)
-        ahead /= np.linalg.norm(ahead) or 1.0
-        along, sideways, forward = offset @ axis, offset @ r[:, 0], offset @ ahead
+        along, sideways = offset @ axis, offset @ r[:, 0]
         aperture = pose[f"{hand}_grip"]
-        width, jaw, depth = max(faces, key=lambda f: 0 if f[1] is None else abs(r[:, 0] @ f[1]))
+        width, jaw, _ = max(faces, key=lambda f: 0 if f[1] is None else abs(r[:, 0] @ f[1]))
         if width > body.MAX_APERTURE_M:
             return False, "object_wider_than_hand", width, body.MAX_APERTURE_M
+        # both fingers' inner faces must be on the object, whichever way the hand is turned
+        gap = self.finger_gap(pose, angles, node, hand)
+        if gap > TOUCH_M:
+            return False, "fingers_not_touching", gap, TOUCH_M
         if abs(sideways) > CENTRED_M:
             return False, "grip_off_centre", abs(sideways), CENTRED_M
-        # the finger pads end 12 mm past the grip centre and must overlap the object
-        limit = depth / 2 + 0.012 - MIN_PAD_OVERLAP_M
-        if not -(depth / 2 + 0.01) <= forward <= limit:
-            return False, "grip_off_object", abs(forward), limit
         limit = max(half - body.FINGER_RADIUS_M, half / 2)
         if abs(along) > limit:
             return False, "grip_past_object_end", abs(along), limit
@@ -276,7 +277,27 @@ class _Run:
             return False, "jaw_not_across_object", abs(r[:, 0] @ axis), JAW_TOLERANCE
         if not width - 0.001 <= aperture <= width + APERTURE_PLAY_M:
             return False, "pads_not_on_object", aperture, width
-        return True, "held", abs(sideways), CENTRED_M
+        if abs(r[:, 1] @ axis) > FINGERS_ALONG_AXIS:
+            return None, "fingers_along_object_axis", abs(r[:, 1] @ axis), FINGERS_ALONG_AXIS
+        return True, "held", gap, TOUCH_M
+
+    def finger_gap(self, pose, angles, node, hand):
+        """The larger of the two fingers' distances to `node`'s main part. Each finger is its
+        inner face as a segment, short of the tip so that an edge alone does not count."""
+        transforms = world_transforms(self.cs, angles)
+        parts = [self.cs.assets[n] for n in self.cs.node(node).collision]
+        main = next((p for p in parts if p.kind == "cylinder"), None) or \
+            max((p for p in parts if p.kind == "box"), key=lambda p: np.prod(p.size))
+        matrix = transforms[node] @ mat(main.transform)
+        shape = g.cylinder(matrix, main.radius, main.height) if main.kind == "cylinder" \
+            else g.box(matrix, main.size)
+        r, p = _chain(pose)[f"{hand}_wdev"]
+        x = pose[f"{hand}_grip"] / 2
+        _, _, root, tip, _ = next(s for s in body.shapes(dict.fromkeys(body.GRIPS, 0.0))
+                                  if s[0] == f"{hand}_finger")
+        ends = [np.array((0.0, root[1], 0.0)), np.array((0.0, tip[1] + MIN_PAD_OVERLAP_M, 0.0))]
+        return float(max(g.distance(g.capsule(*(p + r @ (end + (side * x, 0, 0)) for end in ends),
+                                              0.0), shape) for side in (-1, 1)))
 
     def movable(self, node):
         """Only a loose thing the task picks up may leave its place."""
@@ -303,8 +324,12 @@ class _Run:
                     hand = min(("r", "l"), key=lambda h: dist(self.grip(pose, h)[0], where[:3, 3]))
                     ok, reason, measured, limit = self.holds(pose, self.angles[index], node, hand)
                     self.grips[node] = ok
-                    self.note("grasp_geometry", {True: "pass", False: "fail", None: "unknown"}[ok],
-                              reason, [node], index, measured, limit, "m")
+                    status = {True: "pass", False: "fail", None: "unknown"}[ok]
+                    self.note("grasp_geometry", status, reason, [node], index, measured, limit,
+                              "1" if reason == "fingers_along_object_axis" else "m")
+                    if ok is not True:  # nothing shows what moved it
+                        self.note("object_motion", status, "carried_without_a_grip", [node], index)
+                    self.grasp_force(node, index)
                     relative = np.linalg.inv(_homogeneous(_chain(pose)[f"{hand}_wdev"])) @ matrix
                     held[node] = (index, hand, relative)
                 else:
@@ -381,21 +406,25 @@ class _Run:
                 angle = {**self.angles[i], name: (self.angles[i - 1][name] + self.angles[i][name]) / 2}
                 moments = ((self.poses[i - 1], self.angles[i - 1]), (middle, angle),
                            (self.poses[i], self.angles[i]))
-                drift = np.inf
+                drift, unmodelled = np.inf, False
                 held_by, anchor = anchors.pop(name, (None, None))
                 for hand in ("r", "l"):
                     local = [(np.linalg.inv(world_transforms(self.cs, q)[handle])
                               @ (*self.grip(p, hand)[0], 1))[:3] for p, q in moments]
                     start = anchor if hand == held_by else local[0]
                     slid = max(dist(start, x) for x in local)
-                    if slid <= HOLD_TOLERANCE_M and all(
-                            self.holds(p, q, handle, hand)[0] for p, q in (moments[0], moments[2])):
-                        anchors[name] = (hand, start)
-                        break
+                    if slid <= HOLD_TOLERANCE_M:
+                        grips = [self.holds(p, q, handle, hand)[0]
+                                 for p, q in (moments[0], moments[2])]
+                        if all(grips):
+                            anchors[name] = (hand, start)
+                            break
+                        unmodelled = unmodelled or False not in grips
                     drift = min(drift, slid)
                 else:
-                    self.note("door_motion", "fail", "moved_without_a_grip", [name, handle], i,
-                              float(drift), HOLD_TOLERANCE_M, "m")
+                    self.note("door_motion", *(("unknown", "grip_not_modelled") if unmodelled
+                                               else ("fail", "moved_without_a_grip")),
+                              [name, handle], i, float(drift), HOLD_TOLERANCE_M, "m")
 
     def gripped(self, i):
         """(link, node) pairs where finger pads may rest during the interval ending at i."""
@@ -531,11 +560,13 @@ class _Run:
                         if t[0] == "scene" and not self._colliders[t[2]].solid]
             if surfaces:
                 for kind, name, _, m, box in moving:
-                    if kind == "scene":
-                        continue
                     for node_id, _, state in _enclosures(
                             self.cs, self.angles[i], m.at(0).points.mean(0), box, surfaces):
-                        self.note("collision", "fail" if state == "inside" else "unknown",
+                        if kind == "scene" and carriers.get(node_id) == carriers.get(name):
+                            continue  # its own surface, or one rigid with it
+                        # a part that starts buried may be a fitting: not bounded, so unknown
+                        inside = state == "inside" and kind != "scene"
+                        self.note("collision", "fail" if inside else "unknown",
                                   "enclosed", [name, node_id], i)
 
     # steps
@@ -656,9 +687,10 @@ class _Run:
             if late:
                 out.append((name, "fail", "before_" + "_".join(late), done))
                 continue
+            if step.op == "grasp_and_remove" and self.strong[step.target] is False:
+                out.append((name, "fail", "grip_too_weak", done))
+                continue
             times[step.id] = done
-            if step.op == "grasp_and_remove":
-                self.grasp_checks(step, self.held[step.target][0])
             out.append((name, "pass", how, done))
         return out
 
@@ -672,8 +704,7 @@ class _Run:
                     return (f"hand_at:{step.id}", "pass", "hand_reaches_object", i)
         return (f"hand_at:{step.id}", "unknown", "not_reached", 0)
 
-    def grasp_checks(self, step, index):
-        node = step.target
+    def grasp_force(self, node, index):
         params = self.cs.node(node).parameters
         force = (self.record.strength_curves or {}).get("grip_force_n")
         missing = [name for name, value in (("mass_kg", params.get("mass_kg")),
@@ -681,11 +712,13 @@ class _Run:
                                             ("grip_force_n", force)) if value is None]
         if missing:
             self.note("grasp_force", "unknown", "missing_" + "_".join(missing), [node], index)
-        else:
-            need = params["mass_kg"] * GRAVITY / (2 * params["friction"]) if params["friction"] else np.inf
-            have = force[0][1]
-            self.note("grasp_force", "pass" if need <= have else "fail", "two_pad_friction_bound",
-                      [node], index, float(min(need, 1e9)), float(have), "N")
+            self.strong[node] = None
+            return
+        need = params["mass_kg"] * GRAVITY / (2 * params["friction"]) if params["friction"] else np.inf
+        have = force[0][1]
+        self.strong[node] = bool(need <= have)
+        self.note("grasp_force", "pass" if need <= have else "fail", "two_pad_friction_bound",
+                  [node], index, float(min(need, 1e9)), float(have), "N")
 
     def goals(self):
         """Do the task's goals hold at the end? Anything not shown is named."""
@@ -699,7 +732,10 @@ class _Run:
                 continue
             if predicate == "closed" and joint and abs(angles[joint]) <= 0.01:
                 continue
-            if predicate.startswith("holding_") and subject in actors and predicate[8:] in self.held:
+            # carried is not held: the grip must have passed, and nothing moved unsupported
+            if predicate.startswith("holding_") and subject in actors \
+                    and self.grips.get(predicate[8:]) and self.strong[predicate[8:]] is not False \
+                    and self.found.get("object_motion", ("pass",))[0] != "fail":
                 continue
             if predicate.startswith("at_") and subject in actors and \
                     "pose" in self.cs.sites.get(predicate[3:], {}):
