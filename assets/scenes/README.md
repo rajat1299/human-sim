@@ -7,3 +7,6 @@
 | `devices/powered-chair.fixture.json` | an invented device envelope for tests. Not a measured product. |
 
 Regenerate the first two with `python -m world.assets`.
+
+Parametric scenes with no file: `registry://workstation/desk`, `registry://workstation/loading`
+and `registry://aisle/shared` (both of the last two carry an object to hand over).
