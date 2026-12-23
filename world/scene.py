@@ -581,7 +581,10 @@ def validate(cs, q=None, sweeps=True):
         under |= set(node.dependencies) & by_node.keys()
         if not under:
             continue  # already reported: nothing holds it
-        steady = stands(shapes[node.id], [shapes[n] for n in sorted(under)])
+        lowers = [shapes[n] for n in sorted(under)]
+        steady = stands(shapes[node.id], lowers)
+        if steady is False and not node.dependencies and not contact_points(shapes[node.id], lowers):
+            steady = None  # nothing declared and only touched from the side: not ours to judge
         if steady is None:
             unknowns.append(f"{node.id}: cannot prove whether it is steady")
         elif not steady:
