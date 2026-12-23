@@ -8,9 +8,13 @@ cd studio && npm ci && npm run build && cd ..
 
 python -m reports serve                      # the constructed kitchen, computed by the engine
 hs scenario chair --output runs/chair
-python -m reports serve runs/chair           # a saved run, verified before it is shown
+python -m reports serve runs/chair           # a saved run, checked before it is shown
 python -m reports html runs/chair -o chair.html   # one offline file
 python -m reports csv runs/chair
+
+# Show a design.optimize result (saved as JSON) beside a run, as that file's claim.
+# Needs the design branch, which also adds paired analysis to every comparison.
+python -m reports serve --design search.json
 
 # Edit an experiment and run it on the api
 HS_PROJECT_TOKENS='{"<token>":"local"}' uvicorn --factory api.main:create_app
