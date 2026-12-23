@@ -305,16 +305,29 @@ def in_domain(domain, trial):
             and trial.policy_id in domain.policies and low <= trial.stature_m <= high)
 
 
+def reused(log, entry):
+    """True if an earlier look at the locked split saw other data or other predictions.
+
+    Repeating a look exactly shows nothing new, so it does not count.
+    """
+    def seen(record):
+        return (sorted(record["data_sha256"]), sorted(sha for _, sha in record["predictions"]))
+
+    return any(seen(json.loads(line)) != seen(entry) for line in log)
+
+
 def reconcile(data, ledger):
     """The imported files must be exactly what the ledger says, unchanged.
 
-    Returns the number of trials that were deliberately deleted.
+    Returns the number of trials that were deliberately deleted, and the number of imports that
+    put different content under a trial id the ledger had already seen.
     """
-    expected, deleted = {}, 0
+    expected, deleted, first, replaced = {}, 0, {}, 0
     log = Path(ledger) / "data.jsonl"
     for line in log.read_text().splitlines() if log.exists() else []:
         entry = json.loads(line)
         if entry["op"] == "import":
+            replaced += first.setdefault(entry["trial_id"], entry["sha256"]) != entry["sha256"]
             expected[entry["trial_id"]] = entry["sha256"]
         else:
             expected.pop(entry["trial_id"], None)
@@ -326,7 +339,7 @@ def reconcile(data, ledger):
     if present != expected:
         differing = sorted(k for k in present.keys() | expected.keys() if present.get(k) != expected.get(k))
         raise ValueError(f"data does not match the import ledger: {differing}")
-    return deleted
+    return deleted, replaced
 
 
 def load_trials(registration, registration_sha256, data):
@@ -368,7 +381,7 @@ def load_predictions(paths, trial_ids):
 def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
     registration, lock = check_lock(registration_path, ledger)
     ledger = Path(ledger)
-    deleted = reconcile(data, ledger)
+    deleted, replaced = reconcile(data, ledger)
     loaded = load_trials(registration, lock["sha256"], data)
     trials = [t for t, _ in loaded]
     for participant in sorted({t.participant_id for t in trials}):
@@ -376,12 +389,22 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
     by_model, prediction_files = load_predictions(prediction_paths, {t.trial_id for t in trials})
 
     log = ledger / "evaluations.jsonl"
-    run = 1 + (len(log.read_text().splitlines()) if log.exists() else 0)
+    earlier = log.read_text().splitlines() if log.exists() else []
+    run = 1 + len(earlier)
     data_digests = [digest(p) for _, p in loaded]
     entry = {"run": run, "at": _now(), "registration_sha256": lock["sha256"],
              "data_sha256": data_digests, "predictions": prediction_files}
+    line = json.dumps(entry)
     with open(log, "a") as f:  # logged before any result is computed or shown
-        f.write(json.dumps(entry) + "\n")
+        f.write(line + "\n")
+    # read again, so that a run started at the same time cannot be missed
+    logged = log.read_text().splitlines()
+    earlier = logged[:logged.index(line)]
+
+    # None of these can be shown not to have helped a model, so no metric is eligible after one.
+    withheld = ("not_eligible_after_deletion" if deleted
+                else "not_eligible_after_replacement" if replaced
+                else "not_eligible_split_reused" if reused(earlier, entry) else None)
 
     domain = [t for t in trials if in_domain(registration.validated_domain, t)]
     warnings = []
@@ -389,6 +412,8 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
         warnings.append(f"locked split has been evaluated {run} times; results are no longer unseen")
     if deleted:
         warnings.append(f"{deleted} imported trials were deleted before this run")
+    if replaced:
+        warnings.append(f"{replaced} imports replaced a trial that had already been imported")
     if not trials:
         warnings.append("no locked trials: physical validity evidence is missing")
     report = {
@@ -398,6 +423,8 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
         "data_sha256": data_digests,
         "evidence_source": registration.evidence_source,
         "locked_run_number": run,
+        "eligibility_assumes": "this is the only ledger ever used for this registration; "
+                               "the tool cannot check that",
         "warnings": warnings,
         "trials": {"locked": len(trials), "in_validated_domain": len(domain),
                    "outside_validated_domain": len(trials) - len(domain),
@@ -422,6 +449,11 @@ def evaluate(registration_path, data, ledger, consents_path, prediction_paths):
                     else {"status": "reported",
                           "metrics": judge(registration, summarize(members, predictions))})
         gate_on_groups(registration, metrics, groups)
+        if withheld:
+            for part in (metrics, *(g["metrics"] for g in groups.values() if "metrics" in g)):
+                for summary in part.values():
+                    if summary["status"] == "eligible":
+                        summary["status"] = withheld
         contradictions = [t.trial_id for t in trials
                           if (p := predictions.get(t.trial_id))
                           and (p.verdict, t.outcome) in (("pass", "failed"), ("fail", "completed"))]

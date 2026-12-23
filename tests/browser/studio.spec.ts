@@ -417,7 +417,7 @@ test.describe("invented test data", () => {
     const header = page.locator("#header");
     await expect(header).toContainText("INVENTED TEST DATA");
     await expect(header).toContainText("UNVERIFIED");
-    await expect(header).toContainText("INCOMPLETE RUN · 7 of 8");
+    await expect(header).toContainText("INCOMPLETE RUN · 7 of 16");
     await expect(header).toContainText("PROVISIONAL · 3 of 7");
     await expect(page.locator("#exports")).toContainText("</script><b>so is this</b>");
   });

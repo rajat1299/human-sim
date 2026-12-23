@@ -11,7 +11,9 @@ const bundle: Bundle = read("bundle-data");
 const csv: string = read("csv-data");
 const offline = location.protocol === "file:";
 
-const policies = [...new Set(bundle.trials.map((t) => t.policy))];
+// Declared policies are listed even with no trial, so that a missing one shows.
+const declared = bundle.policies ?? [];
+const policies = [...new Set([...bundle.trials.map((t) => t.policy), ...declared])];
 const measures = measuresOf(bundle);
 const groups = [...new Set(bundle.bodies.flatMap((b) => Object.entries(b.groups ?? {}).map(([k, v]) => `${k}=${v}`)))].sort();
 const LIST_LIMIT = 50;
@@ -143,6 +145,8 @@ function renderHeader(): void {
       bundle.trials.length < expected
         ? `INCOMPLETE RUN · ${bundle.trials.length} of ${expected} design, body and policy trials are stored.`
         : `INCOMPLETE RUN · All ${expected} assignments are listed, but the run did not produce results for them.`),
+    declared.length === 0 && h("p", { className: "banner", role: "note" },
+      "COMPLETENESS NOT CHECKED · This file does not say which policies were run."),
     provisional > 0 && h("p", { className: "banner", role: "note" }, `PROVISIONAL · ${provisional} of ${bundle.trials.length} trials have no validated scope.`),
     outdated.size > 0 && h("p", { className: "banner stale", role: "alert" },
       `STALE · The draft no longer matches what is shown. Results for ${[...outdated].join(", ")} are hidden from the scene and comparison until a matching run.`),

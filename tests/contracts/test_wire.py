@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from contracts import MODELS, Experiment, Fixture, Outcome, Scene, Trajectory, evidence_digest, make_trial
+from contracts import MODELS, Experiment, Fixture, Outcome, Scene, Trajectory, make_trial, outcome_reference
 from contracts.generate import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -89,12 +89,27 @@ def test_generated_files_are_current():
         assert (CONTRACTS / name).read_text() == content
 
 
+def cite(row):
+    """Fill in the reference a producer would derive from this outcome's own content."""
+    unsigned = {**row, "status": "unknown", "witness": None, "certificate": None, "reasons": ["draft"],
+                "checks": [{**c, "status": "unknown", "evidence": None} for c in row["checks"]]}
+    draft = Outcome.model_validate_json(json.dumps(unsigned))
+    checks = [c.model_copy(update={"status": row["checks"][i]["status"]}) for i, c in enumerate(draft.checks)]
+    reference = outcome_reference(
+        row["trial_key"], row["status"], checks, draft.attempts, row.get("evidence_sha256"),
+        reasons=row["reasons"], **{k: row.get(k) for k in (
+            "effort", "task_time_s", "elapsed_s", "resources", "validation")})
+    row["checks"] = [{**c, "evidence": reference} for c in row["checks"]]
+    return reference
+
+
 @pytest.mark.parametrize("status", ["pass", "fail"])
 def test_decisive_evidence_is_exclusive(status):
     row = examples()["human-sim.outcome.v1"]
-    row.update(status=status, reasons=[], witness=evidence_digest(row["trial_key"], "motion"),
-               certificate=evidence_digest(row["trial_key"], "exclusion"))
-    row["checks"][0].update(status=status, evidence="trace")
+    row.update(status=status, reasons=[])
+    row["checks"][0].update(status=status)
+    reference = cite(row)
+    row.update(witness=reference, certificate=reference)
     with pytest.raises(ValidationError):
         Outcome.model_validate_json(json.dumps(row))
     row["certificate" if status == "pass" else "witness"] = None
@@ -141,7 +156,30 @@ def test_decisions_require_resolved_inputs(missing, status):
     row.update(trial_key=trial.trial_key, trial=trial.model_dump(mode="json"), attempts=[])
     assert Outcome.model_validate_json(json.dumps(row)).status == "unknown"
     row["status"] = status
-    row["checks"][0].update(status=status, evidence="trace")
-    row["witness" if status == "pass" else "certificate"] = evidence_digest(trial.trial_key, "trace")
+    row["checks"][0].update(status=status)
+    row["witness" if status == "pass" else "certificate"] = cite(row)
     with pytest.raises(ValidationError, match="resolved"):
         Outcome.model_validate_json(json.dumps(row))
+
+
+def decided(design, clearance):
+    """An honestly built pass for one trial, with one measured check."""
+    row = examples()["human-sim.outcome.v1"]
+    fields = {k: v for k, v in row["trial"].items() if k != "trial_key"}
+    trial = make_trial(**{**fields, "design": design})
+    row.update(trial_key=trial.trial_key, trial=trial.model_dump(mode="json"), attempts=[],
+               status="pass", reasons=[])
+    row["checks"][0].update(status="pass", measured=clearance)
+    row.update(effort=clearance, task_time_s=clearance, elapsed_s=clearance, validation=design)
+    row["witness"] = cite(row)
+    assert Outcome.model_validate_json(json.dumps(row)).status == "pass"
+    return row
+
+
+@pytest.mark.parametrize("borrowed", [("witness",), ("checks",), ("witness", "checks"),
+                                      ("effort",), ("task_time_s",), ("elapsed_s",), ("validation",)])
+def test_an_outcome_cannot_carry_another_trials_evidence(borrowed):
+    mine, theirs = decided("base", 0.01), decided("lower", 0.02)
+    mine.update({name: theirs[name] for name in borrowed})
+    with pytest.raises(ValidationError, match="not derived"):
+        Outcome.model_validate_json(json.dumps(mine))

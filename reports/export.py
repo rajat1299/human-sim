@@ -31,10 +31,11 @@ def checks_csv(bundle: Bundle) -> str:
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(COLUMNS)
     run = bundle.run
-    expected = len(bundle.designs) * len(bundle.bodies) * len({t.policy for t in bundle.trials})
+    expected = len(bundle.designs) * len(bundle.bodies) * len({*bundle.policies, *(t.policy for t in bundle.trials)})
+    complete = ("no" if not run.complete or len(bundle.trials) < expected
+                else "yes" if bundle.policies else "not checked")
     labels = (run.id, run.source, run.fixture_label, run.notice,
-              "yes" if run.verified else "no",
-              "yes" if run.complete and len(bundle.trials) >= expected else "no")
+              "yes" if run.verified else "no", complete)
     for trial in bundle.trials:
         validity = trial.validity
         if validity == "validated" and not run.verified:

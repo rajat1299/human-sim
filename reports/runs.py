@@ -293,6 +293,7 @@ def _fixture(result):
                       "Only the listed boxes are obstacles. Clearance is not skin clearance."],
         },
         "designs": designs,
+        "policies": [raw["policy"]["id"]],
         "bodies": [{"id": body_id, "label": "Constructed body", "eye": body["eye"],
                     "shoulder": body["shoulder"],
                     "measurements_m": {"upper_arm": body["a"], "forearm": body["b"]}}],
@@ -451,6 +452,7 @@ def _motion(result):
                       "this model moves in straight lines between samples."],
         },
         "designs": [{"id": row["design"], "label": row["design"], "edits_m": [], "scene": nodes}],
+        "policies": ["translating-spheres"],
         "bodies": [{"id": "actors", "label": "Constructed actors"}],
         "trials": [{
             "key": outcome["trial_key"], "design": row["design"], "body": "actors",
@@ -492,6 +494,7 @@ def _ledger(result):
         "experiment": experiment,
         "designs": [{"id": d["id"], "label": d["id"], "edits_m": d["edits_m"], "scene": []}
                     for d in experiment["designs"]],
+        "policies": [p["id"] for p in experiment["policies"]],
         "bodies": [{"id": f"identity-{i}", "label": f"Identity {i}"} for i in identities],
         "trials": trials,
         "comparisons": _comparisons(result),

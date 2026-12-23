@@ -290,6 +290,15 @@ def test_every_csv_row_says_what_the_run_is():
     assert {r["verified"] for r in real} == {"yes"}
 
 
+def test_a_file_missing_a_whole_policy_is_not_shown_as_complete():
+    bundle = runs.diagnostic()
+    completeness = lambda b: {r["complete"] for r in csv.DictReader(io.StringIO(export.checks_csv(b)))}
+    assert completeness(bundle) == {"yes"}
+    asked = bundle.model_copy(update={"policies": (*bundle.policies, "seated")})
+    assert completeness(asked) == {"no"}
+    assert completeness(bundle.model_copy(update={"policies": ()})) == {"not checked"}
+
+
 def test_csv_includes_violations_found_on_attempts():
     rows = list(csv.DictReader(io.StringIO(export.checks_csv(invented_bundle()))))
     assert any(r["predicate"] == "door_clearance" and r["attempt"] == "step" for r in rows)
