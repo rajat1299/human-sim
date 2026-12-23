@@ -1,7 +1,7 @@
 # Evidence log: tasks and scenarios (Claude)
 
 Branch `claude/project-thread-50wyw1`, 23 December 2026. This file is committed with the
-code it describes. Depends on world/ (PR 5) at `6e6712f`,
+code it describes. Depends on world/ (PR 5) at its final commit `eeca85d`,
 which includes Codex's `codex/engine` at `3f460b6`.
 
 ## Status by system
@@ -34,7 +34,7 @@ Local formats: `human-sim.task-spec.v1`, `human-sim.compiled-task.v1`,
 uv sync --frozen
 uv run pytest tasks studies    # 136 passed, about 2.5 min (door sweeps in assembly checks)
 uv run pytest                  # 114 passed, 6 skipped (Codex's suite; GNM weights and mujoco not installed)
-uv run pytest world            # 100 passed, 2 skipped (IFC tests skip without ifcopenshell)
+uv run pytest world            # 102 passed, 2 skipped (IFC tests skip without ifcopenshell)
 uv run python -m studies.scenarios.load docs/human-sim/experiment.json
 ```
 
@@ -72,11 +72,9 @@ Those are fixed with tests. These last fixes were not reviewed again.
 - Mass and friction on the built scene are checked for impossible values, but nothing asks
   for the source of a plausible one.
 - No door sweep failure was found for any kitchen design, so no test depends on sweeps.
-- world/'s progress log lists three wrong answers in `supported` and patch acceptance (its
-  S1 to S3). `6e6712f` changes that code afterwards; the log does not yet say they are
-  closed, so treat those results with caution. The six scenarios have no failed check.
-- An imported IFC cup with no declared support that only touches a wall sideways is
-  rejected rather than listed (reproduced on `6e6712f`; reported to world/).
+- world/'s progress log lists support cases where `validate` still answers wrongly in either
+  direction, such as a tray with a tall load on its overhang. The six scenarios have no
+  failed check, and none of their invariants is called resolved.
 - `tasks.inventory` treats a scene role `control` as also `operable`.
 - Initial facts are checked against the scene only for what a graspable object rests on.
 - The handoff mentions four fixture files. `kitchen.json`, `expected.json` and `oracle.py`
