@@ -497,7 +497,7 @@ def test_patch_lists_only_passed_constraints_and_respects_bounds():
     exported = export_patch(run(check=unsure), "shelf.top_y=-0.15", SPACE)
     assert "preserve_storage" not in exported["patch"].constraints
     tight = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", original=1.65,
-                                            values=increments(-0.08, 0, 0.04)),))
+                                            values=increments(-0.08, 0, 0.04)),), base_revision="rev-base")
     result = optimize(EXPERIMENT, tight, SEARCH, evaluate, check=passing_checks, replicates=20)
     outside = export_patch(result, "shelf.top_y=-0.15", tight)
     assert outside["patch"] is None and "bounds" in outside["review"]["patch_withheld"]
