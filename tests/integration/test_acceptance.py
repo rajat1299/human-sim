@@ -174,7 +174,8 @@ def check_reachable_wrist_impossible_grip():
     outcome = run_trial(ROOT / "studies/scenarios/aisle_parcel.json")
     assert len(outcome["attempts"]) == 2, "both hands are tried"
     best = statuses(outcome["attempts"][0])
-    assert best["hand_at:take"] == "pass" and best["step:take"] == "fail"
+    assert best["hand_at:take"] == "pass" and best["grip:take"] == "fail"
+    assert best["step:take"] != "pass", "a two-handed carry is not modelled, so not a fail"
     assert best["collision"] == best["self_collision"] == "pass"
     assert best.get("grasp_geometry") is None, "nothing was ever held"
     assert outcome["status"] != "pass" and outcome["witness"] is None

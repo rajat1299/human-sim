@@ -84,6 +84,9 @@ evidence may clear a full-system criterion is a choice to make first:
 `impossible_with_certificate`, `mid_swing_collision`, `chair_blocked_footrests`,
 `edit_harms_subgroup`, `mirrored_and_equivalent_units`.
 
+Since this count, `second_task_no_code_change` and `reachable_wrist_impossible_grip` got
+bodies that run the compiled-scene path (claude-scene-trial.md).
+
 **Needs new engine capability (12).** Most need the missing link from a compiled `world/`
 scene and task to an evaluator:
 `seated_route` (chair steering and envelope), `object_transfer` and

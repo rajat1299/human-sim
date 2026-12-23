@@ -36,7 +36,7 @@ def kitchen():
 def walked(kitchen):
     """The kitchen scene, task and recorded samples, for seeding defects."""
     _, scene, task, _ = prepare(KITCHEN)
-    return scene, task, kitchen["attempts"][-1]["trajectory"]
+    return scene, task, kitchen["attempts"][0]["trajectory"]
 
 
 def verdict(walked, samples):
@@ -63,14 +63,15 @@ def test_planner_and_verifier_pose_the_same_body():
 def test_kitchen_walk_open_and_grasp_are_verified_but_the_trial_stays_unknown(kitchen):
     assert kitchen["status"] == "unknown" and kitchen["witness"] is None
     assert "synthetic_body" in kitchen["reasons"]
-    found = checks(kitchen["attempts"][-1])
+    found = checks(kitchen["attempts"][0])
     for name in ("initial_state", "joint_limits", "speed", "collision", "self_collision",
-                 "door_motion", "object_motion", "grasp_geometry", "visibility",
+                 "door_motion", "object_motion", "grasp_geometry",
                  "step:approach", "step:open", "step:take"):
         assert found[name][0] == "pass", (name, found[name])
     # nobody supplied the cup's mass or friction, or a grip strength
     assert found["grasp_force"] == ("unknown", "missing_mass_kg_friction_grip_force_n")
     assert found["within_capacity"][0] == "unknown"
+    assert found["visibility"] == ("unknown", "body_facing_and_gaze_not_modelled")
     assert found["step:fill"] == ("unknown", "waits_for_move")
     assert found["step:move"] == ("unknown", "op_not_implemented")
 
@@ -97,12 +98,12 @@ def test_recorded_checks_reproduce_without_the_planner(kitchen, tmp_path):
 def test_supplied_synthetic_facts_decide_grasp_force_and_are_recorded():
     facts = {"cup.mass_kg": 0.3, "cup.friction": 0.6}
     strong = run_trial(KITCHEN, facts=facts, grip_force_n=30)
-    found = checks(strong["attempts"][-1])
+    found = checks(strong["attempts"][0])
     assert found["grasp_force"] == ("pass", "two_pad_friction_bound")
     assert strong["status"] == "unknown" and "synthetic_grip_force" in strong["reasons"]
     assert strong["trial"]["solver_config"]["fact:cup.mass_kg"] == 0.3
     _, scene, task, _ = prepare(KITCHEN, facts=facts)
-    trajectory = strong["attempts"][-1]["trajectory"]
+    trajectory = strong["attempts"][0]["trajectory"]
     weak = verifier.verify(reduced.human(1.0), scene, task, trajectory)
     assert {c["predicate"]: c["status"] for c in weak["checks"]}["grasp_force"] == "fail"
 

@@ -72,6 +72,8 @@ def execute(args):
             if args.stance or (args.design, args.policy) != ("base", "standing"):
                 raise ValueError("--check reads design, policy and stance from the outcome")
             return recheck(source, json.loads(args.check.read_bytes()))
+        if Path(args.output).exists():  # found out before the minutes of planning, not after
+            raise ValueError(f"{args.output} exists")
         outcome = run_trial(source, design=args.design, policy=args.policy,
                             stances=tuple(args.stance or ["step"]))
         write(outcome, args.output)
