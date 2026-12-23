@@ -7,12 +7,14 @@ import pytest
 from analysis_fixtures import ledger, study
 
 from contracts.inputs import Experiment
+from contracts.records import Patch
 from design import CostModel, DesignSpace, Variable, export_patch, increments, optimize
 
 ROOT = Path(__file__).parents[2]
 EXPERIMENT = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
 SPACE = DesignSpace(variables=(
-    Variable(name="shelf.top_y", element="shelf", values=increments(-0.15, 0, 0.05), impacted=("cup",)),
+    Variable(name="shelf.top_y", element="shelf", values=increments(-0.15, 0, 0.05),
+             original=1.65, impacted=("cup",)),
     Variable(name="door.hinge_side", element="door", values=("left", "right"), original="left"),
     Variable(name="counter.depth", element="counter", locked=True),
 ))
@@ -175,20 +177,29 @@ def test_a_false_exclusion_bound_is_caught_by_the_audit():
     assert result["screened_out"] == {}  # everything was then evaluated
 
 
-def test_patch_is_reviewable_reversible_and_unapplied():
+def test_patch_matches_the_shared_contract_and_is_reversible():
     result = run()
-    patch = export_patch(result, "shelf.top_y=-0.15", SPACE)
-    assert patch["base_digest"] == "rev-base"
-    assert patch["edits"] == [("shelf.top_y", -0.15)]
-    assert patch["reverse_edits"] == [("shelf.top_y", 0.15)]
-    assert patch["impacted_ids"] == ["cup", "shelf"]
-    assert patch["status"] == "unapplied" and patch["reimport_digest"] is None
-    assert patch["recommended"] and patch["evidence"]
+    exported = export_patch(result, "shelf.top_y=-0.15", SPACE)
+    patch, review = exported["patch"], exported["review"]
+    assert Patch.model_validate_json(patch.model_dump_json()) == patch
+    assert patch.base_digest == "rev-base"
+    assert patch.edits == {"shelf.top_y": 1.5} and patch.reverse_edits == {"shelf.top_y": 1.65}
+    assert patch.impacted_ids == ("cup", "shelf") and patch.reimport_digest is None
+    assert "within_budget" in patch.constraints and patch.evidence
+    assert review["status"] == "unapplied" and review["recommended"]
+    assert review["instructions"] == ["shelf: change by -0.15 m (shelf.top_y)"]
+
     hinge = export_patch(result, "door.hinge_side=right", SPACE)
-    assert hinge["reverse_edits"] == [("door.hinge_side", "left")]
-    assert not hinge["recommended"] and hinge["unresolved_impacts"] == ["door.hinge_side"]
+    assert hinge["patch"].reverse_edits == {"door.hinge_side": "left"}
+    assert not hinge["review"]["recommended"]
+    assert hinge["review"]["unresolved_impacts"] == ["door.hinge_side"]
     with pytest.raises(ValueError):
         export_patch(result, "base", SPACE)
+
+
+def test_no_patch_is_written_without_the_original_value():
+    exported = export_patch(run(), "cup.rest_z=+0.1", SPACE)
+    assert exported["patch"] is None and "cup.rest_z" in exported["review"]["patch_withheld"]
 
 
 def test_locked_and_undeclared_variables_are_refused():

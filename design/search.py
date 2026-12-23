@@ -254,6 +254,9 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
                            "worst_group_loss": _group_loss(comparison)},
             "evidence": sorted({r.evidence for r in ledger.results if r.evidence}
                                - {r.evidence for r in baseline.results}),
+            "paired_outcomes": tuple((a.outcome, b.outcome)
+                                     for (_, a), (_, b) in zip(baseline.rows(), ledger.rows())
+                                     if a.outcome and b.outcome),
             "on_front": False, "confirmations": {},
         })
 

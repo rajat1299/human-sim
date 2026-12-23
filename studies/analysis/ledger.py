@@ -1,18 +1,18 @@
 """Frozen trial assignments and their outcomes.
 
-PROVISIONAL: contracts/ has no outcome record yet (see docs/progress/claude-design.md).
-These are the fields the analysis consumes, to be replaced by the shared records.
+Result is the analysis view of a shared contracts.Outcome (see runs.py). It adds the
+pairing identity, weights and groups that the v1 records do not carry.
 """
 
 from hashlib import sha256
 from math import fsum
-from typing import Literal, get_args
+from typing import get_args
 
 from pydantic import NonNegativeFloat, NonNegativeInt, PositiveFloat, model_validator
 
 from contracts.inputs import Name, Record, unique
+from contracts.records import Status
 
-Status = Literal["pass", "fail", "unknown", "error"]
 STATUSES = get_args(Status)
 
 
@@ -44,6 +44,7 @@ class Result(Record):
     effort: NonNegativeFloat | None = None
     time_s: NonNegativeFloat | None = None
     reason: Name | None = None
+    outcome: Name | None = None  # trial_key of the contracts.Outcome this came from
 
     @model_validator(mode="after")
     def decided_needs_evidence(self):

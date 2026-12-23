@@ -2,7 +2,8 @@
 
 The scene compiler (world/) is expected to supply the variables, their dependency
 ids and the constraint check. Numeric values are deltas from base in metres on the
-manufacturing increment; string values replace `original`.
+manufacturing increment; string values replace `original`. `original` is the current
+absolute value; without it no contract patch can be written for that variable.
 """
 
 from math import isclose
@@ -26,7 +27,7 @@ class Variable(Record):
     name: Name
     element: Name  # source element id, for issue locations
     values: tuple[float | Name, ...] = ()
-    original: Name | None = None  # current value of a categorical variable
+    original: float | Name | None = None  # current absolute value in the scene
     impacted: Names = ()  # dependent element ids from the scene graph
     locked: bool = False  # structural or otherwise untouchable
 
@@ -35,15 +36,21 @@ class Variable(Record):
         unique(self.values)
         if len({isinstance(v, str) for v in self.values}) > 1:
             raise ValueError("a variable is numeric or categorical, not both")
-        if self.values and isinstance(self.values[0], str) and self.original is None:
+        if self.categorical and not isinstance(self.original, str):
             raise ValueError("categorical variable needs its original value")
+        if self.values and not self.categorical and isinstance(self.original, str):
+            raise ValueError("numeric variable needs a numeric original value")
         if self.locked and self.values:
             raise ValueError("locked variable cannot take values")
         return self
 
     @property
+    def categorical(self):
+        return bool(self.values) and isinstance(self.values[0], str)
+
+    @property
     def noop(self):
-        return self.original if self.original is not None else 0.0
+        return self.original if self.categorical else 0.0
 
     @property
     def choices(self):
