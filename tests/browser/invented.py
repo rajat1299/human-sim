@@ -91,7 +91,8 @@ def invented_bundle() -> Bundle:
                                                 measured=-0.012, threshold=0.0, margin=-0.012,
                                                 unit="m", interval=[1.0, 1.5], ids=["door"])]
             trials.append({
-                "key": key, "design": design, "body": body, "policy": "standing", "status": status,
+                "key": key, "design": design, "body": body, "policy": "standing", "pair": body,
+                "status": status,
                 "validity": row[4], "checks": checks, "attempts": attempts,
                 "witness": "step" if status == "pass" else None,
                 "unresolved": ["search budget exhausted"] if status == "unknown" else [],

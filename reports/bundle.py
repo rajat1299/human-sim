@@ -248,7 +248,15 @@ class Bundle(Record):
             attempts = _unique(f"attempt in {trial.key}", (a.id for a in trial.attempts))
             if trial.witness is not None and trial.witness not in attempts:
                 raise ValueError(f"trial {trial.key}: unknown witness")
+            for attempt in trial.attempts:
+                if attempt.status == "pass" and any(c.status != "pass" for c in attempt.checks
+                                                    if c.predicate != "closest_approach"):
+                    raise ValueError(f"trial {trial.key}: a passing attempt has a failed check")
+            if trial.status != "pass" and trial.status is not None and trial.witness is not None:
+                raise ValueError(f"trial {trial.key}: only a pass has a witness")
             if trial.status == "pass":
+                if not trial.checks or trial.unresolved:
+                    raise ValueError(f"trial {trial.key}: a pass needs checks and nothing unresolved")
                 witness = next((a for a in trial.attempts if a.id == trial.witness), None)
                 if witness is None or witness.status != "pass":
                     raise ValueError(f"trial {trial.key}: a pass needs a passing witness attempt")

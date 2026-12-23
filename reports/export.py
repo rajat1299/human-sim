@@ -8,9 +8,11 @@ from pathlib import Path
 from .bundle import Bundle
 
 STUDIO = Path(__file__).resolve().parents[1] / "studio"
-COLUMNS = ("trial", "design", "body", "policy", "trial_status", "validity", "attempt", "check",
-           "predicate", "status", "reason", "measured", "threshold", "margin", "unit",
-           "source", "evidence")
+COLUMNS = ("run", "source", "fixture_label", "notice", "verified", "complete",
+           "trial", "design", "body", "policy", "pair", "trial_status", "validity", "unresolved",
+           "attempt", "attempt_status", "attempt_reason", "witness",
+           "check", "predicate", "status", "reason", "measured", "threshold", "margin", "unit",
+           "source_of_check", "evidence")
 
 
 def _cell(value):
@@ -21,19 +23,34 @@ def _cell(value):
 
 
 def checks_csv(bundle: Bundle) -> str:
+    """One row per check, and one for any trial or attempt without checks.
+
+    Every row repeats the run's labels, so a row copied elsewhere still says what it is.
+    """
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(COLUMNS)
+    run = bundle.run
+    expected = len(bundle.designs) * len(bundle.bodies) * len({t.policy for t in bundle.trials})
+    labels = (run.id, run.source, run.fixture_label, run.notice,
+              "yes" if run.verified else "no",
+              "yes" if run.complete and len(bundle.trials) >= expected else "no")
     for trial in bundle.trials:
-        head = (trial.key, trial.design, trial.body, trial.policy,
-                trial.status or "not assessed", trial.validity)
-        rows = [("", c) for c in trial.checks] + [(a.id, c) for a in trial.attempts for c in a.checks]
-        for attempt, c in rows:
-            writer.writerow([_cell(v) for v in (
-                *head, attempt, c.id, c.predicate, c.status, c.reason, c.measured, c.threshold,
-                c.margin, c.unit, c.source, c.evidence)])
-        if not rows:  # a trial with no checks still counts
-            writer.writerow([_cell(v) for v in head] + [""] * (len(COLUMNS) - len(head)))
+        validity = trial.validity
+        if validity == "validated" and not run.verified:
+            validity = "claimed validated, not checked"
+        head = (*labels, trial.key, trial.design, trial.body, trial.policy, trial.pair,
+                trial.status or "not assessed", validity, "; ".join(trial.unresolved))
+        rows = [(None, c) for c in trial.checks]
+        for attempt in trial.attempts:
+            rows += [(attempt, c) for c in attempt.checks] or [(attempt, None)]
+        for attempt, c in rows or [(None, None)]:
+            row = [*head]
+            row += [attempt.id, attempt.status, attempt.reason,
+                    "yes" if attempt.id == trial.witness else "no"] if attempt else [None] * 4
+            row += [c.id, c.predicate, c.status, c.reason, c.measured, c.threshold, c.margin,
+                    c.unit, c.source, c.evidence] if c else [None] * 10
+            writer.writerow([_cell(v) for v in row])
     return out.getvalue()
 
 

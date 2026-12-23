@@ -24,7 +24,7 @@ export const REASONS: Record<string, string> = {
   clearance: "a link is closer to an obstacle than allowed",
   flexion_limit: "the elbow angle is outside the allowed range",
   invalid_link_geometry: "the pose does not fit the arm",
-  no_verified_route: "none of the tried routes was verified; untried ones remain, so this is not a failure",
+  no_verified_route: "none of the routes tried was verified; other routes were not ruled out, so this is not a failure",
   budget_exhausted: "the search stopped at its budget, so this is not a failure",
   registry_unavailable: "scene, device and capability data are missing, so nothing was run",
 };
@@ -65,11 +65,21 @@ export function staleDesigns(bundle: Bundle, draft: Experiment | null, overrides
   // Other settings only matter if this experiment is what produced the results.
   const withoutDesigns = (e: Experiment) => canonical({ ...e, designs: [] });
   if (bundle.run.experiment_ran && withoutDesigns(stored) !== withoutDesigns(draft)) return all;
-  const edits = (e: Experiment, id: string) => canonical(e.designs.find((d) => d.id === id)?.edits_m ?? null);
-  const changed = stored.designs.filter((d) => edits(stored, d.id) !== edits(draft, d.id));
+  const stale = new Set<string>();
+  for (const shown of bundle.designs) {
+    const drafted = draft.designs.find((d) => d.id === shown.id);
+    const known = stored.designs.some((d) => d.id === shown.id);
+    // A design the experiment never had (an extra obstacle, say) cannot be described by
+    // edits, so a draft that uses its name is a different design.
+    if (drafted ? !known || !sameEdits(drafted.edits_m, shown.edits_m) : known) stale.add(shown.id);
+  }
   // Every other design is a delta from the one with no edits, so editing that moves all of them.
-  if (changed.some((d) => d.edits_m.length === 0)) return all;
-  return new Set(changed.map((d) => d.id).filter((id) => all.has(id)));
+  return bundle.designs.some((d) => d.edits_m.length === 0 && stale.has(d.id)) ? all : stale;
+}
+
+function sameEdits(a: [string, number][], b: [string, number][]): boolean {
+  const other = new Map(b);
+  return a.length === b.length && a.every(([name, value]) => other.has(name) && Math.abs(other.get(name)! - value) < 1e-9);
 }
 
 /** Designs in the draft that have no stored results. */
@@ -128,12 +138,13 @@ export function changedChecks(base: Trial | undefined, candidate: Trial | undefi
 
 export interface Pairing { validity: Trial["validity"]; body: string; from: Status | "missing"; to: Status | "missing" }
 
-/** True if any body's two trials carry different pairing keys: they were not the same draw. */
+/** True unless every body's two trials carry the same pairing key, so were the same draw. */
 export function unpaired(bundle: Bundle, baseline: string, candidate: string, policy: string): boolean {
   return bundle.bodies.some((b) => {
     const x = findTrial(bundle, baseline, b.id, policy)?.pair;
     const y = findTrial(bundle, candidate, b.id, policy)?.pair;
-    return Boolean(x && y && x !== y);
+    const both = findTrial(bundle, baseline, b.id, policy) && findTrial(bundle, candidate, b.id, policy);
+    return Boolean(both) && (!x || !y || x !== y);
   });
 }
 

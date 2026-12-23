@@ -12,20 +12,23 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from api.client import Client
+from engine.motion.examples import scenarios
 from engine.verify.fixture import scene as fixture_scene
-from runtime.execution import FIXTURE_SCOPE, compare, evaluate, optimize, replay, revision, save, verify
+from runtime.execution import (FIXTURE_SCOPE, compare, evaluate, optimize, replay, revision, save,
+                              scenario, verify)
 from runtime.store import digest, encode
 
 from .bundle import Bundle
 
 DOCS = Path(__file__).resolve().parents[1] / "docs" / "human-sim"
 STEP_S = 0.1
+MAX_SERVICE_TRIALS = 24_000  # the api re-reads the whole result for every page of rows
 
 
 def diagnostic() -> Bundle:
     """The supplied constructed kitchen, computed now by the engine."""
     raw = json.loads((DOCS / "kitchen.json").read_bytes())
-    bundle = _verified(evaluate(raw)).model_dump(mode="json", by_alias=True)
+    bundle = _checked(evaluate(raw)).model_dump(mode="json", by_alias=True)
     bundle["experiment"] = json.loads((DOCS / "experiment.json").read_bytes())
     bundle["run"]["notes"].append(
         "experiment.json is attached for editing and has not been run. "
@@ -34,22 +37,46 @@ def diagnostic() -> Bundle:
 
 
 def load(path) -> Bundle:
-    """A run directory written by `hs run` or `hs scenario`, verified before it is shown."""
-    verify(path)
-    return from_result(replay(path), verified=True)
+    """A run directory written by `hs run` or `hs scenario`."""
+    return _checked(replay(path))
 
 
-def _verified(result: dict) -> Bundle:
-    """Hand a result held in memory to the engine's verifier before showing it."""
-    with TemporaryDirectory() as directory:
+def reproduces(result: dict) -> bool:
+    """Whether the engine, run again on the run's own input, gives exactly this result.
+
+    The runtime's verifier leaves parts of a run unchecked (rejected elbow branches,
+    reasons, which motion attempts exist), so passing it is not enough to say verified.
+    """
+    result = json.loads(encode(result))
+    if result["scope"] == "synthetic_motion":
+        name = result["input"].get("id")
+        if name not in scenarios() or digest(scenarios()[name]) != result["source"]:
+            return False  # not a case this engine can produce again
+        fresh = scenario(name)
+    else:
+        fresh = evaluate(result["input"])
+    if "optimization" in result:
+        fresh = optimize(fresh)
+    return digest(fresh) == digest(result)
+
+
+def _checked(result: dict) -> Bundle:
+    """Refuse what the engine's verifier rejects, then say verified only if reproduced."""
+    with TemporaryDirectory() as directory:  # verify the same bytes that are shown
         save(directory, result)
-        return load(directory)
+        verify(directory)
+    return from_result(result, verified=reproduces(result))
 
 
 def from_service(client: Client, raw: dict, timeout_s: float = 120) -> Bundle:
     """Submit a fixture or experiment, then rebuild and verify exactly what was stored."""
     from time import monotonic, sleep
 
+    if raw.get("schema") != "human-sim.fixture.v1":
+        size = raw["population"]["identities"] * len(raw["policies"]) * len(raw["designs"])
+        if size > MAX_SERVICE_TRIALS:
+            raise RuntimeError(f"{size} assignments is more than the studio can show "
+                               f"({MAX_SERVICE_TRIALS}); run it with `hs run` instead")
     job = client.submit(raw, uuid4().hex)
     deadline = monotonic() + timeout_s
     while job["state"] in ("queued", "running"):
@@ -63,8 +90,11 @@ def from_service(client: Client, raw: dict, timeout_s: float = 120) -> Bundle:
         raise RuntimeError(f"run {job['id']} was computed from a different input")
     # The api adds witness_id to each stored row. Without it, and with the fields the
     # runtime sets for this kind of input, the digest must be the stored one.
-    rows = [{k: v for k, v in row.items() if k != "witness_id"}
-            for row in client.outcomes(job["id"])]
+    rows = []
+    for row in client.outcomes(job["id"], limit=500):
+        if monotonic() > deadline:
+            raise RuntimeError(f"run {job['id']}: reading its rows took too long; not shown")
+        rows.append({k: v for k, v in row.items() if k != "witness_id"})
     result = {"schema": "human-sim.run.v1", "input": raw, "source": digest(raw),
               "outcomes": rows, "validation": "unvalidated", "scope": FIXTURE_SCOPE}
     if raw.get("schema") != "human-sim.fixture.v1":
@@ -72,7 +102,7 @@ def from_service(client: Client, raw: dict, timeout_s: float = 120) -> Bundle:
                       reason="registry_unavailable", feasible_mass_bounds=[0, 1])
     if digest(result) != job["result"]:
         raise RuntimeError(f"run {job['id']}: what the api returned is not what it stored; not shown")
-    bundle = _verified(result).model_dump(mode="json", by_alias=True)
+    bundle = _checked(result).model_dump(mode="json", by_alias=True)
     bundle["run"]["id"] = job["id"]
     bundle["run"]["notes"].append(
         "Run by the service. The engine code version of the service is not reported.")

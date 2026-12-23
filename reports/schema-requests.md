@@ -52,3 +52,27 @@ studio can only draw runs it submitted itself. Wanted: `GET /runs/{id}/input`.
 - `hs export` can add the offline report with `reports.export.report_html(reports.runs.load(path))`.
 - The report needs `npm ci && npm run build` in `studio/` first. CI would also run
   `npm ci && npm test` in `tests/browser/`.
+
+## 6. `verify` should reject altered evidence
+
+`runtime.execution.verify` accepts a run whose elbow branches or reasons were edited, or
+whose motion attempts were removed. The studio works around it by running the engine again
+on the run's own input and showing a run as unverified unless the result is identical. This
+fails:
+
+```sh
+uv run python -c "
+import json, tempfile
+from runtime.execution import evaluate, save, serialize, verify
+r = evaluate(json.load(open('docs/human-sim/kitchen.json')))
+r['outcomes'][1]['evidence']['branches'] = []
+d = tempfile.mkdtemp()
+save(d, serialize(r))
+try:
+    verify(d)
+except Exception:
+    pass
+else:
+    raise AssertionError('verify accepted a run with its attempts deleted')
+"
+```

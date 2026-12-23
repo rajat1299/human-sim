@@ -20,7 +20,7 @@ from reports import export, runs
 from reports.bundle import Bundle
 from reports.schema import studio_schema
 from reports.serve import server, validate_experiment
-from runtime.execution import evaluate, save, scenario
+from runtime.execution import evaluate, save, scenario, serialize, verify
 
 from .invented import invented_bundle
 
@@ -81,14 +81,14 @@ def test_an_inner_bound_failure_does_not_carry_the_outer_margin():
 
 
 def test_goal_regions_are_the_size_that_was_verified():
-    bundle = runs._verified(scenario("step"))
+    bundle = runs._checked(scenario("step"))
     goal, = [n for n in bundle.designs[0].scene if n.role == "goal"]
     assert goal.radius == 0.65 and not goal.marker
 
 
 def test_passing_motion_keeps_its_stored_closest_approach():
     result = scenario("workstation")
-    trial, = runs._verified(result).trials
+    trial, = runs._checked(result).trials
     witness, = [a for a in trial.attempts if a.id == trial.witness]
     closest, = [c for c in witness.checks if c.predicate == "closest_approach"]
     assert closest.measured == result["outcomes"][0]["evidence"]["verification"]["closest"]["clearance_m"]
@@ -100,6 +100,45 @@ def test_unpaired_cohorts_keep_their_different_keys():
     bundle = runs.from_result(evaluate(small))
     assert len({t.pair for t in bundle.trials}) == len(bundle.trials)
     assert all("Not comparable" in c.recommendation and not c.stats for c in bundle.comparisons)
+
+
+def forged(tmp_path, result, change):
+    """Edit a result, rebuild its records and digests, and check the engine's verifier
+    still accepts it. What is left to stop it being shown as verified is the studio."""
+    change(result["outcomes"])
+    save(tmp_path / "forged", serialize(result))
+    verify(tmp_path / "forged")
+    return runs.load(tmp_path / "forged")
+
+
+def kitchen():
+    return evaluate(json.loads((DOCS / "kitchen.json").read_text()))
+
+
+def invented_pose(rows):
+    rows[0]["evidence"]["branches"] = [{
+        "status": "pass", "reason": None, "elbow_m": [0, 1.7, 0.5], "wrist_m": [0, 1.9, 0.2],
+        "flexion_deg": 12.0, "elevation_deg": 90.0, "clearance_m": 0.25,
+        "nearest_pair": ["forearm", "shelf"], "clearance_margin_m": 0.25}]
+
+
+def relabelled_unknown(rows):
+    rows[0]["evidence"].update(reach="unknown", reason="Cleared by lab")
+    rows[0].update(status="unknown", reason="Cleared by lab")
+
+
+def dropped_attempts(rows):
+    rows[0]["evidence"].update(attempts=[], trajectory=None, verification=None)
+    rows[0].update(status="unknown", reason="no_verified_route")
+
+
+@pytest.mark.parametrize("make, change", [
+    (kitchen, invented_pose),
+    (kitchen, relabelled_unknown),
+    (lambda: scenario("workstation"), dropped_attempts),
+], ids=["invented elbow pose", "failure relabelled unknown", "motion attempts removed"])
+def test_what_the_engine_cannot_reproduce_is_not_called_verified(tmp_path, make, change):
+    assert forged(tmp_path, make(), change).run.verified is False
 
 
 def test_saved_run_is_verified_before_it_is_shown(tmp_path):
@@ -118,6 +157,7 @@ def test_every_motion_scenario_can_be_shown(tmp_path, name):
     result = scenario(name)
     save(tmp_path / name, result)
     bundle = runs.load(tmp_path / name)
+    assert bundle.run.verified
     trial, = bundle.trials
     assert trial.status == result["outcomes"][0]["status"]
     assert len(trial.attempts) == len(result["outcomes"][0]["evidence"]["attempts"])
@@ -177,6 +217,10 @@ def test_service_runs_are_read_back_through_the_api(tmp_path):
         assert [t.status for t in shown.trials] == ["fail", "pass", "pass", "fail"]
         assert shown.run.inputs_sha256["run result (canonical JSON)"] == client.run(shown.run.id)["result"]
 
+        huge = {**EXPERIMENT, "population": {**EXPERIMENT["population"], "identities": 16_000}}
+        with pytest.raises(RuntimeError, match="more than the studio can show"):
+            runs.from_service(client, huge)
+
         client.outcomes = lambda run, **filters: []  # an api that returns less than it stored
         with pytest.raises(RuntimeError, match="not what it stored"):
             runs.from_service(client, small)
@@ -198,6 +242,11 @@ def test_bundle_rejects_contradictions():
     broken(lambda d: d["trials"][0]["attempts"][0]["checks"][0].update(ids=["ghost"]))
     broken(lambda d: d["trials"][0]["attempts"][0]["frames"][1].update(t=0))
     broken(lambda d: d["run"].update(fixture_label=None))
+    passing = next(i for i, t in enumerate(data["trials"]) if t["status"] == "pass")
+    broken(lambda d: d["trials"][passing].update(checks=[]))
+    broken(lambda d: d["trials"][passing].update(unresolved=["not searched"]))
+    broken(lambda d: d["trials"][0].update(witness="step"))  # a witness without a pass
+    broken(lambda d: d["trials"][0]["attempts"][0].update(status="pass"))  # with a failed check
     broken(lambda d: d["bodies"].append(d["bodies"][0]))
 
 
@@ -211,6 +260,22 @@ def test_csv_keeps_trials_without_checks_and_disarms_formulas():
     assert "'=1+1" in {r["reason"] for r in rows}
     margins = {r["margin"] for r in rows}
     assert "-0.05" in margins  # negative numbers are left as numbers
+
+
+def test_every_csv_row_says_what_the_run_is():
+    bundle = invented_bundle()
+    rows = list(csv.DictReader(io.StringIO(export.checks_csv(bundle))))
+    assert {(r["verified"], r["complete"], r["fixture_label"]) for r in rows} == {
+        ("no", "no", bundle.run.fixture_label)}
+    assert {r["pair"] for r in rows} == {"b1", "b2", "b3", "b4"}
+    assert "validated" not in {r["validity"] for r in rows}
+    assert "claimed validated, not checked" in {r["validity"] for r in rows}
+    # An attempt with no checks of its own still has a row, with its outcome.
+    lean = [r for r in rows if r["attempt"] == "lean"]
+    assert lean and {r["attempt_status"] for r in lean} == {"unknown"}
+    assert {r["attempt_reason"] for r in lean} == {"budget_exhausted"}
+    real = list(csv.DictReader(io.StringIO(export.checks_csv(runs.diagnostic()))))
+    assert {r["verified"] for r in real} == {"yes"}
 
 
 def test_csv_includes_violations_found_on_attempts():

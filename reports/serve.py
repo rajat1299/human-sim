@@ -33,9 +33,9 @@ def validate_experiment(text: bytes) -> list[str]:
     return []
 
 
-def _keep_report(pages: dict, bundle: Bundle) -> None:
-    # A report keeps its own address, so an older tab still downloads the run it shows.
-    pages[f"/report/{bundle.run.id}.html"] = pages["/"]
+def _keep(pages: dict, bundle: Bundle, shown: dict) -> None:
+    # Each run keeps its own address, so one tab's run never replaces another's.
+    pages[f"/runs/{bundle.run.id}"] = pages[f"/report/{bundle.run.id}.html"] = shown["/"]
 
 
 def _pages(bundle: Bundle) -> dict:
@@ -48,7 +48,7 @@ def _pages(bundle: Bundle) -> dict:
 
 def server(bundle: Bundle, port: int = 8765, service: tuple[str, str] | None = None) -> ThreadingHTTPServer:
     pages = _pages(bundle)
-    _keep_report(pages, bundle)
+    _keep(pages, bundle, pages)
 
     class Handler(BaseHTTPRequestHandler):
         def send(self, code, kind, body):
@@ -86,29 +86,27 @@ def server(bundle: Bundle, port: int = 8765, service: tuple[str, str] | None = N
             if not 0 <= size <= LIMIT:
                 return self.send(413, "text/plain", b"draft too large")
             draft = self.rfile.read(size)
-            errors = validate_experiment(draft)
+            errors, run = validate_experiment(draft), None
             if self.path == "/run" and not errors:
-                errors = self.run(draft)
-            body = json.dumps({"valid": not errors, "errors": errors}).encode()
+                errors, run = self.run(draft)
+            body = json.dumps({"valid": not errors, "errors": errors, "run": run}).encode()
             return self.send(200, "application/json", body)
 
         def run(self, draft):
             if not service:
-                return ["no service is configured"]
+                return ["no service is configured"], None
             url, token = service
             try:
                 with httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}"},
                                   timeout=30) as http:
                     bundle = from_service(Client(http), json.loads(draft))
-                fresh = _pages(bundle)
-                _keep_report(fresh, bundle)
+                _keep(pages, bundle, _pages(bundle))
             except (httpx.HTTPError, RuntimeError, ValueError) as error:
-                return [f"service: {error}"]
+                return [f"service: {error}"], None
             except Exception as error:  # answer the browser instead of dropping the connection
                 logging.exception("run failed")
-                return [f"service: unexpected {type(error).__name__}; see the server log"]
-            pages.update(fresh)  # the next page load shows the new run
-            return []
+                return [f"service: unexpected {type(error).__name__}; see the server log"], None
+            return [], bundle.run.id
 
         def log_message(self, *args):
             pass

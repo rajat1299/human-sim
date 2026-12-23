@@ -156,6 +156,41 @@ test.describe("kitchen diagnostic from the engine", () => {
     await expect(page.locator("#header")).toContainText("NOT RUN · deeper");
   });
 
+  test("a draft that redefines a shown design hides its result", async ({ page }) => {
+    await page.locator("#authoring > summary").click();
+    await page.getByLabel("New design id").fill("screen");
+    await page.getByLabel("Change in millimetres", { exact: true }).fill("500");
+    await page.getByRole("button", { name: "Add" }).click();
+    await expect(page.locator("#header")).toContainText("STALE");
+    await design(page, "Shelf 150 mm lower, with screen");
+    await expect(checkRow(page, "reach")).toContainText("stale");
+    await expect(inspector(page)).not.toContainText("Spare reach");
+    await expect(page.locator("#exports")).toContainText("Downloads hold the stored run, not your draft");
+  });
+
+  test("does not compare with a stale baseline", async ({ page }) => {
+    await page.getByRole("combobox", { name: "Baseline" }).selectOption("lower");
+    await page.locator("#authoring > summary").click();
+    const delta = page.getByLabel("lower shelf.top_y change in millimetres");
+    await delta.fill("500");
+    await delta.press("Tab");
+    await design(page, "Base");
+    await expect(page.locator("#changes")).toContainText("Not compared: the baseline is stale");
+    await expect(page.getByRole("checkbox", { name: /Overlay/ })).toBeDisabled();
+  });
+
+  test("forgets an earlier validation once the text changes", async ({ page }) => {
+    await page.locator("#authoring > summary").click();
+    await page.getByRole("button", { name: "Validate against contract" }).click();
+    await expect(page.locator("#validation")).toContainText("Valid under");
+    await page.getByText("Full experiment JSON").click();
+    await page.getByLabel("Experiment JSON").fill('{"broken":1}');
+    await expect(page.locator("#validation")).toHaveCount(0);
+    await page.getByRole("button", { name: "Validate against contract" }).click();
+    await expect(page.locator("#authoring")).toContainText("not applied");
+    await expect(page.locator("#validation")).toHaveCount(0);
+  });
+
   test("does not rank simultaneous static changes", async ({ page }) => {
     await design(page, "Shelf 150 mm lower, with screen");
     await expect(page.locator("#changes")).toContainText("no order in time");
@@ -268,7 +303,7 @@ test.describe("motion run from the engine", () => {
     await expect(page.locator("#header")).toContainText("Synthetic motion: chair");
     await expect(page.locator("#header")).toContainText("translating spheres");
     await expect(inspector(page)).toContainText("? unknown");
-    await expect(inspector(page)).toContainText("untried ones remain");
+    await expect(inspector(page)).toContainText("other routes were not ruled out");
     await expect(page.locator("#timeline")).toContainText("can be after first contact");
     await expect(page.getByRole("radio", { name: /^route-0/ })).toHaveCount(3);
     const canvas = page.locator("#view3d canvas");
@@ -301,6 +336,12 @@ test.describe("with the real service", () => {
     await expect(page.getByRole("button", { name: "60 of 60 bodies, provisional outcome: unknown → unknown" })).toBeEnabled();
     await expect(page.locator("#compare")).toContainText("over 120 paired trials");
     await expect(page.locator("#header")).not.toContainText("UNVERIFIED");
+    // The run opened at its own address; the first page still shows what it did before.
+    await expect(page).toHaveURL(/\/runs\//);
+    const other = await page.context().newPage();
+    await open(other, SERVICE);
+    await expect(other.locator("#header")).toContainText("Kitchen shelf");
+    await other.close();
 
     // Run it again without pairing: the studio must not match bodies across designs.
     await page.locator("#authoring > summary").click();
@@ -311,6 +352,9 @@ test.describe("with the real service", () => {
     await page.getByRole("button", { name: "Run draft on the service" }).click();
     await expect(page.locator("#compare")).toContainText("NOT PAIRED", { timeout: 60_000 });
     await expect(page.locator("#summary-table")).toHaveCount(0);
+    await design(page, "lower");
+    await expect(page.locator("#changes")).toContainText("not run on the same draws");
+    await expect(page.getByRole("checkbox", { name: /Overlay/ })).toBeDisabled();
   });
 });
 
@@ -330,7 +374,7 @@ test.describe("invented test data", () => {
     await page.getByLabel("Table of").selectOption("reach");
     await expect(page.locator("#matrix-validated caption")).toContainText("2 of 4 saved bodies");
     await expect(page.locator("#matrix-provisional caption")).toContainText("2 of 4 saved bodies");
-    await page.getByRole("button", { name: "1 of 4 bodies, validated reach: fail → pass" }).click();
+    await page.getByRole("button", { name: "1 of 4 bodies, claimed validated reach: fail → pass" }).click();
     await expect(page.locator("#selectors")).toContainText("Bodies (1 of 4)");
     await expect(page.getByRole("radio", { name: /Invented body 1/ })).toBeChecked();
     await expect(inspector(page)).toContainText("Lower · Invented body 1");
@@ -394,7 +438,7 @@ test.describe("invented test data", () => {
   test("toggles change what is drawn", async ({ page }) => {
     await page.getByRole("slider", { name: "Time in trajectory" }).press("End");
     const canvas = page.locator("#view3d canvas");
-    for (const name of ["Forces", "Verified surface", "Cut at body plane", "Sight and reach lines"]) {
+    for (const name of ["Forces", "Stored surface", "Cut at body plane", "Sight and reach lines"]) {
       const before = await canvas.screenshot();
       await page.getByRole("checkbox", { name }).click();
       expect(await differing(page, before, await canvas.screenshot()), name).toBeGreaterThan(50);

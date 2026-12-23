@@ -95,6 +95,9 @@ function download(name: string, type: string, text: string): void {
   URL.revokeObjectURL(url);
 }
 
+/** A file the engine did not check can only claim a validated scope. */
+const claimed = (validity: string) => (!bundle.run.verified && validity === "validated" ? "claimed validated" : validity);
+
 // --- Current selection ---
 
 const design = (id: string): Design => bundle.designs.find((d) => d.id === id)!;
@@ -177,6 +180,13 @@ const bothEyes = () => {
   return Boolean(body?.left_eye && body.right_eye);
 };
 
+/** Why the baseline cannot be laid over the current design, or "". */
+function overlayBlocked(): string {
+  if (state.design === state.baseline) return "viewing the baseline";
+  if (stale().has(state.baseline) || stale().has(state.design)) return "stale";
+  return unpaired(bundle, state.baseline, state.design, state.policy) ? "not paired" : "";
+}
+
 function renderViewControls(): void {
   const attempt = attemptOf(current(), state.attempt);
   const toggle = (label: string, key: "overlay" | "lines" | "forces" | "surface" | "section", disabled = false, why = "") =>
@@ -194,10 +204,10 @@ function renderViewControls(): void {
     toggle("Cut at body plane", "section", !bundle.bodies.find((b) => b.id === state.body)?.shoulder, "no body position"),
     bothEyes() && select("Eye view from", "eye", [["middle", "between the eyes"], ["left", "left eye"], ["right", "right eye"]], state.eye,
       (eye) => { set({ eye: eye as typeof state.eye }); if (view.preset === "eye") view.setPreset("eye"); }),
-    toggle(`Overlay ${design(state.baseline).label}`, "overlay", state.design === state.baseline, state.design === state.baseline ? "viewing the baseline" : ""),
+    toggle(`Overlay ${design(state.baseline).label}`, "overlay", Boolean(overlayBlocked()), overlayBlocked()),
     toggle("Sight and reach lines", "lines"),
     toggle("Forces", "forces", !attempt?.frames.some((f) => f.forces?.length), "none stored"),
-    toggle("Verified surface", "surface", !attempt?.surface, "none stored; showing reduced rig"));
+    toggle("Stored surface", "surface", !attempt?.surface, "none stored; showing reduced rig"));
   const roles = [...new Set(design(state.design).scene.map((n) => n.role))];
   const keys: [string, number][] = [
     ...(attempt?.bones.length ? [["rig", COLORS.rig] as [string, number]] : []),
@@ -229,7 +239,7 @@ function renderFrame(): void {
   const chosen = checks.find((c) => c.id === state.check);
   const ghostTrial = findTrial(bundle, state.baseline, state.body, state.policy);
   const ghostAttempt = attemptOf(ghostTrial, null);
-  const overlay = state.overlay && state.design !== state.baseline && !stale().has(state.baseline);
+  const overlay = state.overlay && state.design !== state.baseline && !overlayBlocked();
   const selected = bundle.bodies.find((b) => b.id === state.body);
   view.update({
     design: design(state.design),
@@ -297,7 +307,9 @@ function renderTimeline(): void {
     h("h3", {}, "Timeline"),
     frames.length > 1
       ? h("div", { className: "toolbar" }, play, slider, h("span", { id: "time-readout" }))
-      : h("p", { className: "muted" }, attempt
+      : h("p", { className: "muted" }, stale().has(state.design)
+        ? "Hidden: the draft no longer matches this result."
+        : attempt
         ? "No trajectory stored: this result is one static endpoint pose. Path, grasp and timing were not assessed."
         : "No pose or trajectory is stored for this trial."),
     found.length > 0 && h("div", { className: "toolbar" },
@@ -329,7 +341,7 @@ function headline(check: Check): string {
   if (check.margin === null || check.margin === undefined) return "";
   const size = formatValue(Math.abs(check.margin), check.unit);
   if (check.status === "pass") {
-    if (check.margin < 0) return `Passes within tolerance, ${size} past the limit`;
+    if (check.margin < 0) return `Marked pass although ${size} past the limit`;
     return check.category === "reach" ? `Spare reach ${size}` : `Within the limit by ${size}`;
   }
   if (check.status !== "fail" || check.margin >= 0) return "";
@@ -354,12 +366,14 @@ function renderInspector(): void {
       type: "button", className: "link value", "data-key": `value-${check.id}-${value}`, "aria-label": `${formatValue(value, check.unit)}, from check ${check.id}`,
       onclick: () => set({ check: check.id }),
     }, formatValue(value, check.unit));
-  const changes = state.design === state.baseline ? [] :
+  const notComparable = stale().has(state.baseline) ? "the baseline is stale"
+    : unpaired(bundle, state.baseline, state.design, state.policy) ? "the two were not run on the same draws" : "";
+  const changes = state.design === state.baseline || notComparable ? [] :
     changedChecks(findTrial(bundle, state.baseline, state.body, state.policy), trial);
 
   const detail = chosen && h("section", { "aria-label": `Check ${chosen.id}`, id: "check-detail" },
     h("h3", {}, words(chosen.predicate), " ", badge(outdated ? "stale" : chosen.status)),
-    headline(chosen) && h("p", {}, h("strong", {}, headline(chosen))),
+    !outdated && headline(chosen) && h("p", {}, h("strong", {}, headline(chosen))),
     h("dl", {},
       ([["Reason", chosen.reason && `${chosen.reason}${REASONS[chosen.reason] ? `: ${REASONS[chosen.reason]}` : ""}`],
         ["Measured", chosen.measured !== null && chosen.measured !== undefined && formatValue(chosen.measured, chosen.unit)],
@@ -372,7 +386,7 @@ function renderInspector(): void {
 
   fill("inspector-body",
     intro,
-    h("p", {}, "Trial outcome: ", badge(outdated ? "stale" : trial.status), ` · ${trial.validity}`,
+    h("p", {}, "Trial outcome: ", badge(outdated ? "stale" : trial.status), ` · ${claimed(trial.validity)}`,
       !trial.status && h("span", { className: "muted" }, " (only the separate checks below were run)")),
     outdated && h("p", { className: "banner stale" }, "These stored values were computed for an earlier draft."),
     (trial.unresolved?.length ?? 0) > 0 && h("div", { className: "banner" }, "Unresolved:", h("ul", {}, trial.unresolved!.map((u) => h("li", {}, u)))),
@@ -398,7 +412,8 @@ function renderInspector(): void {
         h("span", {}, `${a.strategy} `, badge(outdated ? "stale" : a.status), a.id === trial.witness ? " · witness" : "", a.reason ? ` · ${a.reason}` : "")))),
     state.design !== state.baseline && !outdated && h("div", { id: "changes" },
       h("h3", {}, `Changed from ${design(state.baseline).label}`),
-      changes.length
+      notComparable ? h("p", {}, `Not compared: ${notComparable}.`)
+      : changes.length
         ? h("ul", {}, changes.map((c, i) => h("li", {}, `${words(c.predicate)}: `, badge(c.from), " → ", badge(c.to),
           i === 0 && ordered(changes) ? " · first changed constraint in time" : "")))
         : h("p", {}, "No stored check changed status."),
@@ -449,11 +464,11 @@ function renderCompare(): void {
     if (!set_.length) return [];
     const axis: Shown[] = [...STATUSES, ...(set_.some((r) => r.from === "missing" || r.to === "missing") ? ["missing" as const] : [])];
     return [h("div", { className: "scroll" }, h("table", { className: "heat", id: `matrix-${validity}` },
-      h("caption", {}, `${validity.toUpperCase()} · ${words(state.measure)} · ${names} · ${set_.length} of ${scope}. Rows are the baseline result, columns the candidate.`),
+      h("caption", {}, `${claimed(validity).toUpperCase()} · ${words(state.measure)} · ${names} · ${set_.length} of ${scope}. Rows are the baseline result, columns the candidate.`),
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Baseline \\ candidate"), axis.map((s) => h("th", { scope: "col" }, badge(s))))),
       h("tbody", {}, axis.map((from) => h("tr", {}, h("th", { scope: "row" }, badge(from)), axis.map((to) =>
         h("td", {}, count(`cell-${validity}-${from}-${to}`,
-          `${validity} ${words(state.measure)}: ${BADGE[from].word} → ${BADGE[to].word}`,
+          `${claimed(validity)} ${words(state.measure)}: ${BADGE[from].word} → ${BADGE[to].word}`,
           set_.filter((r) => r.from === from && r.to === to)))))))))];
   });
 
@@ -465,8 +480,8 @@ function renderCompare(): void {
       if (!set_.length) return [];
       const both = set_.filter((r) => r.from !== "missing" && r.to !== "missing");
       const cell = (name: string, picked: Pairing[]) =>
-        count(`sum-${validity}-${measure}-${name}`, `${validity} ${words(measure)}: ${name}`, picked);
-      return [[`${words(measure)} (${validity})`,
+        count(`sum-${validity}-${measure}-${name}`, `${claimed(validity)} ${words(measure)}: ${name}`, picked);
+      return [[`${words(measure)} (${claimed(validity)})`,
         cell("now pass", both.filter((r) => r.from !== "pass" && r.to === "pass")),
         cell("no longer pass", both.filter((r) => r.from === "pass" && r.to !== "pass")),
         cell("unchanged", both.filter((r) => r.from === r.to)),
@@ -516,7 +531,7 @@ const PENDING = "The JSON text has changes that are not applied. Apply it, or re
 /** Refuse to act on the draft while the text box says something else. */
 function pending(): boolean {
   if (state.jsonText === null) return false;
-  set({ jsonError: PENDING, jsonOpen: true });
+  set({ jsonError: PENDING, jsonOpen: true, validation: "" });
   announce(PENDING);
   return true;
 }
@@ -536,7 +551,7 @@ function applyJson(text: string): void {
     set({ draft, filter: null, validation: "", jsonError: "", jsonText: null });
     announce("Draft updated. Not yet validated against the contract.");
   } catch (error) {
-    set({ jsonText: text, jsonError: `Not applied: ${(error as Error).message}`, jsonOpen: true });
+    set({ jsonText: text, jsonError: `Not applied: ${(error as Error).message}`, jsonOpen: true, validation: "" });
   }
 }
 
@@ -561,14 +576,14 @@ async function validate(): Promise<void> {
 
 async function runDraft(): Promise<void> {
   if (pending()) return;
-  // Editing is locked until the page reloads with the stored run, so nothing typed is lost.
+  // Editing is locked until the stored run opens at its own address, so nothing typed is lost.
   set({ running: true, validation: "Submitted to the service. Waiting for the stored run…" });
   let message: string;
   try {
     const response = await fetch("/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state.draft) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const result = await response.json();
-    if (result.valid) { location.reload(); return; }
+    if (result.valid) { location.assign(`/runs/${encodeURIComponent(result.run)}`); return; }
     message = `Not run:\n${result.errors.join("\n")}`;
   } catch (error) {
     message = `Could not run: ${(error as Error).message}`;
@@ -616,7 +631,13 @@ function renderAuthoring(): void {
   const newDelta = h("input", { type: "number", "data-key": "new-delta", step: "1", "aria-label": "Change in millimetres",
     value: state.newDesign.delta, oninput: () => { state.newDesign.delta = newDelta.value; } });
   const json = h("textarea", { "data-key": "json", spellcheck: false, "aria-label": "Experiment JSON",
-    value: state.jsonText ?? JSON.stringify(draft, null, 2), oninput: () => { state.jsonText = json.value; } });
+    value: state.jsonText ?? JSON.stringify(draft, null, 2),
+    oninput: () => {
+      state.jsonText = json.value;
+      // Whatever was said about the draft no longer describes this text. No re-render: it would move the caret.
+      state.validation = "";
+      document.getElementById("validation")?.remove();
+    } });
   const details = h("details", { open: state.jsonOpen, ontoggle: () => { state.jsonOpen = details.open; } },
     h("summary", {}, "Full experiment JSON"), json,
     h("button", { type: "button", "data-key": "apply-json", onclick: () => applyJson(json.value) }, "Apply JSON"));
@@ -665,6 +686,7 @@ function renderAuthoring(): void {
 function renderExports(): void {
   const run = bundle.run;
   fill("exports-body",
+    stale().size > 0 && h("p", { className: "banner stale" }, "Downloads hold the stored run, not your draft."),
     h("div", { className: "toolbar" },
       h("button", { type: "button", "data-key": "download-run", onclick: () => download(`${run.id}.json`, "application/json", $("bundle-data").textContent!) }, "Download run (JSON)"),
       h("button", { type: "button", "data-key": "download-csv", onclick: () => download(`${run.id}-checks.csv`, "text/csv", csv) }, "Download checks (CSV)"),
