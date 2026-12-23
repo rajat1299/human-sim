@@ -1,0 +1,107 @@
+import numpy as np
+import pytest
+
+from world import geometry as g
+from world.frames import axis_angle, check_rigid, pose, quat_to_rotation, rotation_to_quat
+
+
+def test_distances_match_closed_form():
+    unit = g.box(pose(), (1, 1, 1))
+    assert g.distance(unit, g.box(pose((1.5, 0, 0)), (1, 1, 1))) == pytest.approx(0.5)
+    assert g.distance(unit, g.box(pose((0.9, 0, 0)), (1, 1, 1))) == 0
+    assert g.distance(unit, g.sphere((1, 1, 1), 0.1)) == pytest.approx(np.sqrt(3) / 2 - 0.1)
+    assert g.distance(g.capsule((0, 0, 0), (1, 0, 0), 0.1),
+                      g.capsule((0.5, 1, -1), (0.5, 1, 1), 0.2)) == pytest.approx(0.7)
+    assert g.distance(g.cylinder(pose(), 0.1, 1), g.sphere((1, 0, 0), 0.1)) == pytest.approx(0.8)
+    # signed: a ball overlapping a face reports its penetration
+    assert g.distance(unit, g.sphere((0.55, 0, 0), 0.1)) == pytest.approx(-0.05)
+
+
+def test_random_sphere_to_rotated_box():
+    rng = np.random.default_rng(7)
+    for _ in range(300):
+        rotation = axis_angle(rng.normal(size=3), rng.uniform(0, 3))
+        center, size = rng.uniform(-1, 1, 3), rng.uniform(0.01, 1, 3)
+        point = rng.uniform(-2, 2, 3)
+        local = rotation.T @ (point - center)
+        outside = np.linalg.norm(local - np.clip(local, -size / 2, size / 2))
+        got = g.distance(g.box(pose(center, rotation), size), g.sphere(point, 0))
+        assert got == pytest.approx(outside, abs=1e-7)
+
+
+def test_thin_obstacle_crossed_between_samples():
+    plate = g.static(g.box(pose((0.3137, 0, 0)), (0.001, 1, 1)))
+    ball = g.sphere((0, 0, 0), 0.01)
+    motion = g.rigid(ball, pose((-1, 0, 0)), pose((1, 0, 0)))
+    for t in (0, 1):
+        assert g.distance(motion.at(t), plate.at(t)) > 0
+    result = g.sweep(motion, plate)
+    assert result.status == "hit"
+    assert -1 + 2 * result.time == pytest.approx(0.3137 - 0.0005 - 0.01, abs=1e-3)
+
+
+def test_swinging_door_with_clear_endpoints():
+    door = g.box(pose((0.5, 0, 0)), (1, 1, 0.02))
+    post = g.static(g.box(pose((0.6, 0, -0.6)), (0.05, 1, 0.05)))
+    swing = g.hinge(door, (0, 0, 0), (0, 1, 0), 0, np.pi / 2)
+    assert g.distance(swing.at(0), post.at(0)) > 0 and g.distance(swing.at(1), post.at(1)) > 0
+    assert g.sweep(swing, post).status == "hit"
+    far = g.static(g.box(pose((1.3, 0, -1.3)), (0.05, 1, 0.05)))
+    assert g.sweep(swing, far).status == "clear"
+
+
+def test_unbounded_proxy_error_is_unknown_not_a_verdict():
+    wall = g.static(g.box(pose((0.1, 0, 0)), (0.02, 1, 1)))
+    rough = g.static(g.sphere((0, 0, 0), 0.085, error=0.02))
+    assert g.sweep(rough, wall).status == "unknown"
+    assert g.sweep(g.static(g.sphere((0, 0, 0), 0.085)), wall).status == "clear"
+    assert g.sweep(rough, wall, budget=0).reason == "budget_exhausted"
+
+
+def test_allowed_contact_window_and_depth():
+    handle = g.static(g.box(pose(), (0.02, 0.2, 0.02)))
+    hand = g.rigid(g.sphere((0, 0, 0), 0.04), pose((0.2, 0, 0)), pose((0.048, 0, 0)))
+    assert g.sweep(hand, handle).status == "hit"
+    assert g.sweep(hand, handle, windows=[g.Window(0.5, 1, 0.005)]).status == "clear"
+    too_deep = g.rigid(g.sphere((0, 0, 0), 0.04), pose((0.2, 0, 0)), pose((0.03, 0, 0)))
+    assert g.sweep(too_deep, handle, windows=[g.Window(0.5, 1, 0.005)]).status == "hit"
+    early = g.sweep(hand, handle, windows=[g.Window(0.99, 1, 0.005)])
+    assert early.status == "hit" and early.time < 0.99
+
+
+def test_deforming_surface_between_clear_frames():
+    cube = g.box(pose(), (0.02, 0.02, 0.02)).points
+    frames = np.stack([cube - (0.5, 0, 0), cube + (0.5, 0, 0)])
+    wall = g.static(g.box(pose(), (0.002, 1, 1)))
+    assert g.sweep(g.deforming(frames), wall).status == "hit"
+
+
+def test_bvh_matches_brute_force():
+    rng = np.random.default_rng(3)
+    triangles = rng.uniform(-1, 1, (200, 1, 3)) + rng.uniform(-0.2, 0.2, (200, 3, 3))
+    tree = g.BVH(triangles)
+    for _ in range(100):
+        origin, direction = rng.uniform(-2, 2, 3), rng.normal(size=3)
+        brute = g._ray_triangles(origin, direction, triangles)
+        brute = np.where(brute > 1e-9, brute, np.inf)
+        hit = tree.raycast(origin, direction)
+        assert (hit is None) == np.isinf(brute.min())
+        if hit:
+            assert hit[0] == pytest.approx(brute.min())
+
+
+def test_parallel_and_tangent_rays():
+    triangle = [[(0, 0, 0), (1, 0, 0), (0, 1, 0)]]
+    tree = g.BVH(triangle)
+    assert tree.raycast((0, 0, 1), (1, 0, 0)) is None
+    assert tree.raycast((0.25, 0.25, 1), (0, 0, -1))[0] == pytest.approx(1)
+
+
+def test_frame_round_trips_and_rejections():
+    rng = np.random.default_rng(11)
+    for angle in (0, 1e-10, 1.0, np.pi - 1e-9, np.pi, *rng.uniform(0, np.pi, 50)):
+        rotation = axis_angle(rng.normal(size=3), angle)
+        assert np.allclose(quat_to_rotation(rotation_to_quat(rotation)), rotation, atol=1e-7)
+    for bad in (np.diag([2, 1, 1, 1]), np.diag([-1, 1, 1, 1]), pose((np.nan, 0, 0))):
+        with pytest.raises(ValueError):
+            check_rigid(bad)

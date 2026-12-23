@@ -1,0 +1,200 @@
+import numpy as np
+import pytest
+
+from world import compile_scene, meshes, validate
+from world.kitchen import ASSETS
+
+ifcopenshell = pytest.importorskip("ifcopenshell")
+from world.ifc import export_ifc, load_ifc  # noqa: E402
+
+
+def assert_same_geometry(a, b):
+    am, bm = meshes(a), meshes(b)
+    assert am.keys() == bm.keys()
+    for node in am:
+        for reduce in (np.min, np.max):
+            assert reduce(am[node][0], 0) == pytest.approx(reduce(bm[node][0], 0), abs=1e-5)
+
+
+@pytest.mark.parametrize("units", ["m", "mm"])
+def test_kitchen_round_trip(tmp_path, units):
+    kitchen = compile_scene("registry://kitchen/adjustable")
+    export_ifc(kitchen, tmp_path / "k.ifc", units)
+    back = load_ifc(tmp_path / "k.ifc")
+    assert_same_geometry(kitchen, back)
+    assert {n.id: (n.parent, n.roles, n.dependencies, n.parameters) for n in back.scene.nodes} == {
+        n.id: (n.parent, n.roles, n.dependencies, n.parameters) for n in kitchen.scene.nodes}
+    assert {j.id: j for j in back.scene.joints} == {j.id: j for j in kitchen.scene.joints}
+    assert back.sites == kitchen.sites and back.parameter_specs == kitchen.parameter_specs
+    assert not back.missing_elements and back.meta["cup"]["global_id"]
+    checks = {c.name: c.status for c in validate(back)}
+    assert checks.pop("missing_facts") == "unknown"
+    assert set(checks.values()) == {"pass"}, validate(back)
+
+
+def test_committed_ifc_asset_is_current():
+    assert_same_geometry(compile_scene("registry://kitchen/adjustable"),
+                         load_ifc(ASSETS / "kitchen.synthetic.ifc"))
+
+
+class Model:
+    """Small hand-authored IFC files that do not come from our exporter."""
+
+    def __init__(self, prefix=None, schema="IFC4"):
+        self.f = ifcopenshell.file(schema=schema)
+        unit = self.f.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE",
+                                    **({"Prefix": prefix} if prefix else {}))
+        self.context = self.f.create_entity(
+            "IfcGeometricRepresentationContext", ContextType="Model", CoordinateSpaceDimension=3,
+            Precision=1e-6, WorldCoordinateSystem=self.axes((0, 0, 0)))
+        self.f.create_entity(
+            "IfcProject", GlobalId=ifcopenshell.guid.new(),
+            UnitsInContext=self.f.create_entity("IfcUnitAssignment", Units=[unit]),
+            RepresentationContexts=[self.context])
+
+    def point(self, xyz):
+        return self.f.create_entity("IfcCartesianPoint", tuple(float(v) for v in xyz))
+
+    def axes(self, location, x=None):
+        extra = {}
+        if x is not None:
+            extra = {"Axis": self.f.create_entity("IfcDirection", (0.0, 0.0, 1.0)),
+                     "RefDirection": self.f.create_entity("IfcDirection",
+                                                          tuple(float(v) for v in x))}
+        return self.f.create_entity("IfcAxis2Placement3D", Location=self.point(location), **extra)
+
+    def place(self, location, parent=None, x=None):
+        return self.f.create_entity("IfcLocalPlacement", PlacementRelTo=parent,
+                                    RelativePlacement=self.axes(location, x))
+
+    def box(self, size):
+        """Extruded rectangle with its corner at the local origin."""
+        w, d, h = (float(v) for v in size)
+        profile = self.f.create_entity(
+            "IfcRectangleProfileDef", ProfileType="AREA", XDim=w, YDim=d,
+            Position=self.f.create_entity(
+                "IfcAxis2Placement2D", Location=self.point((w / 2, d / 2))))
+        return self.f.create_entity(
+            "IfcExtrudedAreaSolid", SweptArea=profile, Position=self.axes((0, 0, 0)),
+            ExtrudedDirection=self.f.create_entity("IfcDirection", (0.0, 0.0, 1.0)), Depth=h)
+
+    def shape(self, item, kind="SweptSolid"):
+        representation = self.f.create_entity(
+            "IfcShapeRepresentation", ContextOfItems=self.context,
+            RepresentationIdentifier="Body", RepresentationType=kind, Items=[item])
+        return self.f.create_entity("IfcProductDefinitionShape", Representations=[representation])
+
+    def element(self, kind, name, placement, representation=None, **extra):
+        return self.f.create_entity(kind, GlobalId=ifcopenshell.guid.new(), Name=name,
+                                    ObjectPlacement=placement, Representation=representation,
+                                    **extra)
+
+    def save(self, path):
+        self.f.write(str(path))
+        return path
+
+
+def test_nested_rotated_placement_is_applied_once(tmp_path):
+    m = Model("MILLI")
+    outer = m.place((1000, 2000, 0), x=(0, 1, 0))  # quarter turn about IFC z
+    wall = m.element("IfcWall", "outer", outer, m.shape(m.box((100, 100, 100))))
+    inner = m.element("IfcFurniture", "shelf", m.place((500, 0, 900), outer),
+                      m.shape(m.box((400, 200, 20))))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    v = meshes(scene)[inner.GlobalId][0]
+    # IFC world: x 0.8..1.0, y 2.5..2.9, z 0.9..0.92 -> canonical (x, z, -y)
+    assert v.min(0) == pytest.approx((0.8, 0.9, -2.9))
+    assert v.max(0) == pytest.approx((1.0, 0.92, -2.5))
+    assert scene.node(inner.GlobalId).parent == wall.GlobalId
+    assert scene.node(inner.GlobalId).roles == ("shelf", "support")
+    assert scene.evidence[scene.node(inner.GlobalId).provenance].confidence == 0.5
+
+
+def test_mapped_instances_and_missing_solids_are_reconciled(tmp_path):
+    m = Model()
+    source = m.f.create_entity(
+        "IfcShapeRepresentation", ContextOfItems=m.context, RepresentationIdentifier="Body",
+        RepresentationType="SweptSolid", Items=[m.box((0.1, 0.1, 0.1))])
+    mapping = m.f.create_entity("IfcRepresentationMap", MappingOrigin=m.axes((0, 0, 0)),
+                                MappedRepresentation=source)
+
+    def instance(x):
+        item = m.f.create_entity(
+            "IfcMappedItem", MappingSource=mapping,
+            MappingTarget=m.f.create_entity("IfcCartesianTransformationOperator3D",
+                                            LocalOrigin=m.point((0, 0, 0))))
+        return m.element("IfcFurniture", "cup", m.place((x, 0, 0)),
+                         m.shape(item, "MappedRepresentation"))
+
+    first, second = instance(0), instance(2)
+    bare = m.element("IfcFurniture", "ghost", m.place((0, 0, 0)))
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    out = meshes(scene)
+    assert out[first.GlobalId][0].min(0)[0] == pytest.approx(0)
+    assert out[second.GlobalId][0].min(0)[0] == pytest.approx(2)
+    assert scene.missing_elements == (bare.GlobalId,)
+    assert {c.name: c.status for c in validate(scene)}["intersecting_solids"] != "pass"
+    assert set(scene.expected_elements) == {first.GlobalId, second.GlobalId, bare.GlobalId}
+    assert any(u.node == bare.GlobalId and u.fact == "geometry" for u in scene.unresolved)
+    assert {u.fact for u in scene.unresolved if u.node == first.GlobalId} == {"mass_kg", "friction"}
+
+
+def test_georeference_and_large_coordinates_keep_an_inverse(tmp_path):
+    m = Model()
+    far = (500000.0, 2800000.0, 12.0)
+    slab = m.element("IfcSlab", "floor", m.place(far), m.shape(m.box((2, 2, 0.1))))
+    crs = m.f.create_entity("IfcProjectedCRS", Name="EPSG:32640")
+    m.f.create_entity("IfcMapConversion", SourceCRS=m.context, TargetCRS=crs, Eastings=1000.0,
+                      Northings=2000.0, OrthogonalHeight=0.0)
+    scene = load_ifc(m.save(tmp_path / "a.ifc"))
+    v = meshes(scene)[slab.GlobalId][0]
+    assert np.abs(v).max() < 10
+    assert scene.georeference["Eastings"] == "1000.0"
+    from world.frames import apply, from_transform
+    source = apply(from_transform(scene.scene.inverse), v) / scene.scene.scale
+    assert source.min(0) == pytest.approx(far)
+
+
+def door_model(tmp_path, operation):
+    m = Model()
+    wall_placement = m.place((0, 0, 0))
+    m.element("IfcWall", "wall", wall_placement, m.shape(m.box((0.1, 0.1, 2))))
+    extra = {"OperationType": operation} if operation else {}
+    door = m.element("IfcDoor", "leaf", m.place((0.1, 0, 0), wall_placement),
+                     m.shape(m.box((0.8, 0.04, 2))), **extra)
+    return m.save(tmp_path / "d.ifc"), door.GlobalId
+
+
+def test_unknown_hinge_side_is_a_bounded_scenario_until_overridden(tmp_path):
+    path, door = door_model(tmp_path, None)
+    scene = load_ifc(path)
+    assert not scene.scene.joints
+    assert {c.name: c.status for c in validate(scene)}[f"sweep:{door}"] == "unknown"
+    fact, = [u for u in scene.unresolved if u.fact == "hinge_side"]
+    assert fact.choices == ("left", "right")
+    fixed = load_ifc(path, {f"{door}.hinge_side": "right"})
+    joint, = fixed.scene.joints
+    assert joint.child == door and joint.friction is None
+    with pytest.raises(KeyError):
+        load_ifc(path, {"nobody.hinge_side": "left"})
+
+
+@pytest.mark.parametrize("operation", ["SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT"])
+def test_door_swing_follows_the_ifc_operation_type(tmp_path, operation):
+    path, door = door_model(tmp_path, operation)
+    scene = load_ifc(path)
+    joint, = scene.scene.joints
+    closed = meshes(scene)[door][0]
+    opened = meshes(scene, {joint.id: np.pi / 2})[door][0]
+    # IFC +y is the swing side: canonical -z, hinged on that face
+    assert opened[:, 2].min() == pytest.approx(closed[:, 2].min() - 0.8, abs=1e-3)
+    hinge_x = closed[:, 0].min() if operation.endswith("LEFT") else closed[:, 0].max()
+    assert opened[:, 0].mean() == pytest.approx(hinge_x, abs=0.03)
+
+
+def test_bindings_rename_foreign_elements(tmp_path):
+    path, door = door_model(tmp_path, "SINGLE_SWING_LEFT")
+    scene = load_ifc(path, {"bindings": {"door": door}})
+    assert scene.node("door").roles == ("door", "panel", "openable")
+    with pytest.raises(ValueError):
+        load_ifc(path, {"bindings": {"door": "missing"}})
