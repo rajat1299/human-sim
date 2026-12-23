@@ -1,0 +1,33 @@
+{
+  "schema": "human-sim.fixture.v1",
+  "units": "mm",
+  "frame": "x_right_y_up_z_toward_user",
+  "source": "analytic_fixture",
+  "body": {
+    "id": "fixture-01",
+    "right_shoulder": [0,1450,700],
+    "eye_midpoint": [-160,1600,700],
+    "upper_arm": 320,
+    "forearm": 330,
+    "capsule_radius": 35
+  },
+  "policy": {
+    "id": "planar-v1",
+    "wrist_tolerance": 1,
+    "elbow_flexion_deg": [0,150],
+    "min_clearance": 0,
+    "stance": "fixed"
+  },
+  "fixed_boxes": [
+    {"id":"counter","min":[-600,0,0],"max":[600,900,600]}
+  ],
+  "shelf": {"id":"shelf","min":[-500,1630,0],"max":[500,1650,350]},
+  "wrist": [0,1900,200],
+  "mark": [0,1900,200],
+  "variants": [
+    {"id":"base","dy":0,"target_dz":0},
+    {"id":"lower","dy":-150,"target_dz":0},
+    {"id":"forward","dy":0,"target_dz":100},
+    {"id":"screen","dy":-150,"target_dz":0,"extra_boxes":[{"id":"screen","min":[-110,1600,440],"max":[-60,1750,460]}]}
+  ]
+}

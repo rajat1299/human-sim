@@ -1,0 +1,40 @@
+{
+  "schema": "human-sim.experiment.v1",
+  "id": "kitchen-retrieve-fill-serve",
+  "mode": "synthetic_study",
+  "units": "si",
+  "seed": 230126,
+  "scene": "registry://kitchen/adjustable",
+  "roundtrip": "ifc",
+  "bindings": ["wall_cabinet","door","handle","shelf","cup","faucet","basin","table","floor"],
+  "population": {"generator":"gnm-v4-body","identities":1000,"pair_across_designs":true,"weighting":"uniform","holdout_seed":9083},
+  "policies": [
+    {"id":"standing","strategies":["step","turn","lean","switch_hand"]},
+    {"id":"seated","device":"registry://devices/powered-chair","strategies":["roll","turn","lean","switch_hand"],"transfer":false}
+  ],
+  "diagnostics":["fixed_stance_wrist","point_visibility","door_sweep","return_path"],
+  "initial":["door.closed","cup.on_shelf","cup.empty","faucet.off","actor.at_entry"],
+  "actions":[
+    {"id":"approach","op":"approach","target":"handle","after":[]},
+    {"id":"open","op":"open","target":"door","via":"handle","after":["approach"]},
+    {"id":"take","op":"grasp_and_remove","target":"cup","after":["open"]},
+    {"id":"move","op":"transport","target":"cup","to":"basin","after":["take"]},
+    {"id":"fill","op":"fill_and_stop","target":"cup","via":"faucet","volume_m3":0.0002,"after":["move"]},
+    {"id":"serve","op":"place","target":"cup","to":"table","after":["fill"]},
+    {"id":"close","op":"close","target":"door","after":["take"]},
+    {"id":"return","op":"navigate","target":"entry","after":["serve","close"]}
+  ],
+  "additional_bindings":["entry"],
+  "goals":["cup.stable_on_table","cup.contains_requested_volume","faucet.off","door.closed","actor.at_entry"],
+  "invariants":["allowed_contacts_only","support_valid","no_drops","within_capacity","spill_screen_passed"],
+  "designs":[
+    {"id":"base","edits_m":[]},
+    {"id":"lower","edits_m":[["shelf.top_y",-0.15]]},
+    {"id":"forward","edits_m":[["cup.rest_z",0.1]]}
+  ],
+  "edit_semantics":"delta_from_base",
+  "search":{"variables":["shelf.top_y","shelf.depth","door.hinge_side","handle.position","counter.depth","aisle.width"],"constraints":["valid_assembly","preserve_storage","fixed_structure","within_budget"],"primary":"verified_task_mass","secondary":["effort","time","cost","worst_group_loss"]},
+  "requires_registry":["scene","device","capabilities","contact_materials","task_tolerances","initial_poses","cost_model","edit_bounds","solver_budgets","validation_domains"],
+  "if_missing":"report_unresolved",
+  "outputs":["trial_ledger","witnesses","paired_transitions","pareto_set","review_patch","validation_report"]
+}

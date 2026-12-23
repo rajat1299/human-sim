@@ -1,0 +1,41 @@
+{
+  "base": {
+    "outer_margin_mm": -22.6812,
+    "sight": "pass",
+    "reach": "fail",
+    "reason": "outside_outer_bound"
+  },
+  "lower": {
+    "outer_margin_mm": 66.9048,
+    "sight": "pass",
+    "reach": "pass",
+    "witness_elbow_mm": [
+      0,
+      1720.2623,
+      528.6574
+    ],
+    "flexion_deg": 52.4557
+  },
+  "forward": {
+    "outer_margin_mm": 47.9203,
+    "sight": "pass",
+    "reach": "pass",
+    "witness_elbow_mm": [
+      0,
+      1752.3219,
+      595.1122
+    ],
+    "flexion_deg": 44.2822
+  },
+  "screen": {
+    "outer_margin_mm": 66.9048,
+    "sight": "fail",
+    "reach": "pass",
+    "witness_elbow_mm": [
+      0,
+      1720.2623,
+      528.6574
+    ],
+    "flexion_deg": 52.4557
+  }
+}
