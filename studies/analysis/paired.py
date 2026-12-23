@@ -78,8 +78,15 @@ def compare(a, b, *, replicates=2000, seed=None, level=0.95):
                 "trials": [t.key.model_dump() for t in cell],
             }
 
-    # policy and task are always groups: a gain for standing users must not hide a loss for seated ones
-    members = [{*p[0].groups, ("policy", p[0].key.policy), ("task", p[0].key.task)} for p in pairs]
+    # Gains in one place must not hide losses in another, so policy, task, each policy x task
+    # cell and each prespecified group within its cell are all groups.
+    def labels(trial):
+        policy, task = trial.key.policy, trial.key.task
+        cell = f"{policy}/{task}"
+        return {("policy", policy), ("task", task), ("policy/task", cell), *trial.groups,
+                *((f"cell/{dimension}", f"{cell}/{value}") for dimension, value in trial.groups)}
+
+    members = [labels(p[0]) for p in pairs]
     groups = {}
     for name in sorted(set().union(*members)):
         groups["=".join(name)] = _change([p for p, mine in zip(pairs, members) if name in mine])

@@ -19,5 +19,6 @@ def ledger(s, statuses, design="base", revision=None, variant="", **metrics):
                evidence=f"{design}:{t.key.participant}:{t.key.draw}{variant}" if status != "error" else None,
                **{name: values[i] for name, values in metrics.items()})
         for i, (t, status) in enumerate(zip(s.trials, statuses)) if status is not None)
-    return Ledger(study=s, design=design, revision=revision or f"rev-{design}", nuisance=variant or None,
+    moved = "-geometry" if variant == "geometry" else ""  # that perturbation changes the scene
+    return Ledger(study=s, design=design, revision=revision or f"rev-{design}{moved}", nuisance=variant or None,
                   results=results)

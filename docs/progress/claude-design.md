@@ -64,8 +64,8 @@ result = optimize(experiment, space, study, evaluate, check=check, cost_model=co
 - No recommendation is made when any declared policy has fewer bodies than `population.identities`. The front and confirmations are still returned and `reasons` states the shortfall. This was decided on 2026-12-23 by the project coordinator (a Claude session), not by the owner, and is one condition in `design/search.py`. No minimum is applied to the holdout cohort.
 - The sampling interval is reported and does not gate the decision.
 - The nuisance declaration is trusted. An evaluator that labels a run without applying the perturbation cannot be detected from ledgers; wholly identical evidence is only flagged.
-- Study and holdout must cover exactly the declared policies, with equal weights under `uniform` weighting. Other weightings are not validated.
-- Losses are limited per policy and per prespecified group.
+- Study and holdout must cover exactly the declared policies, with equal weights and draws per body. Only `uniform` weighting is accepted.
+- Losses are limited per policy, task, policy × task cell and prespecified group (also within each cell).
 - No group loss limit or budget is declared in `experiment.json`. The default limit is zero loss. A missing cost model leaves `within_budget` unknown, so nothing is recommended.
 - v1 outcomes carry no scene revision, so ledgers read from a run use a `standin:` revision and `export_patch` writes no contract patch for them.
 - The coordinate search climbs on verified mass only and can miss interacting edits.

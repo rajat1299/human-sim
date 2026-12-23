@@ -5,6 +5,8 @@ base_digest and fills in the reimport digest. Patch.edits holds absolute new val
 and reverse_edits the originals.
 """
 
+from hashlib import sha256
+
 from contracts.records import Patch
 
 
@@ -36,6 +38,8 @@ def export_patch(result, candidate_id, space):
     withheld = []
     if unknown:  # never write a delta where an absolute value is expected
         withheld.append(f"original value unknown for {unknown}")
+    if sha256(space.model_dump_json().encode()).hexdigest() != result["space"]:
+        withheld.append("the design space differs from the one that was searched")
     if not candidate["within_space"]:
         withheld.append("edit is outside the declared bounds, increments or variables")
     if comparison["baseline_revision"].startswith("standin:"):

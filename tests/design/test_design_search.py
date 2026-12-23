@@ -364,7 +364,7 @@ def test_confirmation_must_use_the_searched_scene_and_respond_to_perturbations()
     def stale(design, edits, s, nuisance):
         return ledger(s, outcomes(edits, s), design, revision="stale", variant=nuisance)
 
-    with pytest.raises(ValueError, match="scene revision"):
+    with pytest.raises(ValueError, match="wrong scene revision"):
         run(confirm=stale)
 
 
@@ -435,7 +435,7 @@ def test_every_edit_and_perturbation_must_reach_the_evaluator():
         revision = "stale" if nuisance == "friction" else None
         return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
 
-    with pytest.raises(ValueError, match="friction confirmation"):
+    with pytest.raises(ValueError, match="friction confirmation ran"):
         run(confirm=moved)
 
     with pytest.raises(ValueError, match="did not declare the nominal"):
@@ -456,19 +456,23 @@ def test_two_designs_cannot_share_a_scene_revision():
 
 def test_evidence_that_a_nuisance_cannot_change_is_accepted_and_flagged():
     def invariant(design, edits, s, nuisance):
-        return evaluate(design, edits, s).model_copy(update={"nuisance": nuisance})
+        moved = {"revision": f"rev-{design}-geometry"} if nuisance == "geometry" else {}
+        return evaluate(design, edits, s).model_copy(update={"nuisance": nuisance, **moved})
 
     result = run(confirm=invariant)
     assert result["recommended"] == "shelf.top_y=-0.15"
     assert any("identical to nominal" in r for r in result["reasons"])
 
 
-def test_only_geometry_may_confirm_on_a_moved_scene():
-    def jittered(design, edits, s, nuisance):
-        revision = f"{design}-jittered" if nuisance == "geometry" else None
+@pytest.mark.parametrize("unmoved", ["base", "candidate"])
+def test_a_geometry_perturbation_has_to_move_the_scene(unmoved):
+    def frozen(design, edits, s, nuisance):
+        skip = nuisance == "geometry" and (design == "base") == (unmoved == "base")
+        revision = f"rev-{design}" if skip else None
         return ledger(s, outcomes(edits, s), design, revision=revision, variant=nuisance)
 
-    assert run(confirm=jittered)["recommended"] == "shelf.top_y=-0.15"
+    with pytest.raises(ValueError, match="geometry confirmation"):
+        run(confirm=frozen)
 
 
 def test_the_study_must_belong_to_the_experiment():
@@ -594,3 +598,67 @@ def test_designs_cannot_share_a_scene_during_confirmation():
 
 def test_one_edit_has_one_spelling():
     assert SPACE.edits({"shelf.top_y": -0.1 - 0.05}) == SPACE.edits({"shelf.top_y": -0.15})
+
+
+def test_a_loss_in_one_policy_and_task_cell_is_not_hidden_by_gains_elsewhere():
+    def two_tasks(cohort):
+        return Study(**{**dict(cohort), "trials": tuple(
+            t.model_copy(update={"key": t.key.model_copy(update={"task": task})})
+            for t in cohort.trials for task in ("t1", "t2"))})
+
+    def crossed(design, edits, s, variant=""):
+        def status(t):
+            cell = (t.key.policy, t.key.task)
+            if edits:
+                return "fail" if cell == ("seated", "t2") else "pass"
+            return "pass" if cell in (("standing", "t1"), ("seated", "t2")) else "fail"
+        return ledger(s, [status(t) for t in s.trials], design, variant=variant)
+
+    result = optimize(EXPERIMENT, SPACE, two_tasks(SEARCH), crossed, check=passing_checks,
+                      cost_model=FLAT, holdout=two_tasks(HOLDOUT), confirm=crossed, replicates=20)
+    assert result["decision"] == "abstain" and result["confirmed"] == []
+
+
+def test_budget_failures_are_never_dropped():
+    def over(edits):
+        return {**passing_checks(edits), "within_budget": "fail" if edits else "pass"}
+
+    assert run(check=over)["decision"] == "abstain"
+    assert run(check=lambda e: {**passing_checks(e), "within_budget": "unknown"})["decision"] == "abstain"
+    undeclared = EXPERIMENT.model_copy(update={"search": EXPERIMENT.search.model_copy(update={
+        "constraints": ("valid_assembly",)})})
+    result = optimize(undeclared, SPACE, SEARCH, evaluate, check=passing_checks, replicates=20,
+                      cost_model=CostModel(currency="USD", budget=10.0, rates=FLAT.rates))
+    assert result["rejected"] and not result["confirmed"]
+
+
+def test_one_witness_cannot_stand_for_many_bodies():
+    def default_body(design, edits, s):
+        real = evaluate(design, edits, s)
+        same = tuple(r.model_copy(update={"evidence": f"{design}:default"}) if r.status == "pass" else r
+                     for r in real.results)
+        return real.model_copy(update={"results": same})
+
+    with pytest.raises(ValueError, match="two different bodies"):
+        run(evaluate=default_body)
+
+
+def test_the_holdout_seed_must_differ_from_the_search_seed():
+    same = EXPERIMENT.model_copy(update={"population": EXPERIMENT.population.model_copy(update={
+        "holdout_seed": EXPERIMENT.seed})})
+    with pytest.raises(ValueError, match="repeats the search seed"):
+        optimize(same, SPACE, SEARCH, evaluate)
+
+
+def test_only_uniform_weighting_is_supported():
+    custom = EXPERIMENT.model_copy(update={"population": EXPERIMENT.population.model_copy(update={
+        "weighting": "custom"})})
+    with pytest.raises(ValueError, match="unsupported weighting"):
+        optimize(custom, SPACE, SEARCH, evaluate)
+
+
+def test_no_patch_is_written_against_a_different_design_space():
+    result = run()
+    locked = DesignSpace(variables=(Variable(name="shelf.top_y", element="shelf", locked=True, original=1.65),))
+    exported = export_patch(result, "shelf.top_y=-0.15", locked)
+    assert exported["patch"] is None and "differs" in exported["review"]["patch_withheld"]

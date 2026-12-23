@@ -7,13 +7,14 @@ Callables supplied by the integrator:
   screen(edits) -> trial keys PROVEN to fail (an exclusion bound, not a heuristic)
 
 Every edited scene needs its own revision. A confirmation ledger declares the nuisance it
-applied; every one except geometry must report the revision that was searched, so carry
-stance, friction and load in the trial's uncertainty draw rather than in the scene. The
+applied. Geometry must report a moved scene revision; the others must report the one that
+was searched, so carry them in the trial's uncertainty draw rather than in the scene. The
 declaration is trusted: identical evidence is flagged but cannot prove a run was skipped.
 
 The result never claims a global optimum.
 """
 
+from hashlib import sha256
 from itertools import product
 from math import ceil, fsum, prod
 
@@ -134,6 +135,10 @@ def _diverse(candidates, limit):
 
 
 def _validate(experiment, space, study, holdout):
+    if experiment.population.weighting != "uniform":
+        raise ValueError(f"unsupported weighting {experiment.population.weighting}")
+    if experiment.population.holdout_seed == experiment.seed:
+        raise ValueError("the holdout seed repeats the search seed")
     if experiment.search.primary != "verified_task_mass":
         raise ValueError(f"unsupported primary objective {experiment.search.primary}")
     declared = {name for d in experiment.designs for name, _ in d.edits_m}
@@ -152,12 +157,11 @@ def _validate(experiment, space, study, holdout):
             continue
         if {t.key.policy for t in cohort.trials} != declared_policies:
             raise ValueError(f"{name} trials must cover exactly the declared policies")
-        if experiment.population.weighting == "uniform":
-            draws = {}
-            for t in cohort.trials:
-                draws.setdefault((t.key.participant, t.key.task, t.key.policy), set()).add(t.key.draw)
-            if len({t.weight for t in cohort.trials}) > 1 or len(set(map(frozenset, draws.values()))) > 1:
-                raise ValueError(f"{name} is not uniform: every body needs the same weight and draws")
+        draws = {}
+        for t in cohort.trials:
+            draws.setdefault((t.key.participant, t.key.task, t.key.policy), set()).add(t.key.draw)
+        if len({t.weight for t in cohort.trials}) > 1 or len(set(map(frozenset, draws.values()))) > 1:
+            raise ValueError(f"{name} is not uniform: every body needs the same weight and draws")
     if holdout is None:
         return
     if holdout.seed != experiment.population.holdout_seed:
@@ -190,9 +194,14 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     rng = np.random.default_rng(experiment.seed)
     ledgers, screened, excluded, rejected = {}, {}, {}, {}
 
+    witnesses = {}  # passing evidence -> the independent body it was produced for
+
     def checked(ledger, edits, expected):
         if ledger.study.digest != expected.digest or ledger.design != design_id(edits):
             raise ValueError("evaluator returned a ledger for another study or design")
+        for trial, result in ledger.rows():
+            if result.status == "pass" and witnesses.setdefault(result.evidence, trial.cluster) != trial.cluster:
+                raise ValueError("one witness was reported for two different bodies")
         return ledger
 
     def run(edits):
@@ -210,12 +219,17 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
         reported = dict(check(edits)) if check else {}
         constraints = dict(reported)  # a reported failure counts even if undeclared
         for name in experiment.search.constraints:
-            if name != "within_budget":
-                constraints[name] = reported.get(name, "unknown")
-            elif cost is None or cost_model.budget is None:
-                constraints[name] = "unknown"
+            constraints.setdefault(name, "unknown")
+        budget = cost_model.budget if cost_model else None
+        if budget is not None or "within_budget" in constraints:
+            if budget is None or cost is None:
+                priced = "unknown"
             else:
-                constraints[name] = "pass" if cost <= cost_model.budget else "fail"
+                priced = "pass" if cost <= budget else "fail"
+            # a supplied budget is enforced, and a worse verdict reported by check still stands
+            verdicts = (priced, reported.get("within_budget", "pass"))
+            constraints["within_budget"] = ("fail" if "fail" in verdicts else
+                                            "pass" if verdicts == ("pass", "pass") else "unknown")
         return cost, constraints
 
     def allowed(edits):
@@ -330,9 +344,9 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
             ledger = checked(confirm(design_id(edits), edits, holdout, nuisance), edits, holdout)
             if ledger.nuisance != nuisance:
                 raise ValueError(f"evaluator did not declare the {nuisance} perturbation")
-            # only a geometry perturbation may move the scene
-            if nuisance != "geometry" and ledger.revision != ledgers[edits].revision:
-                raise ValueError(f"{nuisance} confirmation ran on another scene revision than the search")
+            # a geometry perturbation moves the scene and nothing else may
+            if (ledger.revision == ledgers[edits].revision) == (nuisance == "geometry"):
+                raise ValueError(f"{nuisance} confirmation ran on the wrong scene revision")
             return ledger
 
         def perturbed(edits):
@@ -413,6 +427,8 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
     cohort = {"declared": experiment.population.identities, "declared_holdout": held_out_size,
               "search_by_policy": bodies["search"], "holdout_by_policy": bodies["held-out"]}
 
+    if holdout is not None and holdout.solver == study.solver:
+        reasons.append("confirmation used the same solver configuration as the search")
     if not enumerated:
         reasons.append("the search did not cover the whole grid; a better edit may exist")
 
@@ -434,6 +450,7 @@ def optimize(experiment, space, study, evaluate, *, check=None, cost_model=None,
         "exhaustive": enumerated and not unsearched,
         "unsearched_variables": unsearched,
         "study": study.digest,
+        "space": sha256(space.model_dump_json().encode()).hexdigest(),
         "holdout_study": holdout.digest if holdout else None,
         "scope": "best among evaluated candidates under these assumptions; no global optimum claim",
     }
