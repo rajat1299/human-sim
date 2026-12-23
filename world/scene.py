@@ -395,60 +395,107 @@ def _clip(polygon, height):
     return out
 
 
-def contact_points(upper, lowers):
-    """Where `upper`'s flat underside lies on `lowers`, as (x, z) points.
-
-    `upper` and `lowers` are (world vertices, triangles). None when `upper` has no flat
-    underside, so this cannot tell what it stands on.
-    """
-    vertices, triangles = upper
-    base = vertices[:, 1].min()
-    low, high = base - SUPPORT_TOLERANCE, base + SUPPORT_TOLERANCE
-    feet = []
-    for tri in vertices[triangles]:
-        if (tri[:, 1] <= high).all():
-            u, v = (tri[1] - tri[0])[[0, 2]], (tri[2] - tri[0])[[0, 2]]
-            turn = u[0] * v[1] - u[1] * v[0]
-            if abs(turn) > 1e-10:
-                feet.append(tri if turn > 0 else tri[::-1])
-    if not feet:
+def _centroid(vertices, triangles):
+    """Volume centroid, or None unless the surfaces are closed and wound outward."""
+    if not g.is_closed(triangles):
         return None
+    tri = vertices[triangles] - vertices[0]
+    six_volumes = np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))
+    if six_volumes.sum() <= 1e-12:
+        return None
+    return vertices[0] + six_volumes @ tri.sum(1) / (4 * six_volumes.sum())
+
+
+def _overlaps(feet, lowers, low, high):
+    """(x, z) corners of the areas where an upward face of `lowers`, at a height between
+    `low` and `high`, lies under one of the triangles `feet`. None when a surface there
+    is open or inside out, so which way it faces is not known.
+    """
+    flat = []
+    for tri in feet:
+        u, v = (tri[1] - tri[0])[[0, 2]], (tri[2] - tri[0])[[0, 2]]
+        turn = u[0] * v[1] - u[1] * v[0]
+        if abs(turn) > 1e-10:
+            flat.append(tri if turn > 0 else tri[::-1])
+    if not flat:
+        return []
+    reach = np.concatenate(flat)[:, [0, 2]]
     points = []
-    for lower_vertices, lower_triangles in lowers:
-        tops = lower_vertices[lower_triangles]
+    for vertices, triangles in lowers:
+        tops = vertices[triangles]
         lows, highs = tops.min(1), tops.max(1)
         near = ((lows[:, 1] <= high) & (highs[:, 1] >= low)
-                & (lows[:, [0, 2]] <= vertices[:, [0, 2]].max(0)).all(1)
-                & (highs[:, [0, 2]] >= vertices[:, [0, 2]].min(0)).all(1))
-        for top in tops[near]:
-            for foot in feet:
+                & (lows[:, [0, 2]] <= reach.max(0)).all(1)
+                & (highs[:, [0, 2]] >= reach.min(0)).all(1))
+        normals = np.cross(tops[:, 1] - tops[:, 0], tops[:, 2] - tops[:, 0])
+        rise = normals[:, 1] / np.maximum(np.linalg.norm(normals, axis=1), 1e-300)
+        near &= np.abs(rise) > 0.1  # walls and side faces hold nothing up
+        if not near.any():
+            continue
+        if _centroid(vertices, triangles) is None:
+            return None
+        for top in tops[near & (rise > 0)]:
+            for foot in flat:
                 polygon = list(top)
                 for start, end in zip(foot, np.roll(foot, -1, 0)):
                     ex, ez = (end - start)[[0, 2]]
                     polygon = _clip(polygon, lambda p: ex * (p[2] - start[2]) - ez * (p[0] - start[0]))
                 polygon = _clip(polygon, lambda p: p[1] - low)
                 polygon = _clip(polygon, lambda p: high - p[1])
-                points += [p[[0, 2]] for p in polygon]
+                if len(polygon) > 2:
+                    x, z = np.array(polygon)[:, [0, 2]].T
+                    if abs(x @ np.roll(z, -1) - z @ np.roll(x, -1)) > 2e-10:  # not just an edge
+                        points += list(np.stack([x, z], 1))
     return points
 
 
-def stands(upper, lowers):
-    """Is the middle of `upper` over the region where its underside is in contact?
+def contact_points(upper, lowers):
+    """Where `upper`'s flat underside lies on top of `lowers`, as (x, z) points.
 
-    Contacts from every support count together. None when it cannot be told.
+    `upper` and `lowers` are (world vertices, triangles). None when this cannot tell.
+    """
+    vertices, triangles = upper
+    base = vertices[:, 1].min()
+    faces = vertices[triangles]
+    feet = faces[(faces[:, :, 1] <= base + SUPPORT_TOLERANCE).all(1)]
+    spread = np.cross(feet[:, 1] - feet[:, 0], feet[:, 2] - feet[:, 0])[:, 1]
+    if not (np.abs(spread) > 1e-10).any():
+        return None  # no flat underside
+    return _overlaps(feet, lowers, base - SUPPORT_TOLERANCE, base + SUPPORT_TOLERANCE)
+
+
+def _surrounded(centre, points):
+    """Is `centre` inside the convex hull: seen from it, no gap wider than half a turn?"""
+    away = np.array(points) - centre
+    if np.linalg.norm(away, axis=1).min() < 1e-6:
+        return True
+    angles = np.sort(np.arctan2(away[:, 1], away[:, 0]))
+    return bool(np.diff(angles, append=angles[0] + 2 * np.pi).max() <= np.pi + 1e-6)
+
+
+def stands(upper, lowers):
+    """Does `upper` rest steadily on `lowers`? True or False only where that is provable.
+
+    Contacts from every support count together. The weight is taken at the volume
+    centroid (uniform density) and at the middle of the bounding box; they must agree.
+    False also needs that nothing higher up could be holding it, as a rim or hook would.
     """
     points = contact_points(upper, lowers)
     if points is None:
         return None
-    if not points:
-        return False
-    vertices = upper[0]
-    away = np.array(points) - (vertices.min(0) + vertices.max(0))[[0, 2]] / 2
-    if np.linalg.norm(away, axis=1).min() < 1e-6:
+    vertices, triangles = upper
+    low, high = vertices.min(0), vertices.max(0)
+    centroid = _centroid(vertices, triangles)
+    answers = {False}
+    if points:
+        if centroid is None:
+            return None
+        answers = {_surrounded(c[[0, 2]], points) for c in (centroid, (low + high) / 2)}
+    if answers == {True}:
         return True
-    # inside the points' convex hull: seen from the middle, no gap wider than half a turn
-    angles = np.sort(np.arctan2(away[:, 1], away[:, 0]))
-    return bool(np.diff(angles, append=angles[0] + 2 * np.pi).max() <= np.pi + 1e-6)
+    higher = _overlaps(vertices[triangles], lowers, low[1] + SUPPORT_TOLERANCE,
+                       high[1] - SUPPORT_TOLERANCE)
+    return False if answers == {False} and higher == [] else None
 
 
 def validate(cs, q=None, sweeps=True):
@@ -536,7 +583,7 @@ def validate(cs, q=None, sweeps=True):
             continue  # already reported: nothing holds it
         steady = stands(shapes[node.id], [shapes[n] for n in sorted(under)])
         if steady is None:
-            unknowns.append(f"{node.id}: no flat underside, cannot tell whether it is steady")
+            unknowns.append(f"{node.id}: cannot prove whether it is steady")
         elif not steady:
             # an element that was never converted might be what holds it
             (unknowns if cs.missing_elements else failures).append(

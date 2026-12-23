@@ -17,6 +17,7 @@ from .scene import (
     contact_points,
     contacts,
     meshes,
+    stands,
     subtree,
     validate,
     world_transforms,
@@ -89,15 +90,27 @@ def _compare(expected, actual):
 
 
 def _holding(cs):
-    """What holds what: ("touches", a, b) for any contact, and ("on", a, b) when a's
-    flat underside lies on b."""
+    """(what holds what, nodes whose steadiness cannot be proven, neighbours by node).
+
+    The first holds ("touches", a, b) for any contact, ("on", a, b) when a's flat
+    underside lies on b, and ("is", a, "steady") when a is proven to rest steadily.
+    """
     surfaces = meshes(cs)
-    out = set()
+    out, near = set(), {}
     for a, b in contacts(cs):
         out.add(("touches", a, b))
+        near.setdefault(a, set()).add(b)
+        near.setdefault(b, set()).add(a)
         out |= {("on", u, v) for u, v in ((a, b), (b, a))
                 if contact_points(surfaces[u], [surfaces[v]])}
-    return out
+    unsure = set()
+    for node_id, others in near.items():
+        steady = stands(surfaces[node_id], [surfaces[n] for n in sorted(others)])
+        if steady:
+            out.add(("is", node_id, "steady"))
+        elif steady is None:
+            unsure.add(node_id)
+    return out, unsure, near
 
 
 # facts that change geometry or motion; masses and friction do not affect these checks
@@ -113,10 +126,17 @@ def _constraints(base, candidate, kitchen):
                       detail="; ".join(f"{c.name}: {c.detail}" for c in problems) or "ok")]
     if kitchen:
         out += builders.kitchen_constraints(candidate)
-    before, after = _holding(base), _holding(candidate)
+    (before, _, near), (after, unsure, _) = _holding(base), _holding(candidate)
     lost = sorted(f"{a} {how} {b}" for how, a, b in before - after)
-    out.append(Constraint(name="support_contacts", status="unknown" if lost else "pass",
-                          detail=f"no longer true: {'; '.join(lost)}" if lost else "ok"))
+    changed = _changed_nodes(base, candidate)
+    problems = [f"no longer true: {'; '.join(lost)}"] if lost else []
+    # only things that rest, or that say nothing about what holds them, need this proof
+    loose = {n.id for n in candidate.scene.nodes if "structural" not in n.roles
+             and ("rests" in n.roles or not n.dependencies)}
+    problems += [f"cannot prove {n} is still steady" for n in sorted(unsure & loose)
+                 if changed & {n, *near.get(n, ())}]
+    out.append(Constraint(name="support_contacts", status="unknown" if problems else "pass",
+                          detail="; ".join(problems) or "ok"))
     facts = sorted(f"{u.node}.{u.fact}" for u in candidate.unresolved)
     blocking = any(u.fact.rpartition(".")[2].startswith(BLOCKING_FACTS)
                    for u in candidate.unresolved)
