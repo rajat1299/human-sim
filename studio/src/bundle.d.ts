@@ -347,4 +347,5 @@ export interface Comparison {
   record?: {
     [k: string]: JsonValue;
   } | null;
+  unavailable?: string | null;
 }

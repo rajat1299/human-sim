@@ -376,7 +376,10 @@ def test_a_design_file_reaches_the_report_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize("text", ['{"result": 1}', "[1]", '{"decision": "abstain", "candidates": [NaN]}',
-                                  '{"decision": "abstain", "candidates": [1e400]}', "{"])
+                                  '{"decision": "abstain", "candidates": [1e400]}', "{",
+                                  '{"decision": "abstain", "candidates": [1e-400]}',
+                                  '{"decision": "abstain", "candidates": [9007199254740993]}',
+                                  '{"decision": "abstain", "candidates": [], "decision": "recommend"}'])
 def test_the_command_line_explains_a_wrong_design_file(tmp_path, text):
     (tmp_path / "wrong.json").write_text(text)
     done = subprocess.run([sys.executable, "-m", "reports", "json", "--design", str(tmp_path / "wrong.json")],

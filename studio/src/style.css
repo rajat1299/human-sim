@@ -68,6 +68,14 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .skip:focus { left: 8px; top: 8px; background: var(--panel); padding: 6px; z-index: 10; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* Long records scroll on screen and print in full. */
-@media screen { #records-body { max-height: 70vh; overflow: auto; } }
-dl.record { margin: 0; overflow-wrap: anywhere; }
-dl.record dl.record { border-left: 1px solid #cbd5e1; padding-left: 8px; }
+@media screen {
+  #records-body { max-height: 70vh; overflow: auto; }
+  #records-body .banner { position: sticky; top: 0; }
+  dl.long { max-height: 14em; overflow: auto; }
+}
+/* Records nest ten deep: a name that opens a group takes its own line, so values keep their width. */
+dl.record { margin: 0; grid-template-columns: fit-content(40%) minmax(0, 1fr); }
+dl.record > dt { overflow-wrap: anywhere; }
+dl.record > dt:has(+ dd > dl) { grid-column: 1 / -1; }
+dl.record > dd:has(> dl) { grid-column: 1 / -1; border-left: 1px solid #cbd5e1; padding-left: 8px; }
+.record .leaf { white-space: pre-wrap; }

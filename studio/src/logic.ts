@@ -36,6 +36,18 @@ export function formatNumber(value: number, places?: number): string {
   return value !== 0 && Number(value.toFixed(places)) === 0 ? String(Number(value.toPrecision(2))) : value.toFixed(places);
 }
 
+/** Control, direction and zero-width characters written out, so they cannot reorder or hide text. */
+export function visible(text: string): string {
+  return text.replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+}
+
+/** A record's string. Quoted when it would otherwise read as a number, null or nothing. */
+export function shownText(text: string): string {
+  let other = text === "" || text !== text.trim();
+  try { JSON.parse(text); other = true; } catch { /* ordinary words */ }
+  return visible(other ? JSON.stringify(text) : text);
+}
+
 export function formatValue(value: number | null | undefined, unit: string | null | undefined): string {
   if (value === null || value === undefined) return "—";
   if (unit === "m") return `${formatNumber(value * 1000, 2)} mm`;

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { formatValue } from "../../studio/src/logic";
+import { formatValue, shownText } from "../../studio/src/logic";
 import { ANALYTIC, INVENTED, MOTION, SERVICE } from "./playwright.config";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -234,6 +234,17 @@ test.describe("kitchen diagnostic from the engine", () => {
     await expect(page.locator("#changes")).not.toContainText("first changed");
   });
 
+  test("shows each paired analysis record when the design branch supplies one", async ({ page }) => {
+    const bundle = await page.evaluate(() => JSON.parse(document.getElementById("bundle-data")!.textContent!));
+    const recorded = bundle.comparisons.filter((c: any) => c.record);
+    test.skip(!recorded.length, "studies.analysis is on the design branch");
+    for (const c of recorded) {
+      await expect(page.locator(`#record-${c.candidate}`)).toContainText(c.record.verdict);
+      await expect(page.locator(`#record-${c.candidate}`)).toContainText(c.record.interval_note);
+    }
+    await expect(page.locator("#records")).toContainText("PAIRED ANALYSIS");
+  });
+
   test("shows what blocks sight and that the engine verified the run", async ({ page }) => {
     await design(page, "Shelf 150 mm lower, with screen");
     await expect(page.locator("#view3d")).toContainText("hits screen");
@@ -423,8 +434,18 @@ test.describe("invented test data", () => {
       if (value === null || typeof value !== "object") return [value === "" ? '""' : String(value)];
       const entries = Object.entries(value);
       if (!entries.length) return [Array.isArray(value) ? "[]" : "{}"];
-      return entries.flatMap(([name, item]) => [name, ...walk(item)]);
+      return entries.flatMap(([name, item]) => [Array.isArray(value) ? `[${name}]` : name, ...walk(item)]);
     };
+    // Present is not enough: each value must be drawn inside the panel with room to read it.
+    const unreadable = (shown: typeof page) => shown.locator("#records-body").evaluate((panel) => {
+      const edge = panel.getBoundingClientRect();
+      return [...panel.querySelectorAll<HTMLElement>(".leaf")].filter((leaf) => {
+        const box = leaf.getBoundingClientRect();
+        const style = getComputedStyle(leaf);
+        return !box.height || style.visibility !== "visible" || box.left < edge.left - 1 || box.right > edge.right + 1
+          || leaf.parentElement!.getBoundingClientRect().width < 60;
+      }).length;
+    });
     const check = async (shown: typeof page) => {
       for (const [selector, record] of wanted) {
         await expect(shown.locator(selector)).toBeVisible();
@@ -441,6 +462,12 @@ test.describe("invented test data", () => {
     const offline = await page.context().newPage();
     await offline.goto(pathToFileURL(report).href);
     await check(offline);
+    for (const width of [1440, 420]) {
+      await offline.setViewportSize({ width, height: 900 });
+      expect(await unreadable(offline), `at ${width} px`).toBe(0);
+    }
+    await offline.emulateMedia({ media: "print" });
+    expect(await unreadable(offline), "in print").toBe(0);
   });
 
   test("keeps validated and provisional results apart and filters by cell", async ({ page }) => {
@@ -543,6 +570,13 @@ test.describe("invented test data", () => {
     await page.setViewportSize({ width: 420, height: 900 });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(420);
   });
+});
+
+test("writes out characters that could reorder or hide record text", () => {
+  expect(shownText("05\u202e.0")).toBe("05\\u{202e}.0");
+  expect(shownText("0.5")).toBe('"0.5"');
+  expect(shownText("null")).toBe('"null"');
+  expect(shownText("plain words")).toBe("plain words");
 });
 
 test("never shows a nonzero measurement as zero", () => {

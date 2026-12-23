@@ -1,6 +1,6 @@
 import type { Attempt, Bundle, Check, Design1 as Design, Experiment, Trial } from "./bundle";
 import {
-  BADGE, REASONS, STATUSES, changedChecks, findTrial, formatNumber, formatValue, measuresOf, nearestIndex,
+  BADGE, REASONS, STATUSES, changedChecks, findTrial, formatNumber, formatValue, measuresOf, shownText, visible, nearestIndex,
   ordered, pairings, staleDesigns, statusFor, unpaired, unrunDesigns, unusable, violations,
   type Pairing, type Shown,
 } from "./logic";
@@ -709,26 +709,38 @@ function renderExports(): void {
 }
 
 /** A design record under its own field names, every value shown: nothing is picked, reworded or summed up. */
-function fields(value: unknown): HTMLElement {
+function fields(value: unknown, name = ""): HTMLElement {
   const leaf = (text: string) => h("span", { className: "leaf" }, text);
   if (typeof value === "number") return leaf(formatNumber(value));
-  if (value === null || typeof value !== "object") return leaf(value === "" ? '""' : String(value));
+  if (typeof value === "string") return leaf(shownText(value));
+  if (value === null || typeof value !== "object") return leaf(String(value));
+  const list = Array.isArray(value);
   const entries = Object.entries(value);
-  if (!entries.length) return leaf(Array.isArray(value) ? "[]" : "{}");
-  return h("dl", { className: "record" }, entries.flatMap(([name, item]) => [h("dt", {}, name), h("dd", {}, fields(item))]));
+  if (!entries.length) return leaf(list ? "[]" : "{}");
+  const shown = h("dl", { className: "record" }, entries.flatMap(([key, item]) =>
+    [h("dt", {}, list ? `[${key}]` : visible(key)), h("dd", {}, fields(item, key))]));
+  // Long lists of trial identifiers scroll in place, so the verdict after them stays in reach.
+  if (entries.length > 20 && ["trials", "paired_outcomes", "evidence"].includes(name)) {
+    shown.classList.add("long");
+    shown.tabIndex = 0;
+    shown.setAttribute("aria-label", `${name}, ${entries.length} items`);
+    shown.setAttribute("role", "group");
+  }
+  return shown;
 }
 
 function renderRecords(): void {
-  const paired = (bundle.comparisons ?? []).filter((c) => c.record);
-  if (!paired.length && !bundle.search) return;
+  const comparisons = (bundle.comparisons ?? []).filter((c) => c.record || c.unavailable);
+  if (!comparisons.length && !bundle.search) return;
   $("records").hidden = false;
   const note = (text: string) => h("p", { className: "banner", role: "note" }, text);
   fill("records-body",
-    h("p", { className: "muted" }, "Field names and values are the record's own. The studio adds no units, wording or summary."),
-    paired.length ? note(bundle.run.verified
-      ? "PAIRED ANALYSIS · Computed by studies.analysis from the stored rows of this run."
-      : "PAIRED ANALYSIS · Claimed by this run, not confirmed.") : null,
-    paired.map((c) => h("section", { id: `record-${c.candidate}` }, h("h3", {}, `${c.baseline} → ${c.candidate}`), fields(c.record))),
+    h("p", { className: "muted" }, "Field names and values are the record's own; [0], [1] number the items of a list. The studio adds no units or summary."),
+    comparisons.map((c) => h("section", { id: `record-${c.candidate}` }, h("h3", {}, `${c.baseline} → ${c.candidate}`),
+      c.record ? [note(bundle.run.verified
+        ? "PAIRED ANALYSIS · Computed by studies.analysis from the stored rows of this run."
+        : "PAIRED ANALYSIS · Claimed by this run, not confirmed."), fields(c.record)]
+        : note(`PAIRED ANALYSIS · Not available: ${visible(c.unavailable!)}`))),
     bundle.search ? h("section", { id: "record-search" }, h("h3", {}, "Design search"),
       note("FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
       fields(bundle.search)) : null);

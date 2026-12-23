@@ -144,10 +144,10 @@ def _comparisons(result):
         return [{"baseline": base, "candidate": d, "recommendation": f"Not comparable: {error}."}
                 for d in designs[1:]]
     reason = optimize(result)["optimization"]["reason"]
-    paired = _paired_analysis(result, designs)
+    paired, unavailable = _paired_analysis(result)
     return [{
         "baseline": base, "candidate": design,
-        "record": paired.get(design),
+        "record": paired.get(design), "unavailable": unavailable,
         "recommendation": f"No recommendation: the optimizer abstains ({reason}).",
         "stats": [{
             "label": f"Conservative change in verified feasible fraction, {end} bound "
@@ -159,17 +159,17 @@ def _comparisons(result):
     } for design in designs[1:]]
 
 
-def _paired_analysis(result, designs):
-    """{design: studies.analysis.compare(first design, design)}, where that package is installed."""
+def _paired_analysis(result):
+    """({design: studies.analysis.compare(first design, design)}, why there is none)."""
     try:
         from studies.analysis import compare, ledgers_from_run
     except ImportError:  # the design branch is not merged
-        return {}
+        return {}, None
     try:
         base, *others = ledgers_from_run(result).values()
-        return {other.design: compare(base, other) for other in others}
+        return {other.design: compare(base, other) for other in others}, None
     except ValueError as error:  # say why, in its own words
-        return {d: {"paired_analysis_not_available": str(error)} for d in designs[1:]}
+        return {}, str(error)
 
 
 # --- Fixed-stance diagnostic -------------------------------------------------

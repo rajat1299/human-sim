@@ -20,9 +20,23 @@ from .serve import server
 
 def _finite(text):
     value = float(text)
-    if not math.isfinite(value):  # it would reach the page as null
-        raise ValueError(f"{text} is not a finite number")
+    mantissa = text.lower().split("e")[0]
+    if not math.isfinite(value) or (value == 0 and mantissa.strip("-0.")):  # null or zero on the page
+        raise ValueError(f"{text} is not a number the page can show")
     return value
+
+
+def _exact(text):
+    if abs(int(text)) >= 2 ** 53:  # the page would round it
+        raise ValueError(f"{text} is too large to show exactly")
+    return int(text)
+
+
+def _once(pairs):
+    found = dict(pairs)
+    if len(found) != len(pairs):  # the last would silently win
+        raise ValueError("a name appears twice in one object")
+    return found
 
 
 def main(argv=None):
@@ -54,7 +68,8 @@ def main(argv=None):
             if bundle.search:
                 print("--design replaces the search record already in the bundle", file=sys.stderr)
             try:
-                record = json.loads(args.design.read_bytes(), parse_float=_finite, parse_constant=_finite)
+                record = json.loads(args.design.read_bytes(), parse_float=_finite,
+                                    parse_constant=_finite, parse_int=_exact, object_pairs_hook=_once)
                 if not (isinstance(record, dict) and {"decision", "candidates"} <= record.keys()):
                     raise ValueError("it has no decision and candidates")
                 bundle = Bundle.model_validate_json(json.dumps(

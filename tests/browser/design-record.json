@@ -18,7 +18,9 @@
     "comparison": {"verdict": "regression", "publishable": true,
                    "change": {"lower": -0.0000001, "upper": 0.9999999, "lost": 0.0003333333333333333, "possibly_lost": 0},
                    "interval_note": "not demographic confidence and not solver uncertainty"},
-    "confirmations": {"load": {"verdict": "unresolved", "change": {"lower": -0.5, "possibly_lost": 0.000001}}},
+    "confirmations": {"load": {"verdict": "unresolved", "change": {"lower": -0.5, "possibly_lost": 0.000001},
+      "groups": {"cell/policy=[\"seated\", \"kitchen-retrieve-fill-serve\", \"seated\"]": {"lower": -0.75, "possibly_lost": 0.3333333333333333}},
+      "transitions": {"pass": {"unknown": {"trials": [{"participant": "identity-9082-0", "task": "kitchen-retrieve-fill-serve"}]}}}}},
     "note with an empty value": "", "evidence": []
   }]
 }

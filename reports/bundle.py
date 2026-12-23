@@ -200,6 +200,7 @@ class Comparison(Record):
     stats: tuple[Stat, ...] = ()
     # studies.analysis.compare's own result, whole and unchanged
     record: dict[str, JsonValue] | None = None
+    unavailable: str | None = None  # why studies.analysis gave no record
 
 
 class Run(Record):
