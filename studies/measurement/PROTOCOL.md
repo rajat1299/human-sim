@@ -120,7 +120,11 @@ Predictions from the four models (`height_only`, `linked_arm`, `gnm_geometry`,
   (`not_eligible_split_reused`). Predict with every model before the first run, and do not make a dry run without predictions. A withdrawal
   therefore ends eligibility for that registration, even when it was not selective: the tool
   cannot tell. A run repeated with the same data and predictions, with no different run before it, keeps
-  its statuses. All of this holds for one ledger: **a second ledger for the same registration
-  is not detected** and would report a first look. Use one ledger per registration and keep it
-  in append-only storage.
+  its statuses.
+- **No metric is `eligible` at present** (`not_eligible_ledger_not_vouched`). The points above
+  hold for one ledger only, and a second or emptied ledger reads as a first look. Before any
+  metric can be eligible, something outside the tool must vouch that the ledger is the only
+  one ever used for the registration and has lost nothing. Nothing does that yet, and no way
+  to do it is built. Until then, still use one ledger per registration and keep it in
+  append-only storage.
 - Explaining the listed mismatches is a human task. The tool only finds them.

@@ -7,17 +7,22 @@ fixed" in `claude-verification.md`.
 | --- | --- | --- |
 | Replaying a patch's reverse edits as deltas gave a wrong scene marked accepted | `world.export_patch` has no default for `edit_semantics`, so every caller states it | a caller that states `delta_from_base` for absolute values is still obeyed |
 | A standalone `Outcome` accepted another design's evidence | a witness, certificate or check reference must equal `outcome_reference` over the outcome's own trial and every other field | a producer that computes a new reference over borrowed work passes; an outcome that cites nothing (no pass or fail can) is not checked |
-| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, after a trial id is imported again with other content, and after any earlier run on other data or predictions | **a second or emptied ledger is not detected** and reads as a first look (below) |
+| Re-running or deleting could turn a metric `eligible` | the status is withheld after any deletion, after a trial id is imported again with other content, after any earlier run on other data or predictions, and for now always, because nothing vouches for the ledger (below) | until that is filled, the finer rules only choose which reason is shown |
 | A file missing a whole policy showed as complete | bundles list the policies asked for; a missing one counts, and a file that lists none is "not checked" | a file that attaches no run experiment and lists too few policies is believed; missing designs or bodies are not looked for |
 
-## Open: a second ledger
+## Closed by abstaining: a second ledger
 
-Registering the same study into a new ledger and importing the same exports gives run 1 with no
-warning, so a metric can be `eligible` after someone has already seen the locked results. The
-tool has nothing outside the ledger to compare with. Each report now says it assumes this is the
-only ledger. The alternative is that no metric is ever `eligible` until something outside the
-tool vouches for the ledger. That was not chosen here: the fault listed re-runs and deletions,
-and an unreachable status would end the gate altogether.
+A new or emptied ledger still reads as a first look, and the tool has nothing outside the ledger
+to compare with. So no measured metric is `eligible`: an otherwise passing one is
+`not_eligible_ledger_not_vouched`, and the report says `"ledger_vouched": false`.
+
+This is the coordinator's call of 23 December 2026, not Rajat's, and it is easy to reverse
+(`LEDGER_VOUCHED` in `studies/measurement/evaluate.py`). No measured data exists yet, so no
+result is lost.
+
+**Unfilled requirement.** Before a metric can be `eligible`, something outside the tool must
+vouch that the ledger is the only one ever used for the registration and has lost nothing. No
+mechanism for that is built or designed here.
 
 ## Review
 
@@ -42,6 +47,7 @@ A second round on `f6155b4` found nothing serious and three points that stay ope
   longer validates, so old run bundles must be recreated (they already had to be, since the
   code digest changed).
 - One withdrawal ends eligibility for that registration, even when it was not selective.
+- No measured metric is `eligible` until the ledger is vouched for (above).
 - A run without predictions counts as a look at the locked split.
 - Repeating a run with the same data and predictions keeps its statuses if no different run
   came before it.
