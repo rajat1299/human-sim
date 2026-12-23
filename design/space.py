@@ -1,0 +1,99 @@
+"""Editable variables, locked elements and intervention cost.
+
+The scene compiler (world/) is expected to supply the variables, their dependency
+ids and the constraint check. Numeric values are deltas from base in metres on the
+manufacturing increment; string values replace `original`.
+"""
+
+from math import prod
+
+from pydantic import NonNegativeFloat, model_validator
+
+from contracts.inputs import Name, Names, Record, unique
+
+Edits = tuple[tuple[Name, float | Name], ...]
+
+
+def increments(low, high, step):
+    """Allowed deltas in [low, high] on a manufacturing increment, always including 0."""
+    if not (step > 0 and low <= 0 <= high):
+        raise ValueError("need step > 0 and low <= 0 <= high")
+    values = (round(k * step, 9) for k in range(-int(-low / step + 1e-9), int(high / step + 1e-9) + 1))
+    return tuple(values)
+
+
+class Variable(Record):
+    name: Name
+    element: Name  # source element id, for issue locations
+    values: tuple[float | Name, ...] = ()
+    original: Name | None = None  # current value of a categorical variable
+    impacted: Names = ()  # dependent element ids from the scene graph
+    locked: bool = False  # structural or otherwise untouchable
+
+    @model_validator(mode="after")
+    def consistent(self):
+        unique(self.values)
+        if len({isinstance(v, str) for v in self.values}) > 1:
+            raise ValueError("a variable is numeric or categorical, not both")
+        if self.values and isinstance(self.values[0], str) and self.original is None:
+            raise ValueError("categorical variable needs its original value")
+        if self.locked and self.values:
+            raise ValueError("locked variable cannot take values")
+        return self
+
+    @property
+    def noop(self):
+        return self.original if self.original is not None else 0.0
+
+    @property
+    def choices(self):
+        return (self.noop, *(v for v in self.values if v != self.noop))
+
+
+class CostModel(Record):
+    currency: Name
+    rates: tuple[tuple[Name, NonNegativeFloat, NonNegativeFloat], ...]  # name, fixed, per metre
+    budget: NonNegativeFloat | None = None
+
+    def cost(self, edits):
+        """None when any edit has no rate. A missing price is never zero."""
+        rates = {name: (fixed, per) for name, fixed, per in self.rates}
+        if any(name not in rates for name, _ in edits):
+            return None
+        return sum(rates[n][0] + rates[n][1] * (0 if isinstance(v, str) else abs(v)) for n, v in edits)
+
+
+class DesignSpace(Record):
+    variables: tuple[Variable, ...]
+
+    @model_validator(mode="after")
+    def names(self):
+        unique(v.name for v in self.variables)
+        return self
+
+    @property
+    def by_name(self):
+        return {v.name: v for v in self.variables}
+
+    @property
+    def searchable(self):
+        return [v for v in self.variables if not v.locked and len(v.choices) > 1]
+
+    @property
+    def size(self):
+        return prod(len(v.choices) for v in self.searchable)
+
+    def edits(self, assignment):
+        """Canonical edit tuple: sorted, no-ops removed."""
+        out = []
+        for name, value in sorted(assignment.items()):
+            variable = self.by_name.get(name)
+            if variable and variable.locked:
+                raise ValueError(f"{name} is locked")
+            if value != (variable.noop if variable else 0.0):
+                out.append((name, value))
+        return tuple(out)
+
+
+def design_id(edits):
+    return ";".join(f"{n}={v if isinstance(v, str) else format(v, '+g')}" for n, v in edits) or "base"
