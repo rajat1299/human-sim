@@ -1,5 +1,5 @@
 {
-  "schema": "human-sim.task.v1",
+  "schema": "human-sim.task-spec.v1",
   "id": "shared-aisle-pass-and-deliver",
   "actors": [{"id": "a"}, {"id": "b"}],
   "initial": ["a.at_north_end", "b.at_south_end", "parcel.on_north_shelf"],

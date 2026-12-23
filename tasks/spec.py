@@ -1,6 +1,6 @@
-"""Task-side records. The experiment input is Codex's contracts.Experiment; these
-cover what it cannot say yet (actors, alternatives, deadlines, recovery) plus the
-compiled graph. Local to tasks/ until Codex adds shared records."""
+"""Task-side records. TaskSpec is what an author writes beyond contracts.Experiment
+(actors, alternatives, deadlines, recovery). CompiledTask carries the per-step
+predicates that the shared contracts.Task record has no fields for yet."""
 
 import hashlib
 from typing import Literal
@@ -17,7 +17,7 @@ class SceneObject(Record):
     station: Name | None = None  # where the item being served must be, e.g. faucet -> basin
 
 
-class Scene(Record):
+class SceneInventory(Record):
     """What the task compiler needs from a scene: ids, semantic roles, parameter names."""
 
     schema_id: Literal["human-sim.scene-inventory.v1"] = Field(alias="schema")
@@ -47,7 +47,7 @@ class Step(Record):
 
 
 class TaskSpec(Record):
-    schema_id: Literal["human-sim.task.v1"] = Field(alias="schema")
+    schema_id: Literal["human-sim.task-spec.v1"] = Field(alias="schema")
     id: Name
     actors: tuple[Actor, ...] = Field(default=(Actor(id="actor"),), min_length=1)
     initial: Names

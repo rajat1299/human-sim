@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from contracts import Experiment
+from contracts import Experiment, Task
 from studies.scenarios.load import ScenarioError, load
 
 ROOT = Path(__file__).parents[3]
@@ -50,6 +50,22 @@ def test_unreadable_input_raises_scenario_error(tmp_path, text):
 
 def test_workstation_is_a_valid_experiment_for_codex():
     Experiment.model_validate_json(WORKSTATION.read_text())
+
+
+@pytest.mark.parametrize("path", [KITCHEN, WORKSTATION, AISLE])
+def test_scenarios_export_the_shared_task_record(path):
+    scenario = load(path)
+    record = scenario.task_record()  # contracts.Task validates the graph itself
+    assert set(record.predecessors) == {s.id for s in scenario.task.steps}
+    assert record.timeout_s == (60.0 if path == AISLE else 300)
+    assert record.tolerances["cup_tilt_max_rad"] > 0 and "task_timeout_s" not in record.tolerances
+
+
+def test_the_shared_task_record_has_no_per_step_actions_yet():
+    """Schema request to Codex: a planner needs op, actor, preconditions, effects, contacts."""
+    data = load(AISLE).task_record().model_dump(mode="json", by_alias=True)
+    with pytest.raises(ValidationError, match="steps\n.*Extra inputs"):
+        Task.model_validate_json(json.dumps({**data, "steps": []}))
 
 
 @pytest.mark.parametrize("field, value", [

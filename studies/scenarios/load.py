@@ -17,7 +17,7 @@ from pydantic import Field
 
 from contracts import Experiment
 from contracts.inputs import Record
-from tasks import CompiledTask, Scene, TaskError, TaskSpec, compile_task
+from tasks import CompiledTask, SceneInventory, TaskError, TaskSpec, compile_task, to_record
 from tasks.ops import INVARIANTS
 
 HERE = Path(__file__).parent
@@ -52,9 +52,23 @@ class Registry(Record):
 @dataclass(frozen=True)
 class Scenario:
     spec: Experiment | TaskSpec
-    scene: Scene | None
+    scene: SceneInventory | None
     task: CompiledTask | None  # None when the scene itself is missing
     requirements: dict  # key -> {"status", "ref", "note"}
+    tolerances: dict  # name_unit -> value, from the registry
+
+    def task_record(self):
+        """The shared contracts.Task. Tolerances and a missing deadline are provisional."""
+        if self.task is None or "task_timeout_s" not in self.tolerances:
+            raise ScenarioError(f"{self.spec.id}: needs a compiled task and task tolerances")
+        values = dict(self.tolerances)
+        timeout = values.pop("task_timeout_s")
+        search = getattr(self.spec, "search", None)
+        try:
+            return to_record(self.task, tolerances=values, timeout_s=timeout,
+                             scoring=search.primary if search else "all_goals")
+        except TaskError as error:
+            raise ScenarioError(f"{self.spec.id}: {error}") from None
 
     @property
     def status(self):
@@ -85,7 +99,7 @@ def load(path, registry=REGISTRY) -> Scenario:
     text = Path(path).read_text()
     try:
         schema = json.loads(text)["schema"]
-        kind = {"human-sim.experiment.v1": Experiment, "human-sim.task.v1": TaskSpec}[schema]
+        kind = {"human-sim.experiment.v1": Experiment, "human-sim.task-spec.v1": TaskSpec}[schema]
     except (json.JSONDecodeError, KeyError, TypeError):
         raise ScenarioError(f"{path}: not a JSON object with a supported schema") from None
     spec = kind.model_validate_json(text)
@@ -116,7 +130,7 @@ def load(path, registry=REGISTRY) -> Scenario:
 
     scene = task = None
     if file := entry(scene_ref).scene:
-        scene = Scene.model_validate_json((registry.parent / file).read_text())
+        scene = SceneInventory.model_validate_json((registry.parent / file).read_text())
         if experiment:
             bounds = entry(mapping.get("edit_bounds")).data
             _validate(experiment, scene, bounds)
@@ -131,7 +145,9 @@ def load(path, registry=REGISTRY) -> Scenario:
             task = compile_task(spec, scene)
         except TaskError as error:
             raise ScenarioError(f"{spec.id}: {error}") from None
-    return Scenario(spec, scene, task, requirements)
+    tolerances = {name: item["value"]
+                  for name, item in entry(mapping.get("task_tolerances")).data.items()}
+    return Scenario(spec, scene, task, requirements, tolerances)
 
 
 def _validate(experiment, scene, bounds):

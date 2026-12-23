@@ -10,11 +10,11 @@ import re
 from fnmatch import fnmatchcase
 from graphlib import TopologicalSorter
 
-from contracts import Experiment
+from contracts import Experiment, Scene
 from contracts.inputs import graph, unique
 
 from .ops import INVARIANTS, OPS
-from .spec import CompiledStep, CompiledTask, Scene, Step, TaskSpec
+from .spec import CompiledStep, CompiledTask, SceneInventory, Step, TaskSpec
 
 # letters, digits, _ - $ (IFC GlobalIds use $). No dot: it splits subject from predicate.
 ID = re.compile(r"[A-Za-z0-9_$-]+")
@@ -34,12 +34,16 @@ class TaskError(ValueError):
 def from_experiment(experiment: Experiment) -> TaskSpec:
     """One actor, the authored actions. Policies share this graph."""
     return TaskSpec(
-        schema="human-sim.task.v1", id=experiment.id, initial=experiment.initial,
+        schema="human-sim.task-spec.v1", id=experiment.id, initial=experiment.initial,
         goals=experiment.goals, invariants=experiment.invariants,
         steps=tuple(Step(**a.model_dump()) for a in experiment.actions))
 
 
-def compile_task(spec: TaskSpec | Experiment, scene: Scene) -> CompiledTask:
+def compile_task(spec: TaskSpec | Experiment, scene: SceneInventory | Scene) -> CompiledTask:
+    """`scene` may also be a contracts.Scene, read through tasks.shared.inventory."""
+    if isinstance(scene, Scene):
+        from .shared import inventory
+        scene = inventory(scene)
     if isinstance(spec, Experiment):
         spec = from_experiment(spec)
     actors = {a.id: a for a in spec.actors}

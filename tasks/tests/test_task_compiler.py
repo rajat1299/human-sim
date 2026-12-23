@@ -3,12 +3,13 @@ from pathlib import Path
 
 import pytest
 
+import contracts
 from contracts import Experiment
-from tasks import Scene, TaskError, TaskSpec, compile_task, from_experiment
+from tasks import SceneInventory, TaskError, TaskSpec, compile_task, from_experiment, to_record
 
 ROOT = Path(__file__).parents[2]
 KITCHEN = Experiment.model_validate_json((ROOT / "docs/human-sim/experiment.json").read_text())
-SCENE = Scene.model_validate_json((ROOT / "studies/scenarios/scenes/kitchen.json").read_text())
+SCENE = SceneInventory.model_validate_json((ROOT / "studies/scenarios/scenes/kitchen.json").read_text())
 
 
 def step(id, op, target, after=(), **more):
@@ -16,7 +17,7 @@ def step(id, op, target, after=(), **more):
 
 
 def task(steps, goals, initial=("door.closed", "cup.on_shelf"), **more):
-    data = {"schema": "human-sim.task.v1", "id": "t", "initial": list(initial),
+    data = {"schema": "human-sim.task-spec.v1", "id": "t", "initial": list(initial),
             "goals": goals, "steps": steps, **more}
     return TaskSpec.model_validate_json(json.dumps(data))
 
@@ -169,3 +170,42 @@ def test_recovery_must_not_make_the_goals_unreachable():
 
 def test_step_deadline_cannot_exceed_task_deadline():
     rejects(task([step("x", "approach", "cup", deadline_s=9.0)], ["actor.at_cup"], deadline_s=5.0), "deadline")
+
+
+def shared_scene():
+    """contracts.Scene built from the kitchen fixture, in the shape world/ is asked to emit."""
+    nodes = []
+    for name, thing in SCENE.objects.items():
+        hints = {"task.requires": " ".join(thing.requires), "task.handle": thing.handle,
+                 "task.station": thing.station}
+        nodes.append({"id": name, "parent": None,
+                      "local": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
+                      "render": [], "collision": [], "material": None, "roles": list(thing.roles),
+                      "provenance": "fixture", "uncertainty_m": None, "dependencies": [],
+                      "parameters": {k: v for k, v in hints.items() if v}})
+    return contracts.Scene.model_validate_json(json.dumps({
+        "schema": "human-sim.scene.v1", "units": "si", "source_frame": "fixture", "scale": 1,
+        "origin_shift": [0, 0, 0], "inverse": {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1]},
+        "nodes": nodes, "joints": []}))
+
+
+def test_a_shared_scene_compiles_to_the_same_predicates():
+    compiled = compile_task(KITCHEN, shared_scene())
+    assert compiled.steps == compile_task(KITCHEN, SCENE).steps
+    assert compiled.scene_source == "contracts.Scene"
+
+
+def export(spec):
+    return to_record(compile_task(spec, SCENE), tolerances={}, timeout_s=10.0, scoring="all_goals")
+
+
+def test_shared_record_expands_choices_and_refuses_what_it_cannot_say():
+    ways = [step("by_handle", "open", "door", ["go"], via="handle", choice="opening"),
+            step("unaided", "open", "door", ["go"], choice="opening")]
+    steps = [REACH[0], *ways, step("take", "grasp_and_remove", "cup", ["opening"])]
+    record = export(task(steps, ["actor.holding_cup"]))
+    assert record.predecessors["take"] == ("by_handle", "unaided")
+    assert record.alternatives == (("by_handle", "unaided"),)
+    fix = step("reposition", "approach", "handle", recovers="open")
+    with pytest.raises(TaskError, match="cannot express recovery"):
+        export(task(REACH + [fix], ["actor.holding_cup"]))

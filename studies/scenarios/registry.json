@@ -21,10 +21,11 @@
       "status": "provisional",
       "note": "authored defaults with no measurement behind them; sweep before relying on a result",
       "data": {
-        "cup_tilt_max": {"value": 0.1745, "unit": "rad", "sweep": [0.087, 0.1745, 0.262]},
-        "place_position": {"value": 0.01, "unit": "m", "sweep": [0.005, 0.01, 0.02]},
+        "cup_tilt_max_rad": {"value": 0.1745, "unit": "rad", "sweep": [0.087, 0.1745, 0.262]},
+        "place_position_m": {"value": 0.01, "unit": "m", "sweep": [0.005, 0.01, 0.02]},
         "fill_volume_relative": {"value": 0.1, "unit": "1", "sweep": [0.05, 0.1, 0.2]},
-        "interpersonal_clearance": {"value": 0.05, "unit": "m", "sweep": [0.02, 0.05, 0.1]}
+        "interpersonal_clearance_m": {"value": 0.05, "unit": "m", "sweep": [0.02, 0.05, 0.1]},
+        "task_timeout_s": {"value": 300, "unit": "s", "sweep": [120, 300, 600]}
       }
     },
     "registry://edit-bounds/kitchen-authored-v1": {
