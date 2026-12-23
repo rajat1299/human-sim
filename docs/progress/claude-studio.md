@@ -1,9 +1,10 @@
 # Claude studio evidence
 
-Owns studio/, reports/ and tests/browser/. Code commit 473451a, based on
+Owns studio/, reports/ and tests/browser/. Code commit cf325ff, based on
 main 8dfa3fa. It runs only together with codex/engine 3f460b6. Paired analysis also needs
 `claude/project-thread-4zq6l4` at fa3f4af (PR #2); without it the studio runs and omits those
-figures.
+figures. Scene checks need `claude/project-thread-tu4yiv` at eeca85d (PR #5), and scenario
+state `claude/project-thread-50wyw1` at b6737b9 (PR #3). Without them those flags are refused.
 
 ## Affected contracts
 
@@ -14,13 +15,14 @@ Requests to Codex, with failing examples: [schema-requests.md](../../reports/sch
 
 ## Tests run
 
-| Suite | With 3f460b6 | With 3f460b6 and fa3f4af |
+| Suite | 3f460b6 only | with PR #2, #5 and #3 too |
 | --- | --- | --- |
-| `pytest tests/browser` (adapters, exports, server, api round trip) | 42 passed, 1 skipped (needs PR #2) | all passed |
-| `tests/browser: npm test` (Chromium) | 39 passed, 1 skipped (needs PR #2) | 40 passed |
-| `pytest` on the whole merged repository | 156 passed, 7 skipped | 239 passed, 6 skipped, 1 expected failure (PR #2's) |
+| `pytest` on the whole merged repository | 157 passed, 10 skipped | 243 passed, 6 skipped, 1 expected failure (PR #2's) |
+| `tests/browser: npm test` (Chromium) | 40 passed, 1 skipped | 41 passed |
 | `npm run check` in studio/ | clean | clean |
 
+The skips in `tests/browser` are tests that need the other branches. `pytest tests/browser`
+alone: 43 passed, 4 skipped with the engine only; 47 passed with everything.
 `oracle.py | diff expected.json` matched when the studio was first built.
 
 ## Review
@@ -46,6 +48,11 @@ that view found 1 serious problem (deep values pushed out of view), 4 medium and
 **The fixes for that review are not re-reviewed**, and neither are those for the third studio
 review above.
 
+The links to PR #5 and #3 had one review: 3 serious (a reopened bundle still saying "computed
+here", scenario records not marked stale, the kitchen's own constraints left out), 5 medium and
+4 smaller. The serious and medium ones are fixed with tests, except that edited designs get no
+scene checks of their own. **Those fixes are not re-reviewed.**
+
 Still open:
 
 - The 3D camera is framed from the first trial shown.
@@ -53,6 +60,9 @@ Still open:
   with that margin and marked unverified, not rejected.
 - A search record file is shown as written, including one that contradicts itself.
 - A record's names that look like whole numbers are listed first, in number order.
+- Scene checks cover a scenario's base scene only. Edited designs show just the names of
+  unchecked checks, in the scenario report.
+- A `--patch` file is shown as written; it is not checked against `world.PatchReport`.
 - `/bundle.json` and `/checks.csv` on the server always serve the run it started with.
 
 ## Reproduce
@@ -61,6 +71,8 @@ Still open:
 git merge origin/codex/engine        # 3f460b6
 uv sync --locked
 git merge origin/claude/project-thread-4zq6l4   # fa3f4af, optional
+git merge origin/claude/project-thread-tu4yiv   # eeca85d, optional
+git merge origin/claude/project-thread-50wyw1   # b6737b9, optional
 uv sync --locked
 cd studio && npm ci && npm run build && cd ..
 uv run pytest tests/browser
@@ -92,7 +104,7 @@ merged; the screenshots are from commit d8cf9d0, before the third review.
 | Offline report and CSV | Implemented and tested | One HTML file that makes no network requests. |
 | Accessibility | Implemented and tested, partly | axe-core reports no violations and keyboard paths are tested. Nobody has tried it with a screen reader. |
 | Forces, verified surface, left and right eye, body groups, ambiguous scene facts | Implemented and tested on invented data only | No engine or scene record supplies them yet. |
-| World and task results from other Claude branches | Absent | PR #5 and #3 were still changing. |
+| Scene checks, patch reports, scenario state | Implemented and tested | `--scene`, `--patch`, `--scenario`, shown field by field. No studio page applies a patch or runs a scenario. |
 | Patch preview, run events and cancellation | Absent | PR #2 withholds a patch for today's runs. |
 | Opening an earlier service run | Externally blocked | The api does not return a run's input. |
 | `hs studio`, `hs export` of the report | Externally blocked | cli/ and pyproject.toml are Codex's. Use `python -m reports`. |
@@ -100,4 +112,4 @@ merged; the screenshots are from commit d8cf9d0, before the third review.
 ## Next dependency
 
 Typed checks with numbers and element ids, a run input endpoint and an engine revision from
-Codex. Scene records from world/ to draw the real kitchen.
+Codex. An adapter to draw world/ scenes in the 3D view.
