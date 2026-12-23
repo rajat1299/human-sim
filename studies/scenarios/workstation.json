@@ -18,12 +18,12 @@
   "actions": [
     {"id": "go_rack", "op": "approach", "target": "rack", "after": []},
     {"id": "take", "op": "grasp_and_remove", "target": "part", "after": ["go_rack"]},
-    {"id": "load", "op": "place", "target": "part", "to": "bench", "after": ["take"]},
-    {"id": "go_guard", "op": "approach", "target": "guard", "after": ["load"]},
+    {"id": "go_guard", "op": "approach", "target": "guard", "after": ["take"]},
     {"id": "open", "op": "open", "target": "guard", "after": ["go_guard"]},
-    {"id": "start", "op": "activate", "target": "start_button", "after": ["open"]},
-    {"id": "close", "op": "close", "target": "guard", "after": ["start"]},
-    {"id": "return", "op": "navigate", "target": "entry", "after": ["close"]}
+    {"id": "load", "op": "place", "target": "part", "to": "bench", "after": ["open"]},
+    {"id": "close", "op": "close", "target": "guard", "after": ["load"]},
+    {"id": "start", "op": "activate", "target": "start_button", "after": ["close"]},
+    {"id": "return", "op": "navigate", "target": "entry", "after": ["start"]}
   ],
   "goals": ["part.stable_on_bench", "start_button.on", "guard.closed", "actor.at_entry"],
   "invariants": ["allowed_contacts_only", "support_valid", "no_drops", "within_capacity"],

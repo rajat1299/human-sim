@@ -2,11 +2,11 @@
   "schema": "human-sim.scene-inventory.v1",
   "source": "fixture",
   "objects": {
-    "bench": {"roles": ["support"]},
+    "bench": {"roles": ["support"], "requires": ["guard.open"]},
     "rack": {"roles": ["support"]},
     "part": {"roles": ["graspable"]},
     "guard": {"roles": ["openable"]},
-    "start_button": {"roles": ["operable"], "requires": ["guard.open"]},
+    "start_button": {"roles": ["operable"], "requires": ["guard.closed"]},
     "floor": {"roles": ["support"]},
     "entry": {}
   },

@@ -37,9 +37,12 @@ def test_kitchen_graph_compiles_with_predicates():
     order = compiled.witness_order
     assert sorted(order) == sorted(by_id)
     assert all(order.index(dep) < order.index(s.id) for s in compiled.steps for dep in s.after)
-    assert "door.open" in by_id["take"].preconditions  # from the scene, not the step order
+    # from the scene, not the step order: only while the cup rests on the shelf
+    assert ("cup.on_shelf", "door.open") in by_id["take"].conditional_preconditions
+    assert "door.open" not in by_id["fill"].preconditions
+    assert by_id["close"].contacts == (("actor.hand", "handle"),)
     assert "grasp_contact_verified" in by_id["take"].termination
-    assert by_id["open"].contacts == (("hand", "handle"),)
+    assert by_id["open"].contacts == (("actor.hand", "handle"),)
     assert "cup.at_basin" in by_id["fill"].preconditions
     assert compiled.scene_source == "fixture"
 
@@ -48,8 +51,33 @@ def test_experiment_and_task_spec_compile_identically():
     assert compile_task(KITCHEN, SCENE).digest() == compile_task(from_experiment(KITCHEN), SCENE).digest()
 
 
+def test_kitchen_reports_the_order_that_strands_the_cup():
+    # closing the door between the walk to the basin and filling leaves the cup at the door
+    order = compile_task(KITCHEN, SCENE).dead_end_order
+    assert order.index("move") < order.index("close") and "fill" not in order
+
+
+def test_door_may_close_before_the_cup_is_filled():
+    data = json.loads((ROOT / "docs/human-sim/experiment.json").read_text())
+    data["actions"][3]["after"] = ["take", "close"]
+    order = compile_task(Experiment.model_validate_json(json.dumps(data)), SCENE).witness_order
+    assert order.index("close") < order.index("fill")
+
+
+def test_a_held_object_moves_with_its_holder():
+    fill = step("fill", "fill_and_stop", "cup", via="faucet", volume_m3=0.0002)
+    start = ["actor.holding_cup", "cup.empty", "faucet.off"]
+    goal = ["cup.contains_requested_volume"]
+    walk = step("walk", "navigate", "basin")
+    compile_task(task([walk, {**fill, "after": ["walk"]}], goal, start), SCENE)
+    away = step("away", "navigate", "table", ["walk"])
+    rejects(task([walk, away, {**fill, "after": ["away"]}], goal, start), "cup.at_basin")
+
+
 def test_impossible_preconditions_are_rejected():
     rejects(task([step("take", "grasp_and_remove", "cup")], ["actor.holding_cup"]), "door.open")
+    put = step("put", "place", "cup", to="shelf")
+    rejects(task([put], ["cup.stable_on_shelf"], ["door.closed", "actor.holding_cup"]), "door.open")
     rejects(task(REACH, ["door.closed"]), "goals unmet")
 
 
@@ -59,9 +87,13 @@ def test_impossible_preconditions_are_rejected():
     ([step("x", "open", "table")], "not openable"),
     ([step("x", "place", "cup", to="faucet")], "not support"),
     ([step("x", "place", "cup")], "needs to"),
+    ([step("x", "open", "door", via="table")], "not the handle"),
+    ([step("x", "approach", "cup", to="table")], "does not take to"),
+    ([step(f"s{i}", "approach", "cup") for i in range(201)], "more than"),
     ([step("x", "approach", "cup", ["y"])], "dependency"),
     ([step("x", "approach", "cup", ["y"]), step("y", "approach", "cup", ["x"])], "dependency"),
     ([step("x", "approach", "cup"), step("x", "approach", "cup")], "duplicate"),
+    ([step("x", "approach", "cup"), step("y", "approach", "cup", ["x", "x"])], "duplicate"),
 ])
 def test_bad_graphs_are_rejected(steps, match):
     rejects(task(steps, ["door.closed"]), match)
@@ -73,6 +105,9 @@ def test_bad_graphs_are_rejected(steps, match):
     (["door.ajar"], "unknown predicate"),
     (["oven.closed"], "unresolved subject"),
     (["cup.on_oven"], "unresolved object"),
+    (["cup.on_shelf", "actor.holding_cup"], "from the holder"),
+    (["table.holding_cup"], "only actors"),
+    (["actor.holding_cup", "actor.holding_handle", "actor.holding_basin"], "hands"),
 ])
 def test_bad_initial_state_is_rejected(initial, match):
     rejects(task([step("x", "approach", "cup")], ["actor.at_cup"], initial), match)
@@ -94,11 +129,26 @@ def test_a_one_handed_actor_cannot_close_the_door_while_holding_the_cup():
 
 def test_alternatives_run_exactly_one_and_each_must_be_able_to_succeed():
     ways = [step("by_handle", "open", "door", ["go"], via="handle", choice="opening"),
-            step("by_edge", "open", "door", ["go"], choice="opening")]
+            step("unaided", "open", "door", ["go"], choice="opening")]
     steps = [REACH[0], ways[0], step("take", "grasp_and_remove", "cup", ["opening"])]
     assert compile_task(task(steps, ["actor.holding_cup"]), SCENE).witness_order == ("go", "by_handle", "take")
-    # by_edge needs the actor at the door, which nothing provides
-    rejects(task([REACH[0], *ways, steps[-1]], ["actor.holding_cup"]), "never succeed.*by_edge")
+    # a door cannot be opened by closing it, so that alternative is an authoring error
+    broken = step("by_closing", "close", "door", ["go"], choice="opening")
+    rejects(task([REACH[0], ways[0], broken, steps[-1]], ["actor.holding_cup"]),
+            "never succeed.*by_closing")
+
+
+def test_alternative_branches_may_have_several_steps():
+    steps = [
+        step("to_table", "navigate", "table", choice="where"),
+        step("to_basin", "navigate", "basin", choice="where"),
+        step("table_then", "navigate", "entry", ["to_table"], choice="leave"),
+        step("basin_then", "navigate", "entry", ["to_basin"], choice="leave"),
+        step("last", "approach", "handle", ["leave"]),
+    ]
+    compiled = compile_task(task(steps, ["actor.at_handle"]), SCENE)
+    assert compiled.witness_order == ("to_table", "table_then", "last")
+    assert compiled.dead_end_order == ()
 
 
 def test_recovery_must_leave_the_failed_step_retryable():
@@ -107,6 +157,14 @@ def test_recovery_must_leave_the_failed_step_retryable():
     assert "reposition" not in compile_task(task(REACH + [good], goals), SCENE).witness_order
     bad = step("wander", "approach", "table", recovers="open")
     rejects(task(REACH + [bad], goals), "recovery steps")
+
+
+def test_recovery_must_not_make_the_goals_unreachable():
+    close = step("close", "close", "door", ["take"])
+    tap = step("tap", "activate", "faucet", recovers="close")
+    goals = ["door.closed", "faucet.off"]
+    rejects(task(REACH + [close, tap], goals, ["door.closed", "cup.on_shelf", "faucet.off"]),
+            "recovery steps")
 
 
 def test_step_deadline_cannot_exceed_task_deadline():

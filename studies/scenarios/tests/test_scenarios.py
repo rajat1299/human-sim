@@ -24,17 +24,41 @@ def test_scenarios_compile_and_report_missing_data(path):
     assert report["requirements"]["scene"]["status"] == "fixture"
     for requirement in report["requirements"].values():
         assert requirement["note"], requirement
+    # a fixture has no geometry, so nothing that needs the scene can be evaluated
+    assert report["unevaluable_invariants"]["allowed_contacts_only"] == ["scene"]
+    assert set(report["unevaluable_invariants"]) == set(scenario.task.invariants)
+
+
+def test_dropping_a_requirement_does_not_hide_it(tmp_path):
+    scenario = load(variant(tmp_path, lambda d: d.update(requires_registry=[])))
+    assert scenario.status == "unresolved"
+    assert {"scene", "device", "capabilities"} <= set(scenario.requirements)
+
+
+def test_a_non_scene_reference_is_a_missing_scene(tmp_path):
+    scenario = load(variant(tmp_path, lambda d: d.update(scene="registry://tolerances/authored-v1")))
+    assert scenario.task is None and scenario.requirements["scene"]["status"] == "missing"
+
+
+@pytest.mark.parametrize("text", ["[]", "{", '{"schema": []}', "{}"])
+def test_unreadable_input_raises_scenario_error(tmp_path, text):
+    path = tmp_path / "bad.json"
+    path.write_text(text)
+    with pytest.raises(ScenarioError):
+        load(path)
 
 
 def test_workstation_is_a_valid_experiment_for_codex():
     Experiment.model_validate_json(WORKSTATION.read_text())
 
 
-def test_multi_actor_tasks_do_not_fit_the_shared_contract_yet():
-    """Schema request to Codex: Action needs `actor`. Delete this once it has one."""
+@pytest.mark.parametrize("field, value", [
+    ("actor", "a"), ("choice", "c"), ("recovers", "open"), ("deadline_s", 5.0), ("uses", ["floor"])])
+def test_the_shared_contract_cannot_express_these_yet(field, value):
+    """Schema request to Codex: Action needs these. Delete each once it has it."""
     data = json.loads(KITCHEN.read_text())
-    data["actions"][0]["actor"] = "a"
-    with pytest.raises(ValidationError, match="actions.0.actor\n.*Extra inputs"):
+    data["actions"][0][field] = value
+    with pytest.raises(ValidationError, match=f"actions.0.{field}\n.*Extra inputs"):
         Experiment.model_validate_json(json.dumps(data))
 
 
@@ -51,17 +75,17 @@ def variant(tmp_path, change):
     (lambda d: d["designs"][1].update(edits_m=[["shelf.color", 0.1]]), "unknown parameter"),
     (lambda d: d["bindings"].append("oven"), "oven is not in the scene"),
     (lambda d: d["actions"][2].update(op="levitate"), "unknown op"),
+    (lambda d: d["search"].update(primary="vibes"), "unknown objective"),
 ])
 def test_contradictory_input_raises(tmp_path, change, match):
     with pytest.raises(ScenarioError, match=match):
         load(variant(tmp_path, change))
 
 
-def test_unbounded_search_variable_leaves_edit_bounds_missing(tmp_path):
-    path = variant(tmp_path, lambda d: d["search"]["variables"].append("cup.rest_z"))
-    assert load(path).requirements["edit_bounds"]["status"] == "provisional"
+@pytest.mark.parametrize("name", ["aisle.width", "cup.rest_z"])  # searched, and only edited
+def test_a_parameter_without_bounds_leaves_edit_bounds_missing(tmp_path, name):
     registry = json.loads((ROOT / "studies/scenarios/registry.json").read_text())
-    del registry["entries"]["registry://edit-bounds/kitchen-authored-v1"]["data"]["aisle.width"]
+    del registry["entries"]["registry://edit-bounds/kitchen-authored-v1"]["data"][name]
     registry["entries"]["registry://kitchen/adjustable"]["scene"] = str(
         ROOT / "studies/scenarios/scenes/kitchen.json")
     other = tmp_path / "registry.json"

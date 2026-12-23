@@ -12,7 +12,8 @@ from contracts.inputs import Name, Names, Record
 
 class SceneObject(Record):
     roles: Names = ()
-    requires: Names = ()  # facts that must hold before this object can be taken or operated
+    requires: Names = ()  # must hold to reach this object, or anything resting on it
+    handle: Name | None = None  # part a hand uses to open or close this object
     station: Name | None = None  # where the item being served must be, e.g. faucet -> basin
 
 
@@ -58,10 +59,13 @@ class TaskSpec(Record):
 
 class CompiledStep(Step):
     preconditions: Names
+    conditional_preconditions: tuple[tuple[Name, Name], ...]  # (when this holds, require that)
     absent: Names  # fact patterns that must not match
     add: Names
     delete: Names  # fact patterns removed before `add`
-    contacts: tuple[tuple[Name, Name], ...]  # (link, object) pairs allowed during the step
+    # (link, object) pairs this step adds. A verifier must also allow what a hand already
+    # holds, each object on its current support, and each actor on the floor.
+    contacts: tuple[tuple[Name, Name], ...]
     observe: Names  # objects the actor must see
     controls: Names
     termination: Names
@@ -70,15 +74,20 @@ class CompiledStep(Step):
 
 
 class CompiledTask(Record):
+    """State rule the step effects assume: a held object is wherever its holder is.
+    Steps overlapping in time and the `uses` resources are left to the planner."""
+
     schema_id: Literal["human-sim.compiled-task.v1"] = Field(alias="schema")
     task_id: Name
     scene_source: Name
+    scene_digest: Name
     actors: tuple[Actor, ...]
     initial: Names
     goals: Names
     invariants: Names
     steps: tuple[CompiledStep, ...]
     witness_order: Names  # one symbolically valid order, not a motion witness
+    dead_end_order: Names  # an order that meets every precondition yet cannot finish; () if none
     deadline_s: PositiveFloat | None = None
 
     def digest(self):

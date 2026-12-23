@@ -3,10 +3,10 @@
   "source": "fixture",
   "objects": {
     "wall_cabinet": {},
-    "door": {"roles": ["openable"]},
+    "door": {"roles": ["openable"], "handle": "handle"},
     "handle": {},
-    "shelf": {"roles": ["support"]},
-    "cup": {"roles": ["graspable", "container"], "requires": ["door.open"]},
+    "shelf": {"roles": ["support"], "requires": ["door.open"]},
+    "cup": {"roles": ["graspable", "container"]},
     "faucet": {"roles": ["water_source", "operable"], "station": "basin"},
     "basin": {},
     "table": {"roles": ["support"]},
