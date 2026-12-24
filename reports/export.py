@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .bundle import Bundle
+from .people import people
 
 STUDIO = Path(__file__).resolve().parents[1] / "studio"
 COLUMNS = ("run", "source", "fixture_label", "notice", "verified", "complete",
@@ -75,6 +76,7 @@ def report_html(bundle: Bundle) -> str:
     parts = {
         "/*STYLE*/": (STUDIO / "src" / "style.css").read_text(),
         "__BUNDLE__": _embed(bundle.model_dump(mode="json", by_alias=True)),
+        "__PEOPLE__": _embed(people(bundle)),
         "__CSV__": _embed(checks_csv(bundle)),
         "/*SCRIPT*/": script.read_text().replace("</script", "<\\/script"),
     }
