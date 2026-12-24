@@ -86,7 +86,7 @@ Also open:
 - "Within reach" is a distance from a shoulder with a clear straight line, not a planned path.
 - The initial state check covers joints, objects and where the actor stands, not every
   initial fact. Goals are `pass` only when an implemented step shows them.
-- GNM body: not used by the trial. The weights now download (checksum matches).
+- GNM body dimensions are used since the change logged in `claude-bodies.md`.
 - The planner is a heuristic search.
 - The design comparison, `hs run`, reports and the studio do not read these outcomes yet.
 

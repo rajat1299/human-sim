@@ -1,9 +1,13 @@
 """One trial: a compiled scene and task, planned, independently verified and recorded.
 
-The body is the synthetic reduced one, so every outcome is `unknown`. What the geometry
-did show is in each attempt's checks.
+The body is a reduced one, authored or sized from GNM model geometry, and neither is a
+measured person, so every outcome is `unknown`. What the geometry did show is in each
+attempt's checks. Whatever the run assumed is named in the outcome's reasons.
 """
 import json
+import math
+import os
+from functools import lru_cache
 from pathlib import Path
 
 import world
@@ -12,6 +16,7 @@ from contracts.provenance import canonical_digest, evidence_digest, make_trial
 from engine.humans import reduced
 from engine.verify.articulated import verify
 from studies.scenarios.load import REGISTRY, Registry, _check_measurements, load
+from studies.scenarios.sourced import load_sourced, si
 from tasks import compile_task
 from world.scene import site
 
@@ -22,6 +27,15 @@ FACT = "fact:"  # solver_config keys for supplied synthetic scene facts
 MEASURED = ("mass_kg", "friction")  # the only facts a caller may supply; geometry is the design's
 # what a re-check cannot establish from a record and its inputs
 NOT_REVERIFIED = ("that the motions came from the planner", "that the planner used this seed")
+# published quantity -> (source, joint, which end of its range)
+RANGES = {"rom_shoulder_flexion": ("gill2020", "flex", 1),
+          "rom_shoulder_abduction": ("gill2020", "abd", 1),
+          "rom_elbow_flexion": ("cdc_rom", "elbow", 1),
+          "rom_elbow_extension": ("cdc_rom", "elbow", 0),
+          "rom_forearm_pronation": ("cdc_rom", "pron", 1),
+          "rom_forearm_supination": ("cdc_rom", "pron", 0)}
+GRIP_SOURCE = "tomkinson2024"
+GRIP_PERCENTILE = "p5"  # the weak end of the published group, a choice
 
 
 def prepare(source, design="base", facts=None):
@@ -64,10 +78,78 @@ def _entry(scene, task):
     raise ValueError("the task does not say where the actor starts")
 
 
+@lru_cache(maxsize=1)
+def _model(path):
+    from engine.humans import BodyModel
+
+    return BodyModel.load(path)
+
+
+def _body(spec):
+    """The authored body, or `gnm:SEED:INDEX` sized from that GNM model body."""
+    if spec is None:
+        return reduced.SYNTHETIC
+    kind, *rest = str(spec).split(":")
+    if kind != "gnm" or len(rest) != 2 or not all(x.isdecimal() for x in rest):
+        raise ValueError("a body is gnm:SEED:INDEX")
+    path = os.environ.get("HS_GNM_WEIGHTS")
+    if not path:
+        raise ValueError("set HS_GNM_WEIGHTS to the GNM v4 body weights")
+    return reduced.from_gnm(_model(path), *map(int, rest))
+
+
+def _spec(humans):
+    """The `body` argument that made a trial's one human."""
+    if humans == [reduced.SYNTHETIC.id]:
+        return None
+    return "gnm:" + ":".join(str(humans[0]).removeprefix("gnm-v4-").split("-")) \
+        if len(humans) == 1 else str(humans)
+
+
+def _published(profile):
+    """(joint limits, grip force in N or None, what was used) for `female:42` or `male:70`.
+
+    These are values published for a group of people. Taking them for this body is an
+    assumption, which the caller states by naming the profile.
+    """
+    sex, _, years = str(profile).partition(":")
+    if sex not in ("female", "male") or not years.isdecimal():
+        raise ValueError("a profile is female:AGE or male:AGE")
+    records = {}
+    for r in load_sourced().records:
+        if r.sex != sex or not r.age:
+            continue
+        low, _, high = r.age.partition("-")
+        if not (low.isdecimal() and high.isdecimal() and int(low) <= int(years) <= int(high)):
+            continue
+        wanted = GRIP_SOURCE if r.quantity == "grip_strength" else \
+            RANGES.get(r.quantity, (None,))[0]
+        if r.source == wanted:
+            if r.quantity in records:
+                raise ValueError(f"two published values for {r.quantity}, {sex} {years}")
+            records[r.quantity] = r
+    limits, used, grip = {}, [], None
+    for quantity, record in sorted(records.items()):
+        where = f"{record.source} {sex} {record.age} {record.locator}"
+        if quantity == "grip_strength":
+            grip = round(si(getattr(record.percentiles, GRIP_PERCENTILE), record.unit)[0], 2)
+            used.append(f"published:grip_strength {GRIP_PERCENTILE}={grip} N ({where})")
+            continue
+        _, joint, end = RANGES[quantity]
+        radians = round(math.radians(record.value), 4)
+        bounds = list(limits.get(joint, reduced.LIMITS[joint]))
+        bounds[end] = radians if end else -radians  # extension and supination are negative
+        limits[joint] = tuple(bounds)
+        used.append(f"published:{quantity}={record.value} deg ({where})")
+    named = {f"{side}_{joint}": bounds for joint, bounds in limits.items() for side in "rl"}
+    return named, grip, used
+
+
 class _Trial:
     """Everything about a trial that follows from its inputs alone."""
 
-    def __init__(self, source, design, policy, stances, facts, grip_force_n, seed):
+    def __init__(self, source, design, policy, stances, facts, grip_force_n, seed,
+                 body=None, profile=None):
         scenario, self.scene, self.task, edits = prepare(source, design, facts)
         spec = scenario.spec
         policies = {p.id: p for p in getattr(spec, "policies", ())}
@@ -79,12 +161,24 @@ class _Trial:
             raise ValueError("grip force must be a positive number")
         if not stances or set(stances) - {"step", "fixed"}:
             raise ValueError("stances are 'step' and 'fixed'")
-        record = self.record = reduced.human(grip_force_n)
         self.facts = dict(facts or {})
         settings = {"planner": "articulated-v1", "stances": ",".join(stances),
                     **{FACT + k: v for k, v in self.facts.items()}}
+        model = _body(body)  # which body is the record's `humans`, not a solver setting
+        limits, published_grip, used = {}, None, []
+        if profile is not None:
+            settings["profile"] = profile
+            limits, published_grip, used = _published(profile)
+            if grip_force_n is not None:  # a supplied force replaces the published one
+                published_grip, used = None, [u for u in used if "grip_strength" not in u]
         if grip_force_n is not None:
             settings["grip_force_n"] = float(grip_force_n)
+        self.body = model = model.with_limits(limits)
+        force = grip_force_n if grip_force_n is not None else published_grip
+        record = self.record = model.human(
+            force, reduced.SOURCE if published_grip is None else "published_group_value",
+            "published_group_values_and_authored" if limits else reduced.SOURCE)
+        self.declared = self._declared(model, profile, limits, grip_force_n, published_grip, used)
         self.trial = make_trial(
             input_digest=canonical_digest(spec.model_dump(mode="json", by_alias=True)),
             scene=self.scene.name, scene_revision=self.scene.digest,
@@ -94,7 +188,7 @@ class _Trial:
             seeds={"planner": seed}, fidelity="synthetic_reduced_body", validation_scope=SCOPE,
             solver_config={**settings, "producer": canonical_digest(revision())},
             asset_hashes={"scene": self.scene.digest, "task": self.task.digest(),
-                          "humans": {record.id: reduced.digest(record)}})
+                          "humans": {record.id: model.digest(record)}})
         self.unsupported = []
         if len(self.task.actors) != 1:
             self.unsupported.append("multiple_actors_not_implemented")
@@ -106,14 +200,44 @@ class _Trial:
         self.strategies = [] if self.unsupported else \
             [(stance, hand) for stance in stances for hand in hands]
 
+    def _declared(self, body, profile, limits, grip_force_n, published_grip, used):
+        """Every value the run used that is not this body's own measured one."""
+        out = ["synthetic_body"]
+        if body.source == reduced.GNM_SOURCE:
+            out += ["body_dimensions_from_gnm_model_geometry",
+                    f"capsules_leave_the_model_surface_by_up_to_{body.surface_outside_m}_m"]
+        if body.unchecked:
+            out.append("arm_against_torso_not_modelled")
+        out.append("capabilities_not_measured_for_this_body" if profile else
+                   "capabilities_unsourced")
+        out += [f"assumption:{name}={value}" for name, value in sorted(self.facts.items())]
+        if grip_force_n is not None:
+            out.append(f"assumption:grip_force_n={float(grip_force_n)}")
+        authored = sorted({name.split("_")[-1] for name, *_ in body.joints} -
+                          {name.split("_")[-1] for name in limits})
+        out += [f"assumption:authored_joint_limits={','.join(authored)}",
+                f"assumption:hand_max_aperture_m={body.max_aperture}",
+                f"assumption:finger_radius_m={body.finger_radius}"]
+        if profile:
+            out += [f"assumption:profile={profile} (neither body has a sex or an age)",
+                    "assumption:published_group_values_taken_as_this_body"]
+            if limits:
+                out.append("assumption:published_joint_ranges_apply_to_both_sides")
+        if published_grip is not None:
+            out.append("assumption:grip_dynamometer_force_taken_as_each_pad_force")
+        return out + used
+
     def attempt(self, stance, hand, trajectory):
         """Verify one motion and wrap it as a contracts attempt. How far it got is read from
         the verifier's checks; nothing the planner says is recorded."""
-        report = verify(self.record, self.scene, self.task, trajectory)
+        report = verify(self.record, self.scene, self.task, trajectory, self.body)
         strategy = f"{stance}/{hand}"
         key = evidence_digest(self.trial.trial_key, canonical_digest([strategy, trajectory]))
         checks = [dict(schema="human-sim.check.v1", scope=SCOPE, **check, evidence=key)
                   for check in report["checks"]]
+        for c in checks:  # no mass, friction or strength here was measured for this trial
+            if c["predicate"] == "grasp_force" and c["status"] != "unknown":
+                c["reason"] += "_on_assumed_inputs"
         stopped = next((c for c in checks if c["predicate"].startswith("step:")
                         and c["status"] != "pass"), None)
         reasons = [f"{stopped['predicate']}:{stopped['reason']}"] \
@@ -124,11 +248,7 @@ class _Trial:
     def outcome(self, attempts):
         """The record these attempts support. Always `unknown`: the body is synthetic."""
         best = max(attempts, key=_score, default=None)
-        reasons = ["synthetic_body", "capabilities_unsourced", "dynamics_not_checked",
-                   "balance_and_gait_not_modelled"]
-        reasons += [f"synthetic_fact:{name}" for name in sorted(self.facts)]
-        if self.record.strength_curves:
-            reasons.append("synthetic_grip_force")
+        reasons = [*self.declared, "dynamics_not_checked", "balance_and_gait_not_modelled"]
         if best:
             reasons += [f"{c['predicate']}:{c['reason']}" for c in best["checks"]
                         if c["status"] != "pass"]
@@ -165,22 +285,25 @@ def _score(attempt):
 
 
 def run_trial(source, *, design="base", policy="standing", stances=("step",), facts=None,
-              grip_force_n=None, seed=0):
+              grip_force_n=None, seed=0, body=None, profile=None):
     """Returns a contracts.Outcome as JSON data.
 
     Every stance with every hand is attempted and recorded, so the attempts a record must
-    hold follow from its inputs. `facts` and `grip_force_n` are synthetic inputs, recorded
-    as such.
+    hold follow from its inputs. `facts` and `grip_force_n` are assumed values, recorded
+    as such. `body` is None for the authored body or `gnm:SEED:INDEX`; `profile` takes
+    published joint ranges and grip strength of a group, as an assumption about this body.
     """
     from engine.motion import articulated as planner
 
-    run = _Trial(source, design, policy, tuple(dict.fromkeys(stances)), facts, grip_force_n, seed)
+    run = _Trial(source, design, policy, tuple(dict.fromkeys(stances)), facts, grip_force_n, seed,
+                 body, profile)
     attempts = []
     for stance, hand in run.strategies:
         plan = planner.attempt(run.scene, run.task, _entry(run.scene, run.task), hand,
-                               stance == "fixed", seed)
+                               stance == "fixed", seed, run.body)
         trajectory = Trajectory.model_validate_json(json.dumps(planner.trajectory(
-            run.scene, plan["states"], run.trial.trial_key))).model_dump(mode="json", by_alias=True)
+            run.scene, plan["states"], run.trial.trial_key, run.body))).model_dump(
+                mode="json", by_alias=True)
         attempts.append(run.attempt(stance, hand, trajectory))
     return run.outcome(attempts)
 
@@ -210,7 +333,8 @@ def recheck(source, outcome):
     facts = {k[len(FACT):]: v for k, v in config.items() if k.startswith(FACT)}
     run = _Trial(source, trial["design"], trial["policy"],
                  tuple(str(config.get("stances", "")).split(",")), facts,
-                 config.get("grip_force_n"), trial["seeds"].get("planner", 0))
+                 config.get("grip_force_n"), trial["seeds"].get("planner", 0),
+                 _spec(trial["humans"]), config.get("profile"))
     if trial != _record(run.outcome([]))["trial"]:
         raise ValueError("the trial was made from different inputs or code")
     if len(given["attempts"]) != len(run.strategies):

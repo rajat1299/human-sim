@@ -220,7 +220,7 @@ def test_a_held_object_is_swept_against_both_arms_and_the_feet(walked):
     at the grasp, so the held cup is inside all three."""
     scene, task, samples = walked
     run = verifier._Run(BODY, scene, task, {"samples": samples})
-    frames = verifier._chain(run.poses[grasped(samples)])
+    frames = verifier._chain(reduced.SYNTHETIC, run.poses[grasped(samples)])
     ends = {link: (frame, np.add(a, b) / 2) for link, frame, a, b, _ in
             reduced.shapes(dict.fromkeys(reduced.GRIPS, 0.05))}
     reached = ("r_fore", "l_fore", "l_foot")

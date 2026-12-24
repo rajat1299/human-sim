@@ -36,7 +36,8 @@ def revision():
                                    "the code digest cannot say which one runs")
             for directory in found:
                 if package == "studies.scenarios":
-                    files["registry.json"] = (Path(directory) / "registry.json").read_text()
+                    for name in ("registry.json", "sourced.json"):
+                        files[name] = (Path(directory) / name).read_text()
                 for path in Path(directory).rglob("*.py"):
                     files[package + "/" + str(path.relative_to(directory))] = path.read_text()
     return {"code": digest(files), "python": sys.version, "numpy": np.__version__,
