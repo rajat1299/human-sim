@@ -15,19 +15,24 @@ from world import geometry as g
 from world.frames import apply, axis_angle, pose
 from world.scene import colliders, site, subtree, world_transforms
 
-N_ROOT = 3  # x, z, yaw
-INDEX = {name: N_ROOT + i for i, name in enumerate((*reduced.JOINT_NAMES, *reduced.GRIPS))}
-SIZE = N_ROOT + len(reduced.JOINT_NAMES) + len(reduced.GRIPS)
+from . import follow
+from .follow import INDEX, MARGIN, N_ROOT, NEAR, SIZE
+
 REST = np.zeros(SIZE)
 REST[[INDEX["r_abd"], INDEX["l_abd"]]] = 0.12
 REST[[INDEX["r_grip"], INDEX["l_grip"]]] = 0.05
-MARGIN = 0.004  # planner clearance, so the continuous check has room to bound motion
 OPEN_APERTURE = 0.07
 WALK_M_S, JOINT_RAD_S, GRIP_M_S = 0.8, 1.2, 0.15  # authored nominal speeds, not capabilities
 OPEN_ANGLE = 1.6
+OPEN_ENOUGH = 1.45  # settled for when the full angle cannot be followed
 GRIPPING_M = 0.01
-STANCE_TRIES = 4  # places to stand that are tried before a door counts as not followed
-ARM = ("flex", "abd", "rot", "elbow", "pron", "wflex", "wdev")
+SET_BACK_M = 0.006  # most an object is held past the grip centre: the pads reach 7 mm past it
+PATH_TRIES = 6  # starting places tried facing, and as many turned, before a step is given up
+LIFTS = 0.03, 0.01  # off the support before it comes out, the second where there is no room
+PHI_DOOR, PHI_ITEM = 0.55, 1.4  # how far the hand may turn off the face's normal
+LEVEL = 0.1  # a hand tipped more than this is tried after the level ones
+FRONT = pi / 3  # likewise a hand further than this from straight ahead of the body
+ARM = follow.ARM
 HANDS = ("r", "l")
 
 
@@ -99,11 +104,16 @@ def _near(a, b, pad):
 class Scene:
     """What the body may touch at one stage of the task."""
 
-    def __init__(self, world, angles, touch=(), held=None):
+    def __init__(self, world, angles, touch=(), held=None, near=()):
         self.angles, self.touch, self.held = dict(angles), set(touch), held
+        self.near = set(near)  # pairs that need only `NEAR`
+        if held:  # the holding arm ends at the wrist, hardly a finger's length from what it holds
+            self.near.add((f"{held[1]}_fore", held[0]))
         skip = subtree(world.cs, held[0]) if held else ()
         self.floors, self.body = world.floors, world.body
         self.items = [(c.node, c.shape, c.shape.aabb()) for c in world.colliders(angles, skip)]
+        self.low, self.high = np.array([b for _, _, b in self.items]).reshape(-1, 2, 3).swapaxes(0, 1)
+        self.pairs = self.body.self_pairs()
 
     def gripping(self, q, hand, node):
         """Is the grip of `hand` at `node`, where the verifier lets the fingers touch it?"""
@@ -117,136 +127,40 @@ class Scene:
             node, hand, relative, shapes = self.held
             moved = frames(self.body, q)[f"{hand}_wdev"] @ relative
             parts.update({f"held:{node}:{i}": s.moved(moved) for i, s in enumerate(shapes)})
+        names = list(parts)
+        low, high = np.array([parts[n].aabb() for n in names]).swapaxes(0, 1)
+        near = ((low[:, None] <= self.high + margin) & (self.low <= high[:, None] + margin)).all(2)
         found = []
-        for link, shape in parts.items():
-            box = shape.aabb()
-            for node, other, bounds in self.items:
-                kind = link.split(":")[0]
-                if node in self.floors and kind.endswith(("leg", "foot")):
+        for i, k in zip(*np.nonzero(near)):
+            link, shape = names[i], parts[names[i]]
+            node, other, _ = self.items[k]
+            kind = link.split(":")[0]
+            if node in self.floors and kind.endswith(("leg", "foot")):
+                continue
+            allowed = min(margin, NEAR) if (kind, node) in self.near else margin
+            if (kind, node) in self.touch:
+                if kind == "held" or self.gripping(q, kind[0], node):
                     continue
-                allowed = margin
-                if (kind, node) in self.touch:
-                    if kind == "held" or self.gripping(q, kind[0], node):
-                        continue
-                    allowed = 0.0  # a finger may not graze what the hand is not yet on
-                if not _near(box, bounds, allowed):
-                    continue
-                if g.distance(shape, other) - other.error < allowed:
-                    found.append((link, node))
-                    if first:
-                        return found
-        for a, b in self.body.self_pairs():
-            if _near(parts[a].aabb(), parts[b].aabb(), 0) and g.distance(parts[a], parts[b]) < 0.002:
+                allowed = 0.0  # a finger may not graze what the hand is not yet on
+            if g.distance(shape, other) - other.error < allowed:
+                found.append((link, node))
+                if first:
+                    return found
+        pairs = self.pairs
+        if self.held:  # what is carried against the rest of the body
+            mine = {f"{self.held[1]}_{part}" for part in follow.HAND_PARTS}
+            pairs = pairs + [(a, b) for a in names if a.startswith("held:")
+                             for b in names if not b.startswith("held:") and b not in mine]
+        index = {name: i for i, name in enumerate(names)}
+        one, two = np.array([(index[a], index[b]) for a, b in pairs]).T
+        for k in np.flatnonzero(((low[one] <= high[two]) & (low[two] <= high[one])).all(1)):
+            a, b = pairs[k]
+            carried = a.startswith("held:") and (b, self.held[0]) in self.near
+            if g.distance(parts[a], parts[b]) < (NEAR if carried else 0.002):
                 found.append((a, b))
                 if first:
                     return found
         return found
-
-
-def solve(body, seed, hand, target, axis, hint=None, free_root=True, fixed_direction=None,
-          iterations=60):
-    """Damped least squares for a grip pose. Returns (q, ok).
-
-    The grip centre goes to `target`; finger direction and jaw stay across `axis`.
-    `hint` is a preferred finger direction and `fixed_direction` a required one.
-    """
-    active = [INDEX["lean"]] + [INDEX[f"{hand}_{n}"] for n in
-                                ("flex", "abd", "rot", "elbow", "pron", "wflex", "wdev")]
-    columns = ([0, 1, 2] if free_root else []) + active
-    chain = ["lean"] + [f"{hand}_{n}" for n in ("flex", "abd", "rot", "elbow", "pron", "wflex", "wdev")]
-    joints = {j[0]: j for j in body.joints}
-    q = seed.copy()
-    low, high = limits(body).T
-    weight = np.array([0.001, 0.001, 0.001] + [0.06] + [0.004] * 7)[3 - (3 if free_root else 0):]
-    rest = REST.copy()
-    rest[:3] = seed[:3]
-    damping = 1e-3
-
-    def evaluate(q, jacobian):
-        m = pose((q[0], 0, q[1]), axis_angle((0, 1, 0), q[2]))
-        axes = []
-        for name in chain:
-            _, _, offset, turn, _ = joints[name]
-            m = m @ pose(offset)
-            axes.append((m[:3, :3] @ turn, m[:3, 3].copy()))
-            m = m @ pose((0, 0, 0), axis_angle(turn, q[INDEX[name]]))
-        grip, down, jaw = apply(m, (0, -body.grip, 0)), -m[:3, 1], m[:3, 0]
-        residual = [10 * (grip - target)]
-        rows = []
-        if jacobian:
-            linear = []
-            if free_root:
-                linear += [(np.array((1.0, 0, 0)), None), (np.array((0, 0, 1.0)), None),
-                           (np.array((0, 1.0, 0)), np.array((q[0], 0, q[1])))]
-            linear += axes
-            move = np.array([w if o is None else np.cross(w, grip - o) for w, o in linear]).T
-            turn_down = np.array([np.zeros(3) if o is None else np.cross(w, down) for w, o in linear]).T
-            turn_jaw = np.array([np.zeros(3) if o is None else np.cross(w, jaw) for w, o in linear]).T
-            rows.append(10 * move)
-        if axis is not None:
-            residual.append(np.array((jaw @ axis, 0.4 * (down @ axis))))
-            if jacobian:
-                rows.append(np.array((axis @ turn_jaw, 0.4 * (axis @ turn_down))))
-        if hint is not None:
-            residual.append(0.08 * (down - hint))
-            if jacobian:
-                rows.append(0.08 * turn_down)
-        if fixed_direction is not None:
-            residual.append(down - fixed_direction)
-            if jacobian:
-                rows.append(turn_down)
-        residual.append(weight * (q[columns] - rest[columns]))
-        if jacobian:
-            rows.append(np.diag(weight))
-        return np.concatenate(residual), np.vstack(rows) if jacobian else None, (grip, down, jaw)
-
-    residual, jacobian, state = evaluate(q, True)
-    for _ in range(iterations):
-        step = -np.linalg.solve(jacobian.T @ jacobian + damping * np.eye(len(columns)),
-                                jacobian.T @ residual)
-        trial = q.copy()
-        trial[columns] += step
-        joint_cols = [c for c in columns if c >= N_ROOT]
-        trial[joint_cols] = np.clip(trial[joint_cols], low[np.array(joint_cols) - N_ROOT],
-                                    high[np.array(joint_cols) - N_ROOT])
-        r, j, s = evaluate(trial, True)
-        if r @ r < residual @ residual:
-            done = np.linalg.norm(trial - q) < 1e-4
-            q, residual, jacobian, state, damping = trial, r, j, s, damping / 3
-            if done:
-                break
-        else:
-            damping *= 8
-            if damping > 1e3:
-                break
-    grip, down, jaw = state
-    ok = np.linalg.norm(grip - target) < 0.002
-    if axis is not None:
-        ok = ok and abs(jaw @ axis) < 0.09 and abs(down @ axis) < 0.45
-    if fixed_direction is not None:
-        ok = ok and down @ fixed_direction > 0.985
-    return q, bool(ok)
-
-
-def seeds(body, hand, stance, rng, count=6):
-    """Arm postures at a given root: two authored ones, then draws over the joint ranges.
-
-    The first authored one is elbow-down, the second raises the elbow out to the side.
-    """
-    names = ["lean"] + [f"{hand}_{n}" for n in
-                        ("flex", "abd", "rot", "elbow", "pron", "wflex", "wdev")]
-    authored = ((0.05, 1.1, 0.2, 0.0, 0.9, 0.0, 0.0, 0.0),
-                (0.25, 1.9, 0.6, -0.3, 0.6, 0.0, -0.4, 0.0))
-    bounds = limits(body)
-    for i in range(count):
-        q = rest(body).copy()
-        q[:3] = stance
-        for n, name in enumerate(names):
-            k = INDEX[name]
-            q[k] = np.clip(authored[i][n], *bounds[k - N_ROOT]) if i < len(authored) \
-                else rng.uniform(*bounds[k - N_ROOT])
-        q[INDEX["lean"]] = min(q[INDEX["lean"]], 0.5)
-        yield q
 
 
 class Target:
@@ -264,24 +178,29 @@ class Target:
         matrix = transforms[node] @ np.array(main.transform).reshape(4, 4)
         centre = matrix[:3, 3]
         point = apply(transforms[node], anchor) if anchor is not None else centre.copy()
-        self.axis = np.array((0.0, 1.0, 0.0))  # every graspable here stands upright
         if main.kind == "cylinder":
             self.width, height = 2 * main.radius, main.height
             self.jaw = None
+            self.depth = self.width  # along the fingers
         else:
             sizes = np.array(main.size)
             flat = min((0, 2), key=lambda i: sizes[i])
             self.width, height = float(sizes[flat]), float(sizes[1])
+            self.depth = float(sizes[2 - flat])
             self.jaw = matrix[:3, flat]
-        self.node, self.shapes = node, parts
+        self.node = node
+        self.middle, self.half = float(centre[1]), height / 2
         # a grip site on the object's end face would leave the pads half off it
         low, high = centre[1] - height / 2, centre[1] + height / 2
         if not low + 0.02 <= point[1] <= high - 0.02:
             point = np.array((point[0], centre[1], point[2]))
         self.point = point
-        # heights to try: the site, then higher up, where a shelf edge is out of the way
-        self.points = [point] + [np.array((point[0], y, point[2]))
-                                 for y in (centre[1] + height / 4,) if y - point[1] > 0.01]
+
+    def heights(self, body):
+        """How far below and above `point` the pads may take it, a few mm inside the limit."""
+        limit = max(self.half - body.finger_radius, self.half / 2) - 0.004
+        off = self.point[1] - self.middle
+        return min(-limit - off, 0.0), max(limit - off, 0.0)
 
 
 def walk(scene_world, angles, start, goal, step=0.1):
@@ -418,12 +337,12 @@ class Plan:
         scene = self.scene(touch)
         delta = b - a
         n = max(1, ceil(max(np.abs(delta[:2]).max() / 0.03, np.abs(delta[2:]).max() / 0.07)))
-        samples = [a + delta * i / n for i in range(1, n + 1)]
-        for s in samples:
-            hit = scene.hits(s)
+        # half steps too: an edge is easily cut between two poses that are each clear of it
+        for i in range(1, 2 * n + 1):
+            hit = scene.hits(a + delta * i / (2 * n))
             if hit:
                 return None, hit
-        return samples, None
+        return [a + delta * i / n for i in range(1, n + 1)], None
 
     def move(self, q, touch=(), via=()):
         """Joint-space motion, optionally through one of the `via` postures."""
@@ -435,7 +354,9 @@ class Plan:
                 if second:
                     samples = first + second
                     break
-        if samples is None and np.abs(q - self.q)[:N_ROOT].max() < 1e-9:
+        # the search joins trees grown from both ends and never looks at the goal itself
+        if samples is None and np.abs(q - self.q)[:N_ROOT].max() < 1e-9 \
+                and not self.scene(touch).hits(q):
             columns = np.flatnonzero(np.abs(q - self.q) > 1e-9)
             arm = next((h for h in HANDS if any(INDEX[f"{h}_{n}"] in columns for n in ARM)), None)
             if arm is not None:  # search the whole arm, not only the joints that differ
@@ -464,42 +385,73 @@ class Plan:
         return out
 
     def walk_to(self, q):
-        """Walk with the arms as they are to the root of `q`, turning on arrival.
+        """Walk to the root of `q` and arrive with its arms.
 
         A goal close against furniture is approached from further back: the path ends at
         the nearest free floor behind it, and the last step is checked with the whole body.
+        Where the arms would brush something on the way, the body turns first, and where
+        no turn helps they hang. They take their places before that last step.
         """
         behind = np.array((np.sin(q[2]), np.cos(q[2])))  # yaw 0 faces -z
-        path = None
-        for back in (0.0, 0.1, 0.2, 0.3, 0.45):
+        joints = slice(N_ROOT, N_ROOT + len(reduced.JOINT_NAMES))
+        hanging = self.q.copy()
+        hanging[joints] = rest(self.body)[joints]
+        failure = Failed("no_floor_path")
+        for back, hang in product((0.0, 0.1, 0.2, 0.3, 0.45), (False, True)):
             path = walk(self.world, self.angles, self.q[:2], q[:2] + behind * back)
-            if path is not None:
-                break
-        if path is None:
-            raise Failed("no_floor_path")
-        for point in path[1:]:
+            if path is None:
+                continue
+            saved = len(self.states)
+            try:
+                if hang:
+                    self.arms(hanging)
+                for point in path[1:]:
+                    self.leg(point, q[2])
+                self.turn(q[2])
+                self.arms(q)
+                target = self.q.copy()
+                target[:2] = q[:2]
+                self.move(target)
+                return
+            except Failed as found:
+                failure = found
+                del self.states[saved:]
+        raise failure
+
+    def leg(self, point, facing):
+        """One straight stretch of floor, turned as it can be done."""
+        turns = (None, *(facing + pi * k / 2 for k in (0, 2, 1, -1)))
+        for i, turn in enumerate(turns):
+            saved = len(self.states)
+            try:
+                if turn is not None:
+                    self.turn(turn)
+                target = self.q.copy()
+                target[:2] = point
+                self.move(target)
+                return
+            except Failed:
+                del self.states[saved:]
+                if i == len(turns) - 1:
+                    raise
+
+    def turn(self, yaw):
+        """Turn on the spot, the short way round."""
+        target = self.q.copy()
+        target[2] += (yaw - target[2] + pi) % (2 * pi) - pi
+        self.move(target)
+
+    def arms(self, q):
+        """Take each arm, then the apertures, to those of `q` where the body stands. One arm
+        at a time, so that a way round can be searched for it, and a hand opens only once it
+        is up and away from the thigh."""
+        grips = [INDEX[name] for name in reduced.GRIPS]
+        for columns in (*([INDEX["lean"]] + [INDEX[f"{h}_{n}"] for n in ARM] for h in HANDS),
+                        grips):
             target = self.q.copy()
-            target[:2] = point
-            self.move(target)
-        target = self.q.copy()
-        target[2] = q[2]
-        self.move(target)
-        target = self.q.copy()
-        target[:2] = q[:2]
-        self.move(target)
-
-
-def _stances(body, point, facing, hand):
-    """Candidate roots around a grasp point, nearest to straight-on first."""
-    side = body.shoulder_x if hand == "r" else -body.shoulder_x
-    scale = body.arm_reach / reduced.SYNTHETIC.arm_reach  # a shorter arm stands closer
-    for back in (0.5, 0.58, 0.42, 0.66, 0.35, 0.74):
-        for turn in (0.0, 0.4, -0.4, 0.8, -0.8):
-            yaw = atan2(facing[0], facing[1]) + turn  # yaw 0 faces -z, against +z out
-            yaw = (yaw + pi) % (2 * pi) - pi
-            c, s = np.cos(yaw), np.sin(yaw)
-            right, forward = np.array((c, -s)), np.array((-s, -c))
-            yield np.array((*(point[[0, 2]] - forward * back * scale - right * side), yaw))
+            target[columns] = q[columns]
+            if np.abs(target - self.q).max() > 1e-9:
+                self.move(target)
 
 
 def _face_normal(cs, node, angles):
@@ -516,84 +468,139 @@ def _longer(body):
     return body.grip - reduced.SYNTHETIC.grip
 
 
-def _reach_states(plan, target, hand, stance, rng, back=0.1, aperture=OPEN_APERTURE):
-    """(pre-grasp q, grasp q, finger direction, contact pairs, grip point) at `stance`, or None."""
-    touch = {(f"{hand}_{part}", target.node) for part in ("palm", "thumb", "finger")}
-    normal = _face_normal(plan.cs, target.node, plan.angles)
-    scene = plan.scene(touch)
-    level = -np.array((normal[0], 0, normal[1]))
-    for point, tilt, seed in product(target.points, (0.0, -0.3), list(seeds(plan.body, hand, stance, rng))):
-        hint = (level + (0, tilt, 0)) / hypot(1, tilt)
-        seed = seed.copy()
-        seed[INDEX[f"{hand}_grip"]] = target.width + 0.001
-        q, ok = solve(plan.body, seed, hand, point, target.axis, hint, free_root=False,
-                      iterations=40)
-        if not ok or scene.hits(q):
-            continue
-        direction = grip_frame(plan.body, q, hand)[1]
-        direction = np.array((direction[0], 0, direction[2]))
-        direction /= np.linalg.norm(direction)
-        q[INDEX[f"{hand}_grip"]] = aperture
-        pre, ok = solve(plan.body, q, hand, point - direction * (back + _longer(plan.body)), target.axis, direction,
-                        free_root=False)
-        if ok and not plan.scene().hits(pre):
-            return pre, q, direction, touch, point
-    return None
+def _backs(far, near=0.0):
+    """Steps of the way in or out, `far` first."""
+    return np.linspace(far, near, int(ceil(abs(far - near) / 0.025)) + 1)
 
 
-def _straight(plan, hand, goal, axis, direction, touch, aperture, steps=8, free_root=False):
-    """Move the grip in a straight line."""
-    start = grip_frame(plan.body, plan.q, hand)[0]
-    for i in range(1, steps + 1):
-        seed = plan.q.copy()
-        seed[INDEX[f"{hand}_grip"]] = aperture
-        q, ok = solve(plan.body, seed, hand, start + (goal - start) * i / steps, axis, direction,
-                      free_root=free_root)
-        if not ok:
-            raise Failed("unreachable_along_path")
-        plan.move(q, touch)
+def _where(plan, node, joint=None):
+    """angle -> (grip point, heading into the face) with the door there."""
+    @lru_cache(maxsize=None)
+    def where(angle):
+        angles = {**plan.angles, joint.id: angle} if joint else plan.angles
+        target = Target(plan.cs, node, angles)
+        normal = _face_normal(plan.cs, node, angles)
+        heading = atan2(normal[0], normal[1])
+        if target.jaw is not None:  # the jaw has to lie across the two faces it takes
+            square = atan2(-target.jaw[2], target.jaw[0])
+            heading = square + pi * round((heading - square) / pi)
+        return target.point, heading
+    return where
 
 
-def _hold(plan, target, hand, rng, stance_of_grip=None):
-    """Walk to a stance and close the hand on `target`."""
-    normal = _face_normal(plan.cs, target.node, plan.angles)
-    tried = []
-    for stance in _stances(plan.body, target.point, normal, hand):
-        core = rest(plan.body).copy()
-        core[:3] = stance
-        # torso and legs do not depend on the arm, so a blocked root is rejected early
-        if any(link.endswith(("torso", "leg", "foot")) for link, _ in
-               plan.scene().hits(core, margin=0.002, first=False)):
+def _rules(plan, hand, target=None, door=None, support=None, take=False):
+    """What `follow.clearance` keeps apart at a layer: the allowances of `Scene.hits`.
+    With `take` the target is to be held, and the forearm may come `NEAR` it."""
+    mine = {f"{hand}_{part}" for part in follow.HAND_PARTS}
+
+    def need(layer, link, node):
+        if node in plan.world.floors and link.endswith(("leg", "foot")):
+            return None
+        if link in mine and node == target:
+            return None if layer.back < 0.015 else 0.0
+        if link in mine and node == door:
+            return NEAR
+        if take and link == f"{hand}_fore" and node == target:
+            return NEAR
+        if link == "held" and node == support and layer.back == 0:
+            return None
+        return MARGIN
+
+    return need
+
+
+def _folded(plan):
+    """Both hands at the chest: how the body walks up to things."""
+    return plan.tucked(plan.tucked(plan.q, "l"), "r")
+
+
+def _paths(plan, hand, reach, phi, heights, before, forward):
+    """Motions as [(q, layer)]: the hand in front of the body first, then a level hand, then the
+    most comfortable. Turned motions are counted apart, so preferring the front rules none out.
+    Tipped ones share the starting places and `PATH_TRIES` of the level ones, so where those
+    fill them no tipped motion is tried.
+
+    `before` runs from the grip back to the start; `forward(rows, ancestor)` returns
+    (chain, layers) from the grip to the end.
+    """
+    seeds = reach.sample(before[:2], phi, heights)
+    if not len(seeds):
+        raise Failed("unreachable")
+    back = reach.carry(seeds, np.arange(len(seeds)), before, phi)
+    if len(back) < len(before):
+        raise Failed("path_blocked", ("approach", f"at_{before[len(back)].back:.2f}_back"))
+    rows, _, ancestor = back[-1]
+    # the walk ends with the arm tucked, which needs room too
+    q = np.tile(plan.tucked(reach.q, hand), (len(rows), 1))
+    q[:, :N_ROOT] = rows[:, [follow.X, follow.Z, follow.YAW]]
+    fits = np.flatnonzero(reach.clear(q, rows, before[-1]))
+    if not len(fits):
+        raise Failed("path_blocked", ("no_room_to_stand",))
+    started, first = np.unique(ancestor[fits], return_index=True)
+    enter = dict(zip(started.tolist(), fits[first].tolist()))  # seed -> a way in
+    chain, layers = forward(seeds[started], started)
+
+    paths = []
+    for i, seed in enumerate(chain[-1][2]):
+        into, out = follow.trace(back, enter[int(seed)]), follow.trace(chain, i)
+        paths.append(np.vstack((into[::-1], out[1:])))
+    paths = np.array(paths)
+    layers = before[::-1] + layers[1:]
+    turned = reach.off_front(paths, layers) > FRONT
+    travel = np.abs(np.diff(paths[:, :, [follow.X, follow.Z]], axis=1)).sum((1, 2))
+    comfort = paths[:, :, follow.LEAN].max(1) + travel
+    tipped = np.abs(paths[:, 0, follow.PITCH]) > LEVEL
+    tried = [], []  # starts, facing and turned: the one kind failing does not use up the other
+    for i in np.lexsort((comfort, tipped, turned)):
+        path, starts = paths[i], tried[int(turned[i])]
+        start = path[0, [follow.X, follow.Z, follow.YAW]]
+        if len(starts) == PATH_TRIES or any(np.abs(start - other).max() < 0.1 for other in starts):
             continue
-        found = _reach_states(plan, target, hand, stance, rng)
-        if found is None:
-            continue
-        pre, grasp, direction, touch, point = found
-        if stance_of_grip and not stance_of_grip(grasp):
-            continue
-        saved = len(plan.states), plan.held
+        starts.append(start)
+        samples = reach.dense(reach.smooth(path, layers), layers)
+        if samples is not None:
+            yield samples
+
+
+def _perform(plan, hand, motions, touch=(), near=(), joint=None, held=None, resting=(),
+             after=None):
+    """Take the first of `motions` that the exact test clears, the body can walk to, and
+    `after` can follow. `held(q)` is what `plan.held` becomes at the grasp posture `q`."""
+    failure = Failed("path_blocked")
+    for samples in motions:
+        saved = len(plan.states), plan.held, dict(plan.angles)
         try:
-            tuck = plan.tucked(plan.q, hand)
-            if np.hypot(*(stance[:2] - plan.q[:2])) > 0.02 or abs(stance[2] - plan.q[2]) > 0.02:
-                plan.move(tuck)
-                plan.walk_to(plan.tucked(grasp, hand))
-            tuck = plan.tucked(plan.q, hand)
-            # come at it from well outside whatever it sits in, then straight in
-            entry, ok = solve(plan.body, pre, hand, point - direction * 0.25, target.axis, direction,
-                              free_root=False)
-            plan.move(entry if ok else pre, via=(plan.tucked(plan.q, hand),))
-            _straight(plan, hand, point, target.axis, direction, touch, OPEN_APERTURE, 12)
-            q = plan.q.copy()
-            q[INDEX[f"{hand}_grip"]] = target.width + 0.001
-            plan.move(q, touch)
-            return touch, direction
-        except Failed as failure:
+            grasped = next((q for q, layer in samples if layer.held), None)
+            carried = held(grasped) if held else None
+            scenes, states = {}, []
+            for q, layer in samples:
+                angles = {**saved[2], joint.id: layer.angle} if joint else saved[2]
+                holding = carried if layer.held else saved[1]
+                support = resting if layer.held and layer.back == 0 else ()
+                key = round(layer.angle, 6), layer.held, bool(support)
+                if key not in scenes:
+                    scenes[key] = Scene(plan.world, angles, {*touch, *support}, holding, near)
+                hit = scenes[key].hits(q)
+                if hit:
+                    raise Failed("path_blocked", hit)
+                states.append((q, angles, holding))
+            first = states[0][0]
+            plan.walk_to(plan.tucked(first, hand))
+            plan.move(first, via=(plan.tucked(plan.q, hand),))
+            for q, angles, holding in states[1:]:
+                plan.angles, plan.held = dict(angles), holding
+                plan.push(q)
+            if after:
+                after()
+            return
+        except Failed as found:
+            failure = found
             del plan.states[saved[0]:]
-            tried.append(failure)
-    raise tried[-1] if tried else Failed("unreachable")
+            plan.held, plan.angles = saved[1], saved[2]
+    raise failure
 
 
-def _present(plan, target, hand, rng):
+def _present(plan, target, hand):
     """Walk to an object the hand cannot span and put the open hand against its near face."""
     normal = _face_normal(plan.cs, target.node, plan.angles)
     hint = -np.array((normal[0], 0.0, normal[1]))
@@ -602,55 +609,22 @@ def _present(plan, target, hand, rng):
     # the finger pads reach 22 mm past the grip centre: stop just short of the face
     goal = target.point - hint * (float(np.max((corners - target.point) @ -hint))
                                   + 0.022 + MARGIN + 0.002)
-    for stance in _stances(plan.body, goal, normal, hand):
-        for seed in seeds(plan.body, hand, stance, rng):
-            seed[INDEX[f"{hand}_grip"]] = plan.body.max_aperture
-            q, ok = solve(plan.body, seed, hand, goal, None, hint, free_root=False, iterations=40)
-            if not ok or plan.scene().hits(q):
-                continue
-            saved = len(plan.states)
-            try:
-                plan.move(plan.tucked(plan.q, hand))
-                plan.walk_to(plan.tucked(q, hand))
-                plan.move(q, via=(plan.tucked(plan.q, hand),))
-                return
-            except Failed:
-                del plan.states[saved:]
+    heading = atan2(normal[0], normal[1])
+    reach = follow.Reach(plan.body, hand, _folded(plan), plan.rng, lambda angle: (goal, heading),
+                         lambda angle, held: plan.world.colliders(plan.angles),
+                         _rules(plan, hand))
+    before = [follow.Layer(0.0, plan.body.max_aperture, back=float(s)) for s in _backs(0.1)[::-1]]
+
+    def stay(rows, ancestor):
+        return [(rows, np.arange(len(rows)), ancestor)], before[:1]
+
+    try:
+        _perform(plan, hand, _paths(plan, hand, reach, 0.5, (-0.03, 0.03), before, stay))
+    except Failed:
+        pass  # the reason the task stops is the width, whether or not the hand got there
 
 
-def _swing(plan, joint, handle, target, hand, touch, direction, angles, fixed_stance, rng):
-    """Keep the grip on the handle while the joint goes through `angles`, then let go."""
-    axis = world_transforms(plan.cs, plan.angles)[joint.parent][:3, :3] @ joint.axis
-    for angle in angles:
-        plan.angles[joint.id] = float(angle)
-        point = site(plan.cs, f"{handle}.grip", plan.angles)
-        scene = plan.scene(touch)
-        hint = axis_angle(axis, float(angle) - joint.initial) @ direction  # turn with the door
-        options = [plan.q, *seeds(plan.body, hand, plan.q[:3], rng, 3)]
-        for n, seed in enumerate(options):
-            seed = seed.copy()
-            seed[INDEX[f"{hand}_grip"]] = target.width + 0.001
-            q, ok = solve(plan.body, seed, hand, point, target.axis, hint,
-                          free_root=not fixed_stance)
-            # a jump between solutions is not a motion the hand could make on the handle
-            if ok and np.abs(q - plan.q)[N_ROOT:].max() < 0.35 and \
-                    np.abs(q - plan.q)[:2].max() < 0.08 and not scene.hits(q, margin=0.004):
-                break
-        else:
-            raise Failed("cannot_follow_handle", (joint.child, round(float(angle), 2)))
-        plan.push(q)
-    release = plan.q.copy()
-    release[INDEX[f"{hand}_grip"]] = OPEN_APERTURE
-    plan.move(release, touch)
-    direction = grip_frame(plan.body, plan.q, hand)[1]
-    direction = np.array((direction[0], 0, direction[2])) / hypot(direction[0], direction[2])
-    # the arm ends a swing near its limits, so let the body give way and the wrist turn
-    clear = grip_frame(plan.body, plan.q, hand)[0] - direction * (0.09 + _longer(plan.body))
-    _straight(plan, hand, clear, None, direction, touch, OPEN_APERTURE, 5, free_root=True)
-    plan.move(plan.tucked(plan.q, hand))
-
-
-def open_door(plan, step, hand, fixed_stance, rng):
+def open_door(plan, step, hand, fixed_stance):
     door = step.target
     joint = plan.world.joint_of(door)
     if joint is None:
@@ -658,68 +632,104 @@ def open_door(plan, step, hand, fixed_stance, rng):
     handle = step.via or plan.cs.node(door).parameters.get("task.handle") or door
     target = Target(plan.cs, handle, plan.angles)
     end = min(OPEN_ANGLE, joint.limits[1])
-    angles = np.linspace(joint.initial, end, int(ceil((end - joint.initial) / 0.04)) + 1)[1:]
+    enough = min(OPEN_ENOUGH, end)
+    if joint.initial >= enough:  # nothing to swing, and nothing done that could be claimed
+        raise Failed("nothing_to_swing", (door, round(float(joint.initial), 2)))
+    angles = np.linspace(joint.initial, end, int(ceil((end - joint.initial) / 0.04)) + 1)
+    closed, start = target.width + 0.001, float(joint.initial)
+    layer = follow.Layer
+    reach = follow.Reach(
+        plan.body, hand, _folded(plan), plan.rng, _where(plan, handle, joint),
+        lambda angle, held: plan.world.colliders({**plan.angles, joint.id: angle}),
+        _rules(plan, hand, handle, joint.child), fixed=fixed_stance)
+    # close the hand, and back from there the way it came in
+    before = [layer(start, closed), layer(start, OPEN_APERTURE)]
+    before += [layer(start, OPEN_APERTURE, back=float(s))
+               for s in _backs(0.1 + _longer(plan.body))[::-1][1:]]
+    swing = [layer(start, closed)] + [layer(float(a), closed) for a in angles[1:]]
 
-    def can_swing(grasp):
-        """A stance is only worth walking to if the grip can follow the handle from it."""
-        scene_angles = dict(plan.angles)
-        q = grasp.copy()
-        for angle in angles[::5]:
-            scene_angles[joint.id] = float(angle)
-            point = site(plan.cs, f"{handle}.grip", scene_angles)
-            q, ok = solve(plan.body, q, hand, point, target.axis, free_root=not fixed_stance,
-                          iterations=25)
-            if not ok:
-                return False
-        return True
+    def forward(rows, ancestor):
+        chain = reach.carry(rows, ancestor, swing, PHI_DOOR)
+        reached = float(swing[len(chain) - 1].angle)
+        if reached < enough:
+            raise Failed("cannot_follow_handle", (door, round(reached, 2)))
+        # let go and back out, from as far open as that can be done
+        for last in range(len(chain) - 1, -1, -2):
+            angle = swing[last].angle
+            if angle < enough:
+                break
+            out = [swing[last], layer(angle, OPEN_APERTURE)]
+            out += [layer(angle, OPEN_APERTURE, back=float(s))
+                    for s in _backs(0.09 + _longer(plan.body))[::-1][1:]]
+            rows, _, ancestor = chain[last]
+            away = reach.carry(rows, ancestor, out, PHI_DOOR)
+            if len(away) == len(out):
+                return chain[:last + 1] + away[1:], swing[:last + 1] + out[1:]
+        raise Failed("cannot_let_go", (door, round(reached, 2)))
 
-    missed, failure, furthest = [], None, None  # roots that did not work out
-    for _ in range(STANCE_TRIES):
-        saved = len(plan.states)
-        try:
-            touch, direction = _hold(plan, target, hand, rng, lambda grasp: can_swing(grasp) and all(
-                np.abs(grasp[:N_ROOT] - root).max() >= 0.05 for root in missed))
-        except Failed:
-            if failure is None:
-                raise
-            break
-        missed.append(plan.q[:N_ROOT].copy())
-        try:
-            _swing(plan, joint, handle, target, hand, touch, direction, angles, fixed_stance, rng)
-            return
-        except Failed as found:
-            failure = found
-            if furthest is None or plan.angles[joint.id] > furthest[1]:
-                furthest = plan.states[saved:], plan.angles[joint.id]
-            del plan.states[saved:]
-            plan.angles[joint.id] = joint.initial
-    # keep what the best try did: the verifier judges how far the motion really got
-    plan.states += furthest[0]
-    plan.angles[joint.id] = furthest[1]
-    raise failure
+    heights = target.heights(plan.body)
+    motions = _paths(plan, hand, reach, PHI_DOOR if target.jaw is None else 0.05, heights,
+                     before, forward)
+    mine = [f"{hand}_{part}" for part in follow.HAND_PARTS]
+    _perform(plan, hand, motions, touch={(part, handle) for part in mine},
+             near={(part, joint.child) for part in mine}, joint=joint,
+             after=lambda: plan.move(plan.tucked(plan.q, hand)))
 
 
-def grasp(plan, step, hand, rng, lift=0.03, withdraw=0.24):
+def grasp(plan, step, hand, withdraw=0.24):
     target = Target(plan.cs, step.target, plan.angles)
     if target.width > plan.body.max_aperture - 0.002:
         # still walk up and put the hand in front of it: reach and grip are separate facts
-        _present(plan, target, hand, rng)
+        _present(plan, target, hand)
         raise Failed("object_wider_than_hand", (step.target, round(target.width, 3)))
-    touch, direction = _hold(plan, target, hand, rng)
-    support = plan.cs.node(step.target).parent
-    held_matrix = world_transforms(plan.cs, plan.angles)[step.target]
-    shapes = [c.shape.moved(np.linalg.inv(held_matrix))
-              for c in plan.world.colliders(plan.angles) if c.node in subtree(plan.cs, step.target)]
-    relative = np.linalg.inv(frames(plan.body, plan.q)[f"{hand}_wdev"]) @ held_matrix
-    plan.held = (step.target, hand, relative, shapes)
-    plan.states[-1]["held"] = plan.held
-    resting = {("held", support)}
-    start = grip_frame(plan.body, plan.q, hand)[0]
+    node = step.target
+    support = plan.cs.node(node).parent
+    matrix = world_transforms(plan.cs, plan.angles)[node]
+    parts = subtree(plan.cs, node)
+    own = [c.shape for c in plan.world.colliders(plan.angles) if c.node in parts]
+    shapes = [s.moved(np.linalg.inv(matrix)) for s in own]
+    # an upright cylinder around it: what the batched test carries
+    radius = max(float(np.hypot(*(s.points - target.point)[:, [0, 2]].T).max()) + s.disk + s.radius
+                 for s in own)
+    bounds = [s.aabb() for s in own]
+    bottom, top = min(b[0][1] for b in bounds), max(b[1][1] for b in bounds)
+    enclosing = radius, (top - bottom) / 2, (top + bottom) / 2 - target.point[1]
     closed = target.width + 0.001
-    _straight(plan, hand, start + (0, lift, 0), target.axis, direction, touch | resting, closed, 3)
-    # out past the front of whatever held it; the body may give way
-    _straight(plan, hand, start + (0, lift, 0) - direction * withdraw, target.axis, direction,
-              touch, closed, 8, free_root=True)
+    wide = min(plan.body.max_aperture, max(OPEN_APERTURE, target.width + 0.02))
+    # On a short hand and a thick arm, the forearm's round end at the wrist is all but on the
+    # object. It is then held that much nearer the fingertips.
+    fore = next(c[4] for c in plan.body.capsules if c[0] == f"{hand}_fore")
+    room = plan.body.grip - fore - target.depth / 2
+    set_back = float(np.clip(MARGIN + 0.0015 - room, 0.0, SET_BACK_M))
+    reach = follow.Reach(
+        plan.body, hand, _folded(plan), plan.rng, _where(plan, node),
+        lambda angle, held: plan.world.colliders(plan.angles, parts if held else ()),
+        _rules(plan, hand, node, support=support, take=True), enclosing, set_back=set_back)
+    layer = follow.Layer
+    before = [layer(0.0, closed, held=True), layer(0.0, wide)]
+    before += [layer(0.0, wide, back=float(s))
+               for s in _backs(0.2 + _longer(plan.body))[::-1][1:]]
+    phi = PHI_ITEM if target.jaw is None else 0.05
+
+    def forward(rows, ancestor):
+        # as high off the shelf as the arm allows under what is above it, then out
+        for lift in LIFTS:
+            after = [layer(0.0, closed, held=True)]
+            after += [layer(0.0, closed, lift=lift * i / 2, held=True) for i in (1, 2)]
+            after += [layer(0.0, closed, lift=lift, back=float(s), level=True, held=True)
+                      for s in _backs(withdraw)[::-1][1:]]
+            chain = reach.carry(rows, ancestor, after, phi)
+            if len(chain) == len(after):
+                return chain, after
+        raise Failed("cannot_withdraw", (node, f"at_{after[len(chain)].back:.2f}_back"))
+
+    def held(q):
+        relative = np.linalg.inv(frames(plan.body, q)[f"{hand}_wdev"]) @ matrix
+        return node, hand, relative, shapes
+
+    motions = _paths(plan, hand, reach, phi, target.heights(plan.body), before, forward)
+    _perform(plan, hand, motions, touch={(f"{hand}_{part}", node) for part in follow.HAND_PARTS},
+             near={(f"{hand}_fore", node)}, held=held, resting={("held", support)})
 
 
 def attempt(cs, task, start_xz, hand, fixed_stance, seed=0, body=reduced.SYNTHETIC):
@@ -758,9 +768,9 @@ def attempt(cs, task, start_xz, hand, fixed_stance, seed=0, body=reduced.SYNTHET
                     q[:2] = goal[[0, 2]]
                     plan.walk_to(q)
             elif step.op == "open":
-                open_door(plan, step, use, fixed_stance, rng)
+                open_door(plan, step, use, fixed_stance)
             elif step.op == "grasp_and_remove":
-                grasp(plan, step, use, rng)
+                grasp(plan, step, use)
             else:
                 unsupported = order[position:]
                 break
