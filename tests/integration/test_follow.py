@@ -4,6 +4,7 @@ The GNM test needs `HS_GNM_WEIGHTS` and skips without them.
 """
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -82,7 +83,7 @@ def agrees(q, colliders, centres):
                  for part in parts.values() for c in colliders]
         exact += [g.distance(held, c.shape) - c.shape.error - follow.MARGIN for c in colliders]
         own = [g.distance(parts[a], parts[b]) - follow.SELF_MARGIN for a, b in body.self_pairs()]
-        own += [g.distance(part, held) - follow.SELF_MARGIN
+        own += [g.distance(part, held) - (follow.NEAR if link == "r_fore" else follow.SELF_MARGIN)
                 for link, part in parts.items() if link not in mine]
         into += min(exact, default=reach) < -follow.MARGIN and min(own) > 0
         exact = min(min(exact + own), reach)
@@ -165,6 +166,37 @@ def test_a_body_the_old_search_could_not_move_opens_the_door(kitchen):
     for name in ("collision", "self_collision", "door_motion", "speed", "joint_limits",
                  "step:open", "goals"):
         assert found[name] == "pass", name
+
+
+def short_handed(fore_r):
+    """`SYNTHETIC` with a hand of 80 mm, whose wrist is then 45 mm from the cup it holds, and
+    forearms of radius `fore_r`."""
+    body = reduced.SYNTHETIC
+    capsules = tuple((*c[:4], fore_r) if c[0].endswith("_fore") else c for c in body.capsules)
+    return replace(body, id="short-handed", grip=0.08, capsules=capsules)
+
+
+@pytest.mark.parametrize("hand, fore_r", [("r", 0.043), ("l", 0.048)])
+def test_a_short_hand_on_a_thick_arm_takes_the_cup(kitchen, hand, fore_r):
+    """Held at the grip centre, the forearm's end would be 2 mm from the cup, or 3 mm inside."""
+    scene, task = kitchen
+    body = short_handed(fore_r)
+    plan = planner.attempt(scene, task, _entry(scene, task), hand, False, 0, body)
+    assert plan["failed"] is None and plan["completed"] == ["approach", "open", "take"]
+    found = checks(scene, task, plan, body)
+    for name in ("grasp_geometry", "object_motion", "collision", "self_collision", "step:take",
+                 "goals"):
+        assert found[name] == "pass", name
+    # no grip force or cup mass is supplied here, and visibility is not modelled
+    assert {name for name, status in found.items() if status != "pass"} \
+        == {"grasp_force", "visibility"}
+
+
+def test_a_forearm_too_thick_for_the_set_back_leaves_the_cup(kitchen):
+    """15 mm inside the cup, where the pads only reach a few millimetres further."""
+    scene, task = kitchen
+    plan = planner.attempt(scene, task, _entry(scene, task), "r", False, 0, short_handed(0.06))
+    assert plan["completed"] == ["approach", "open"] and plan["failed"][0] == "take"
 
 
 def test_how_far_the_hand_is_off_straight_ahead():

@@ -26,6 +26,7 @@ WALK_M_S, JOINT_RAD_S, GRIP_M_S = 0.8, 1.2, 0.15  # authored nominal speeds, not
 OPEN_ANGLE = 1.6
 OPEN_ENOUGH = 1.45  # settled for when the full angle cannot be followed
 GRIPPING_M = 0.01
+SET_BACK_M = 0.006  # most an object is held past the grip centre: the pads reach 7 mm past it
 PATH_TRIES = 6  # starting places tried facing, and as many turned, before a step is given up
 LIFTS = 0.03, 0.01  # off the support before it comes out, the second where there is no room
 PHI_DOOR, PHI_ITEM = 0.55, 1.4  # how far the hand may turn off the face's normal
@@ -106,6 +107,8 @@ class Scene:
     def __init__(self, world, angles, touch=(), held=None, near=()):
         self.angles, self.touch, self.held = dict(angles), set(touch), held
         self.near = set(near)  # pairs that need only `NEAR`
+        if held:  # the holding arm ends at the wrist, hardly a finger's length from what it holds
+            self.near.add((f"{held[1]}_fore", held[0]))
         skip = subtree(world.cs, held[0]) if held else ()
         self.floors, self.body = world.floors, world.body
         self.items = [(c.node, c.shape, c.shape.aabb()) for c in world.colliders(angles, skip)]
@@ -152,7 +155,8 @@ class Scene:
         one, two = np.array([(index[a], index[b]) for a, b in pairs]).T
         for k in np.flatnonzero(((low[one] <= high[two]) & (low[two] <= high[one])).all(1)):
             a, b = pairs[k]
-            if g.distance(parts[a], parts[b]) < 0.002:
+            carried = a.startswith("held:") and (b, self.held[0]) in self.near
+            if g.distance(parts[a], parts[b]) < (NEAR if carried else 0.002):
                 found.append((a, b))
                 if first:
                     return found
@@ -177,10 +181,12 @@ class Target:
         if main.kind == "cylinder":
             self.width, height = 2 * main.radius, main.height
             self.jaw = None
+            self.depth = self.width  # along the fingers
         else:
             sizes = np.array(main.size)
             flat = min((0, 2), key=lambda i: sizes[i])
             self.width, height = float(sizes[flat]), float(sizes[1])
+            self.depth = float(sizes[2 - flat])
             self.jaw = matrix[:3, flat]
         self.node = node
         self.middle, self.half = float(centre[1]), height / 2
@@ -482,8 +488,9 @@ def _where(plan, node, joint=None):
     return where
 
 
-def _rules(plan, hand, target=None, door=None, support=None):
-    """What `follow.clearance` keeps apart at a layer: the allowances of `Scene.hits`."""
+def _rules(plan, hand, target=None, door=None, support=None, take=False):
+    """What `follow.clearance` keeps apart at a layer: the allowances of `Scene.hits`.
+    With `take` the target is to be held, and the forearm may come `NEAR` it."""
     mine = {f"{hand}_{part}" for part in follow.HAND_PARTS}
 
     def need(layer, link, node):
@@ -492,6 +499,8 @@ def _rules(plan, hand, target=None, door=None, support=None):
         if link in mine and node == target:
             return None if layer.back < 0.015 else 0.0
         if link in mine and node == door:
+            return NEAR
+        if take and link == f"{hand}_fore" and node == target:
             return NEAR
         if link == "held" and node == support and layer.back == 0:
             return None
@@ -687,10 +696,15 @@ def grasp(plan, step, hand, withdraw=0.24):
     enclosing = radius, (top - bottom) / 2, (top + bottom) / 2 - target.point[1]
     closed = target.width + 0.001
     wide = min(plan.body.max_aperture, max(OPEN_APERTURE, target.width + 0.02))
+    # On a short hand and a thick arm, the forearm's round end at the wrist is all but on the
+    # object. It is then held that much nearer the fingertips.
+    fore = next(c[4] for c in plan.body.capsules if c[0] == f"{hand}_fore")
+    room = plan.body.grip - fore - target.depth / 2
+    set_back = float(np.clip(MARGIN + 0.0015 - room, 0.0, SET_BACK_M))
     reach = follow.Reach(
         plan.body, hand, _folded(plan), plan.rng, _where(plan, node),
         lambda angle, held: plan.world.colliders(plan.angles, parts if held else ()),
-        _rules(plan, hand, node, None, support), enclosing)
+        _rules(plan, hand, node, support=support, take=True), enclosing, set_back=set_back)
     layer = follow.Layer
     before = [layer(0.0, closed, held=True), layer(0.0, wide)]
     before += [layer(0.0, wide, back=float(s))
@@ -715,7 +729,7 @@ def grasp(plan, step, hand, withdraw=0.24):
 
     motions = _paths(plan, hand, reach, phi, target.heights(plan.body), before, forward)
     _perform(plan, hand, motions, touch={(f"{hand}_{part}", node) for part in follow.HAND_PARTS},
-             held=held, resting={("held", support)})
+             near={(f"{hand}_fore", node)}, held=held, resting={("held", support)})
 
 
 def attempt(cs, task, start_xz, hand, fixed_stance, seed=0, body=reduced.SYNTHETIC):

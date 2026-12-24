@@ -220,7 +220,8 @@ def clearance(body, q, room, need=lambda link, node: MARGIN, held=None, hand=Non
     negative where one is too close, and at most `reach`.
 
     `need(link, node)` is the distance that pair must keep, None where it may touch. `held` is
-    (centres, radius, half height) of an upright cylinder around what `hand` carries.
+    (centres, radius, half height) of an upright cylinder around what `hand` carries, which
+    that hand's forearm need only keep `NEAR`.
     """
     shapes = body.shapes({name: q[0, INDEX[name]] for name in reduced.GRIPS})
     at = fk(body, q)
@@ -283,13 +284,14 @@ def clearance(body, q, room, need=lambda link, node: MARGIN, held=None, hand=Non
     others = [i for i, link in enumerate(links)
               if link not in {f"{hand}_{part}" for part in HAND_PARTS}]
     extent = np.array((held_radius, held_half, held_radius)) + SELF_MARGIN + reach
+    keep = np.array([NEAR if link == f"{hand}_fore" else SELF_MARGIN for link in links])
     n, c = np.nonzero(((low[:, others] <= centres[:, None] + extent)
                        & (high[:, others] >= centres[:, None] - extent)).all(2))
     if len(n):
         i = np.array(others)[c]
         dist = _seg_cylinder(a[n, i], b[n, i], centres[n], np.broadcast_to(UP, (len(n), 3)),
                              held_radius, held_half)
-        np.minimum.at(out, n, dist - radius[i] - SELF_MARGIN)
+        np.minimum.at(out, n, dist - radius[i] - keep[i])
     return out
 
 
@@ -309,10 +311,13 @@ class Reach:
 
     `where(angle)` is (grip point, heading into the face) with the door there and `parts(angle)`
     the scene's colliders. `need(layer, link, node)` is as in `clearance`. `held` is (radius,
-    half height, centre above the grip point) of the cylinder around what is carried.
+    half height, centre above the grip point) of the cylinder around what is carried. The object
+    is `set_back` from the grip centre towards the fingertips, the same all along.
     """
 
-    def __init__(self, body, hand, q, rng, where, parts, need, held=None, fixed=False):
+    def __init__(self, body, hand, q, rng, where, parts, need, held=None, fixed=False,
+                 set_back=0.0):
+        self.set_back = set_back
         self.body, self.hand, self.q, self.rng = body, hand, q, rng
         self.where, self.parts, self.need, self.held, self.fixed = where, parts, need, held, fixed
         self.rooms = {}
@@ -334,7 +339,8 @@ class Reach:
         jaw = np.stack((np.cos(turn), zero, -np.sin(turn)), 1) \
             * np.where(rows[:, BRANCH] >= 2, -1.0, 1.0)[:, None]
         away = np.array((np.sin(heading), 0.0, np.cos(heading))) if layer.level else -down
-        grip = point + UP * (rows[:, H] + layer.lift)[:, None] + layer.back * away
+        grip = point + UP * (rows[:, H] + layer.lift)[:, None] + layer.back * away \
+            - self.set_back * down
         return grip, np.stack((jaw, -down, np.cross(jaw, -down)), 2)
 
     def postures(self, rows, layer):
@@ -356,8 +362,9 @@ class Reach:
         held = None
         if layer.held:
             radius, half, rise = self.held
-            grip, _ = self.hands(rows, layer)
-            held = grip + UP * (rise - rows[:, H])[:, None], radius, half
+            grip, rotation = self.hands(rows, layer)
+            centres = grip - self.set_back * rotation[:, :, 1]  # column 1 points up the hand
+            held = centres + UP * (rise - rows[:, H])[:, None], radius, half
         return clearance(self.body, q, self.room(layer), lambda link, node: self.need(layer, link, node),
                          held, self.hand)
 
