@@ -26,10 +26,10 @@ WALK_M_S, JOINT_RAD_S, GRIP_M_S = 0.8, 1.2, 0.15  # authored nominal speeds, not
 OPEN_ANGLE = 1.6
 OPEN_ENOUGH = 1.45  # settled for when the full angle cannot be followed
 GRIPPING_M = 0.01
-PATH_TRIES = 6  # motions with different places to start, before a step is given up
+PATH_TRIES = 6  # starting places tried facing, and as many turned, before a step is given up
 LIFTS = 0.03, 0.01  # off the support before it comes out, the second where there is no room
 PHI_DOOR, PHI_ITEM = 0.55, 1.4  # how far the hand may turn off the face's normal
-LEVEL = 0.1  # a hand tipped more than this is used only where a leveller one cannot
+LEVEL = 0.1  # a hand tipped more than this is tried after the level ones
 FRONT = pi / 3  # likewise a hand further than this from straight ahead of the body
 ARM = follow.ARM
 HANDS = ("r", "l")
@@ -505,18 +505,11 @@ def _folded(plan):
     return plan.tucked(plan.tucked(plan.q, "l"), "r")
 
 
-def _complete(reach, rows, ancestor, layers, phi, reason, detail):
-    """`reach.carry`, which has to get to the last layer."""
-    chain = reach.carry(rows, ancestor, layers, phi)
-    if len(chain) < len(layers):
-        stuck = layers[len(chain)]
-        raise Failed(reason, (*detail, f"at_{stuck.back:.2f}_back"))
-    return chain
-
-
 def _paths(plan, hand, reach, phi, heights, before, forward):
-    """Motions as [(q, layer)]: the hand in front of the body, then a level hand, then the most
-    comfortable first. Neither preference rules a motion out.
+    """Motions as [(q, layer)]: the hand in front of the body first, then a level hand, then the
+    most comfortable. Turned motions are counted apart, so preferring the front rules none out.
+    Tipped ones share the starting places and `PATH_TRIES` of the level ones, so where those
+    fill them no tipped motion is tried.
 
     `before` runs from the grip back to the start; `forward(rows, ancestor)` returns
     (chain, layers) from the grip to the end.
@@ -524,7 +517,9 @@ def _paths(plan, hand, reach, phi, heights, before, forward):
     seeds = reach.sample(before[:2], phi, heights)
     if not len(seeds):
         raise Failed("unreachable")
-    back = _complete(reach, seeds, np.arange(len(seeds)), before, phi, "path_blocked", ("approach",))
+    back = reach.carry(seeds, np.arange(len(seeds)), before, phi)
+    if len(back) < len(before):
+        raise Failed("path_blocked", ("approach", f"at_{before[len(back)].back:.2f}_back"))
     rows, _, ancestor = back[-1]
     # the walk ends with the arm tucked, which needs room too
     q = np.tile(plan.tucked(reach.q, hand), (len(rows), 1))
@@ -628,8 +623,9 @@ def open_door(plan, step, hand, fixed_stance):
     handle = step.via or plan.cs.node(door).parameters.get("task.handle") or door
     target = Target(plan.cs, handle, plan.angles)
     end = min(OPEN_ANGLE, joint.limits[1])
-    if joint.initial > end:  # nothing to swing, and nothing done that could be claimed
-        raise Failed("already_open", (door, round(float(joint.initial), 2)))
+    enough = min(OPEN_ENOUGH, end)
+    if joint.initial >= enough:  # nothing to swing, and nothing done that could be claimed
+        raise Failed("nothing_to_swing", (door, round(float(joint.initial), 2)))
     angles = np.linspace(joint.initial, end, int(ceil((end - joint.initial) / 0.04)) + 1)
     closed, start = target.width + 0.001, float(joint.initial)
     layer = follow.Layer
@@ -646,7 +642,6 @@ def open_door(plan, step, hand, fixed_stance):
     def forward(rows, ancestor):
         chain = reach.carry(rows, ancestor, swing, PHI_DOOR)
         reached = float(swing[len(chain) - 1].angle)
-        enough = min(OPEN_ENOUGH, end)
         if reached < enough:
             raise Failed("cannot_follow_handle", (door, round(reached, 2)))
         # let go and back out, from as far open as that can be done

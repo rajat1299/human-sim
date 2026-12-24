@@ -430,7 +430,9 @@ class Reach:
         noise = self.rng.standard_normal(rows.shape) * SIGMA
         noise *= self.rng.choice((0.3, 1.0, 2.0), (len(rows), 1))
         out = rows.copy()
-        if not self.fixed:
+        if self.fixed:
+            noise[:, [X, Z, YAW]] = 0
+        else:
             # half of them move bodily with the hand, so it stays as it was to the rest
             go = self.rng.random(len(rows)) < 0.5
             turn = (self.where(layer.angle)[1] - self.where(before.angle)[1] + pi) % (2 * pi) - pi
@@ -439,8 +441,6 @@ class Reach:
             x, z = rows[go, X] - p0[:, 0], rows[go, Z] - p0[:, 2]
             out[go, X], out[go, Z] = p1[:, 0] + c * x + s * z, p1[:, 2] - s * x + c * z
             out[go, YAW] += turn
-        if self.fixed:
-            noise[:, [X, Z, YAW]] = 0
         out += noise
         out[:, PHI] = np.clip(out[:, PHI], -phi, phi)
         return out
@@ -501,7 +501,7 @@ class Reach:
 
     def dense(self, path, layers):
         """[(q, layer)] finely enough to be a motion, the hand exact at each. None if not."""
-        first, ok = self.postures(path[:1], layers[0])
+        first, _ = self.postures(path[:1], layers[0])
         out = [(first[0], layers[0])]
         for k in range(1, len(layers)):
             a, b = layers[k - 1], layers[k]

@@ -67,12 +67,13 @@ def test_what_is_carried_comes_straight_out_of_the_face():
 
 def agrees(q, colliders, centres):
     """Batched clearance against the exact distances, with a cup at `centres` in the right hand.
-    Returns how many postures were clear and how many overlapped something."""
+    Returns how many postures were clear, how many overlapped something, and how many of those
+    overlapped a collider and nothing of their own."""
     body, radius, half, reach = reduced.SYNTHETIC, 0.035, 0.05, 0.3
     mine = {f"r_{part}" for part in follow.HAND_PARTS}
     found = follow.clearance(body, q, follow.Room(colliders), held=(centres, radius, half),
                              hand="r", reach=reach)
-    apart = overlapping = 0
+    apart = overlapping = into = 0
     for i in range(len(q)):
         parts = {link: shape for link, (_, shape) in planner.capsules(body, q[i]).items()}
         held = g.cylinder(np.array(((1, 0, 0, centres[i, 0]), (0, 1, 0, centres[i, 1]),
@@ -80,17 +81,18 @@ def agrees(q, colliders, centres):
         exact = [g.distance(part, c.shape) - c.shape.error - follow.MARGIN
                  for part in parts.values() for c in colliders]
         exact += [g.distance(held, c.shape) - c.shape.error - follow.MARGIN for c in colliders]
-        exact += [g.distance(parts[a], parts[b]) - follow.SELF_MARGIN for a, b in body.self_pairs()]
-        exact += [g.distance(part, held) - follow.SELF_MARGIN
-                  for link, part in parts.items() if link not in mine]
-        exact = min(min(exact), reach)
+        own = [g.distance(parts[a], parts[b]) - follow.SELF_MARGIN for a, b in body.self_pairs()]
+        own += [g.distance(part, held) - follow.SELF_MARGIN
+                for link, part in parts.items() if link not in mine]
+        into += min(exact, default=reach) < -follow.MARGIN and min(own) > 0
+        exact = min(min(exact + own), reach)
         if exact > 0:
             apart += 1
             assert found[i] <= exact + 0.001 and found[i] >= exact - 0.001, i
         elif exact < -follow.MARGIN:  # overlapping: any depth will do, as long as it is seen
             overlapping += 1
             assert found[i] < 0, i
-    return apart, overlapping
+    return apart, overlapping, into
 
 
 def scenery(scene):
@@ -108,7 +110,7 @@ def test_batched_clearance_agrees_with_the_exact_distances(kitchen):
     q[:, 3:-2] = np.clip(q[:, 3:-2] + rng.uniform(-0.7, 0.7, q[:, 3:-2].shape), low[:-2], high[:-2])
     q[:, :3] = rng.uniform((-1.2, 0.5, -1.0), (1.2, 1.5, 1.0), (60, 3))
     centres = rng.uniform((-0.3, 1.5, 0.1), (0.3, 1.9, 0.6), (60, 3))  # a cup carried about
-    apart, _ = agrees(q, scenery(scene), centres)
+    apart = agrees(q, scenery(scene), centres)[0]
     assert 10 < apart < 55  # some clear, some touching
 
 
@@ -121,8 +123,8 @@ def test_batched_clearance_sees_the_round_things(kitchen):
     for c in round_:
         q = postures("r", point=c.shape.points.mean(0))[3][:30]
         q[:, :2] += rng.uniform(-0.05, 0.05, (len(q), 2))  # off the thing and into it
-        apart, overlapping = agrees(q, round_, np.full((len(q), 3), 5.0))  # the cup far off
-        assert apart > 3 and overlapping > 3, c.node
+        apart, _, into = agrees(q, round_, np.full((len(q), 3), 5.0))  # the cup far off
+        assert apart > 3 and into > 3, (c.node, apart, into)
 
 
 def test_batched_clearance_sees_what_is_carried_against_the_body():
@@ -135,7 +137,7 @@ def test_batched_clearance_sees_what_is_carried_against_the_body():
         turn = rng.uniform(0, 2 * np.pi)
         out = shape.radius + 0.035 + rng.uniform(-0.02, 0.02)
         centres[i] = shape.points.mean(0) + out * np.array((np.cos(turn), 0.0, np.sin(turn)))
-    apart, overlapping = agrees(q, [], centres)
+    apart, overlapping, _ = agrees(q, [], centres)
     assert apart > 3 and overlapping > 10
 
 
@@ -165,17 +167,37 @@ def test_a_body_the_old_search_could_not_move_opens_the_door(kitchen):
         assert found[name] == "pass", name
 
 
-@pytest.mark.parametrize("front", [planner.FRONT, 0.0])
+def test_how_far_the_hand_is_off_straight_ahead():
+    """Yaw 0 faces -z and yaw turns about +y; the angle is unsigned and wraps at pi."""
+    point = np.array((0.4, 1.2, -0.3))
+    reach = follow.Reach(reduced.SYNTHETIC, "r", planner.rest(reduced.SYNTHETIC), None,
+                         lambda angle: (point, 0.0), None, None)
+    # (bearing of the grip from the root, yaw, how far off), bearings counted as yaw is
+    cases = np.array(((0, 0, 0), (0.3, 0.3, 0), (np.pi / 2, 0, np.pi / 2), (0.5, -0.2, 0.7),
+                      (-0.5, 0.2, 0.7), (np.pi, 0, np.pi), (3.1, -3.1, 2 * np.pi - 6.2),
+                      (-3.1, 3.1, 2 * np.pi - 6.2), (0.1, 2 * np.pi, 0.1)))
+    bearing, yaw, off = cases.T
+    paths = np.zeros((len(cases), 2, 9))
+    paths[:, :, follow.X] = (point[0] + 0.5 * np.sin(bearing))[:, None]
+    paths[:, :, follow.Z] = (point[2] + 0.5 * np.cos(bearing))[:, None]
+    paths[:, :, follow.YAW] = yaw[:, None]
+    layers = [follow.Layer(0.0, 0.05)] * 2
+    assert np.allclose(reach.off_front(paths, layers), off)
+    paths[0, 1, follow.YAW] = 1.0  # the most over the layers
+    assert np.isclose(reach.off_front(paths, layers)[0], 1.0)
+
+
+@pytest.mark.parametrize("front", [planner.FRONT, 0.0, np.inf])
 def test_the_hand_is_kept_in_front_of_the_body_where_it_can_be(kitchen, monkeypatch, front):
-    """With no motion counting as in front (0), one is still found."""
+    """The order is by comfort alone when no motion counts as in front (0), where one is still
+    found, or every motion does (inf). This hand then swings the door well off to the side."""
     scene, task = kitchen
+    preferred = front == planner.FRONT
     monkeypatch.setattr(planner, "FRONT", front)
     task = only(task, "approach", "open")
     body = reduced.SYNTHETIC
     plan = planner.attempt(scene, task, _entry(scene, task), "r", False)
     assert plan["failed"] is None and plan["completed"] == ["approach", "open"]
-    if not front:
-        return
     off = []
     for before, state in zip(plan["states"], plan["states"][1:]):
         if state["angles"] != before["angles"]:  # while the door swings
@@ -183,17 +205,20 @@ def test_the_hand_is_kept_in_front_of_the_body_where_it_can_be(kitchen, monkeypa
             to = planner.grip_frame(body, q, "r")[0][[0, 2]] - q[:2]
             ahead = -np.array((np.sin(q[2]), np.cos(q[2])))
             off.append(np.degrees(np.arccos(to @ ahead / np.linalg.norm(to))))
-    assert off and max(off) < 65
+    assert off and (max(off) < 65 if preferred else max(off) > 70)
 
 
-def test_a_door_already_past_the_angle_asked_is_not_claimed(kitchen):
+@pytest.mark.parametrize("initial, limits", [(1.8, (0.0, 1.8)), (1.5, (0.0, 1.5)),
+                                             (0.0, (-1.6, 0.0))])
+def test_a_door_with_nothing_to_swing_is_not_claimed_opened(kitchen, initial, limits):
+    """Past the angle asked, at its limit short of it, and one whose limits are all below."""
     scene, task = kitchen
     data = scene.model_dump(mode="json", by_alias=True)
     for joint in data["scene"]["joints"]:
-        joint["initial"] = joint["limits"][1] = 1.8
+        joint["initial"], joint["limits"] = initial, list(limits)
     opened = CompiledScene.model_validate_json(json.dumps(data))
     plan = planner.attempt(opened, task, _entry(opened, task), "r", False)
-    assert plan["completed"] == ["approach"] and plan["failed"][:2] == ("open", "already_open")
+    assert plan["completed"] == ["approach"] and plan["failed"][:2] == ("open", "nothing_to_swing")
 
 
 def test_a_handle_behind_a_screen_stays_unresolved(kitchen):
