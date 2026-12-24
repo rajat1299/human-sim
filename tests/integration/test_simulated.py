@@ -432,6 +432,9 @@ def test_the_label_and_assumptions_reach_the_page_and_the_table(saved):
     assert bundle.run.verified and SIMULATED_LABEL in bundle.run.fixture_label
     assert "assumption:cup.mass_kg=0.3" in bundle.run.notes
     assert any("visibility" in n for n in bundle.run.notes)
+    assert any("verified_task_mass" in n and "simulated passes, not verified ones" in n
+               and "not tested on real people" in n for n in bundle.run.notes)
+    assert any(all(item in n for item in simulated.NOT_REVERIFIED) for n in bundle.run.notes)
     assert all(c.recommendation.startswith(SIMULATED_LABEL) for c in bundle.comparisons)
     assert bundle.search == result["optimize"]
     passed, = [t for t in bundle.trials if t.status == "pass"]
@@ -480,12 +483,15 @@ def test_a_recommended_design_still_shows_the_verdicts_reasons():
         f"{SIMULATED_LABEL}: the simulation recommends lower. Noted: only part was searched.")
 
 
-def test_grid_designs_the_experiment_did_not_name_reach_the_page(tmp_path, monkeypatch):
+@pytest.mark.parametrize("declared", [["lower-10-forward-10"], ["lower-10-forward-10", "base"]],
+                         ids=["base not declared", "base declared last"])
+def test_grid_designs_the_experiment_did_not_name_reach_the_page(tmp_path, monkeypatch, declared):
     monkeypatch.setattr(simulated, "_specs", lambda spec, name: [None] if name == "search" else [])
     monkeypatch.setattr(simulated, "_plan", lambda run, stance, hand: standing(run))
     monkeypatch.setattr(page, "JOBS", 1)
     spec = json.loads(STUDY.read_text())
-    spec["designs"] = [d for d in spec["designs"] if d["id"] == "lower-10-forward-10"]
+    designs = {d["id"]: d for d in spec["designs"]}
+    spec["designs"] = [designs[name] for name in declared]
     simulated.recommend(Experiment.model_validate_json(json.dumps(spec)), tmp_path, **SETTINGS)
     bundle = runs.load(tmp_path)
     assert [d.id for d in bundle.designs][0] == "base"

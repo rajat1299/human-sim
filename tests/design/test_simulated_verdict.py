@@ -71,7 +71,8 @@ def test_a_clear_winner_is_only_ever_the_simulated_recommendation(monkeypatch, n
     assert preview["recommended"] is False
     assert preview["simulated"] == {
         "label": SIMULATED_LABEL, "recommended": True,
-        "assumptions": sorted(ASSUMED), "not_assessed": list(NOT_ASSESSED)}
+        "assumptions": sorted(ASSUMED), "not_assessed": list(NOT_ASSESSED),
+        "reasons": verdict["reasons"]}
     other = export_patch(result, "shelf.top_y=-0.05", SPACE)["review"]
     assert other["simulated"]["recommended"] is False
 
@@ -80,10 +81,12 @@ def test_mostly_unknown_recommends_nothing_and_says_why():
     def mostly(edits, i):
         return "pass" if edits and i % 4 == 0 else "unknown"
 
-    verdict = run(source(mostly))["simulated"]
+    result = run(source(mostly))
+    verdict = result["simulated"]
     assert verdict["recommended"] is None and verdict["confirmed"] == []
     assert any("no candidate has a positive conservative improvement" in r
                for r in verdict["reasons"])
+    assert export_patch(result, BEST, SPACE)["review"]["simulated"]["reasons"] == verdict["reasons"]
 
 
 @pytest.mark.parametrize("status", ["pass", "fail"])

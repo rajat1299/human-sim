@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { formatValue, shownText } from "../../studio/src/logic";
+import { formatValue, ownSearch, shownText, simulatedRun } from "../../studio/src/logic";
 import { ANALYTIC, INVENTED, MOTION, SERVICE } from "./playwright.config";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -349,11 +349,28 @@ test("a simulated recommendation is shown with its label beside it", async ({ pa
   execFileSync("uv", ["run", "python", "-m", "tests.browser.invented", path, "--simulated"], { cwd: ROOT });
   await open(page, pathToFileURL(path).href);
   const label = "simulated, not tested on real people";
-  await expect(page.locator("#header")).toContainText(label);
+  await expect(page.locator("#header")).toContainText(`SIMULATED · ${label}`);
+  await expect(page.locator("#header")).not.toContainText("FIXTURE ·");
+  const search = page.locator("#record-search [role=note]");
+  await expect(search).toContainText(`${label.toUpperCase()} · The search of the simulated study shown.`);
+  await expect(search).toContainText("Claimed by this run, not confirmed.");
+  await expect(search).toContainText("simulated passes, not verified ones");
+  await expect(search).not.toContainText("FROM A SEPARATE FILE");
   const shown = page.locator("#recommendation");
   await expect(shown).toBeVisible();
   await expect(shown).toContainText(`${label}: the simulation recommends lower.`);
   await expect(shown).toContainText("Not assessed: visibility");
+});
+
+test("a search record is the study's own only if the comparisons shown came from it", () => {
+  const bundle = (fixture_label: string, record: object) => ({
+    run: { fixture_label }, comparisons: [{ record }],
+    search: { simulated: { label: "simulated" }, candidates: [{ comparison: { change: 1 } }] },
+  }) as any;
+  expect(ownSearch(bundle("simulated. Synthetic.", { change: 1 }))).toBe(true);
+  expect(ownSearch(bundle("simulated. Synthetic.", { change: 2 }))).toBe(false); // --design replaced it
+  expect(ownSearch(bundle("Constructed example", { change: 1 }))).toBe(false);
+  expect(simulatedRun(bundle("Constructed example", { change: 1 }))).toBeUndefined();
 });
 
 test.describe("motion run from the engine", () => {

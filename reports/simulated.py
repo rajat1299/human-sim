@@ -171,9 +171,10 @@ def _bundle(path, spec, result, verified):
     # the search also evaluates grid points the experiment did not name
     for candidate in result["optimize"]["candidates"]:
         name = result["shown"][candidate["id"]]["design"]
-        if name not in scenes:  # the studio takes the first design as the baseline
-            designs.insert(len(designs) if candidate["edits"] else 0,
-                           built(name, candidate["edits"]))
+        if name not in scenes:
+            designs.append(built(name, candidate["edits"]))
+    # the studio takes the first design as the baseline, whatever order the experiment declares
+    designs.sort(key=lambda d: bool(d["edits_m"]))
     known = {d["id"]: {n["id"] for n in d["scene"]} for d in designs}
 
     keys = sorted({key for c in result["optimize"]["candidates"]
@@ -216,6 +217,10 @@ def _bundle(path, spec, result, verified):
              *verdict["assumptions"],
              "A pass is a motion that passed every check but visibility. An unknown is not a "
              "failure.",
+             "Counts in the design search record, such as verified_task_mass, are simulated "
+             "passes, not verified ones, and are not tested on real people.",
+             "Checking the saved records again cannot show: "
+             f"{'; '.join(simulated.NOT_REVERIFIED)}.",
              f"Motions are shown for passing trials only, at most {frames} of their samples each. "
              "Every motion is in the study's outcomes directory.",
              "The held-out confirmation trials are not listed; the search record summarises them."]

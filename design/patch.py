@@ -79,5 +79,6 @@ def export_patch(result, candidate_id, space):
     if simulated:  # never `recommended`; the simulated answer goes with its label
         out["review"]["simulated"] = {
             "label": simulated["label"], "recommended": simulated["recommended"] == candidate_id,
-            "assumptions": simulated["assumptions"], "not_assessed": simulated["not_assessed"]}
+            "assumptions": simulated["assumptions"], "not_assessed": simulated["not_assessed"],
+            "reasons": simulated["reasons"]}
     return out
