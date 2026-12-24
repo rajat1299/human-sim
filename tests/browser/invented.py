@@ -3,14 +3,18 @@ a trajectory, forces, a collision, an unknown, an error, a missing trial and mix
 validity. TEST DATA ONLY. No number here comes from any model or measurement.
 
     python -m tests.browser.invented out.json
+    python -m tests.browser.invented out.html --simulated   # an offline page of simulated wording
 """
 
 import json
 import sys
 from pathlib import Path
 
+from contracts.records import NOT_ASSESSED, SIMULATED_LABEL
 from reports.bundle import Bundle
+from reports.export import report_html
 from reports.runs import DOCS
+from reports.simulated import _recommendations
 
 LABEL = "INVENTED TEST DATA. Made up to exercise the interface; it describes no one."
 SOURCE = "invented test data v0"
@@ -119,6 +123,25 @@ def invented_bundle() -> Bundle:
     }))
 
 
+def simulated_bundle() -> Bundle:
+    """The invented run, worded as the reports layer words a simulated recommendation."""
+    result = {
+        "optimize": {
+            "simulated": {"label": SIMULATED_LABEL, "recommended": "shelf.top_y=-0.15",
+                          "reasons": [], "assumptions": [], "not_assessed": list(NOT_ASSESSED)},
+            "candidates": [{"id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]],
+                            "comparison": {"change": {"lower": 0.25, "upper": 0.5}}}],
+        },
+        "shown": {"base": {"design": "base"}, "shelf.top_y=-0.15": {"design": "lower"}},
+    }
+    data = invented_bundle().model_dump(mode="json", by_alias=True)
+    data["comparisons"], data["search"] = _recommendations(result), result["optimize"]
+    data["run"]["fixture_label"] = f"{SIMULATED_LABEL}. {LABEL}"
+    return Bundle.model_validate_json(json.dumps(data))
+
+
 if __name__ == "__main__":
-    Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
-    Path(sys.argv[1]).write_text(invented_bundle().model_dump_json(by_alias=True))
+    out = Path(sys.argv[1])
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(report_html(simulated_bundle()) if sys.argv[2:] == ["--simulated"]
+                   else invented_bundle().model_dump_json(by_alias=True))

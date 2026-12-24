@@ -152,6 +152,8 @@ def _published(profile):
 class _Trial:
     """Everything about a trial that follows from its inputs alone."""
 
+    scope = SCOPE
+
     def __init__(self, source, design, policy, stances, facts, grip_force_n, seed,
                  body=None, profile=None):
         scenario, self.scene, self.task, edits = prepare(source, design, facts)
@@ -169,20 +171,12 @@ class _Trial:
         settings = {"planner": "articulated-v1", "stances": ",".join(stances),
                     **{FACT + k: v for k, v in self.facts.items()}}
         model = _body(body)  # which body is the record's `humans`, not a solver setting
-        limits, published_grip, used, ends = {}, None, [], set()
         if profile is not None:
             settings["profile"] = profile
-            limits, published_grip, used, ends = _published(profile)
-            if grip_force_n is not None:  # a supplied force replaces the published one
-                published_grip, used = None, [u for u in used if "grip_strength" not in u]
         if grip_force_n is not None:
             settings["grip_force_n"] = float(grip_force_n)
-        self.body = model = model.with_limits(limits)
-        force = grip_force_n if grip_force_n is not None else published_grip
-        record = self.record = model.human(
-            force, reduced.SOURCE if published_grip is None else "published_group_value",
-            "published_group_values_and_authored" if limits else reduced.SOURCE)
-        self.declared = self._declared(model, profile, ends, grip_force_n, published_grip, used)
+        record = self._equip(model, profile, grip_force_n)
+        model = self.body
         self.trial = make_trial(
             input_digest=canonical_digest(spec.model_dump(mode="json", by_alias=True)),
             scene=self.scene.name, scene_revision=self.scene.digest,
@@ -193,6 +187,25 @@ class _Trial:
             solver_config={**settings, "producer": canonical_digest(revision())},
             asset_hashes={"scene": self.scene.digest, "task": self.task.digest(),
                           "humans": {record.id: model.digest(record)}})
+        self._strategies(chosen, stances)
+
+    def _equip(self, model, profile, grip_force_n):
+        """Give the body its profile's limits and strength; returns its shared record."""
+        limits, published_grip, used, ends = {}, None, [], set()
+        if profile is not None:
+            limits, published_grip, used, ends = _published(profile)
+            if grip_force_n is not None:  # a supplied force replaces the published one
+                published_grip, used = None, [u for u in used if "grip_strength" not in u]
+        self.body = model = model.with_limits(limits)
+        force = grip_force_n if grip_force_n is not None else published_grip
+        self.record = model.human(
+            force, reduced.SOURCE if published_grip is None else "published_group_value",
+            "published_group_values_and_authored" if limits else reduced.SOURCE)
+        self.declared = self._declared(model, profile, ends, grip_force_n, published_grip, used)
+        return self.record
+
+    def _strategies(self, chosen, stances):
+        """What the policy allows to be attempted, and what of it is not modelled."""
         self.unsupported = []
         if len(self.task.actors) != 1:
             self.unsupported.append("multiple_actors_not_implemented")
@@ -255,7 +268,7 @@ class _Trial:
         report = verify(self.record, self.scene, self.task, trajectory, self.body)
         strategy = f"{stance}/{hand}"
         key = evidence_digest(self.trial.trial_key, canonical_digest([strategy, trajectory]))
-        checks = [dict(schema="human-sim.check.v1", scope=SCOPE, **check, evidence=key)
+        checks = [dict(schema="human-sim.check.v1", scope=self.scope, **check, evidence=key)
                   for check in report["checks"]]
         for c in checks:  # no mass, friction or strength here was measured for this trial
             if c["predicate"] == "grasp_force" and c["status"] != "unknown":

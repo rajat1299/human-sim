@@ -193,6 +193,21 @@ export function pairings(
   });
 }
 
+/** The label of a simulated study, only when the run shown says it is that study. */
+export function simulatedRun(bundle: Bundle): string | undefined {
+  const label = (bundle.search?.simulated as { label?: string } | null | undefined)?.label;
+  return label && bundle.run.fixture_label?.startsWith(label) ? label : undefined;
+}
+
+/** True when a simulated study's search record is its own: the comparisons shown were copied from
+ * it. A record loaded with --design does not match them. */
+export function ownSearch(bundle: Bundle): boolean {
+  const candidates = (bundle.search?.candidates ?? []) as { comparison?: unknown }[];
+  const records = (bundle.comparisons ?? []).flatMap((c) => (c.record ? [JSON.stringify(c.record)] : []));
+  return Boolean(simulatedRun(bundle)) && records.length > 0
+    && records.every((r) => candidates.some((c) => JSON.stringify(c.comparison) === r));
+}
+
 /** Stored violations with a time, soonest first. */
 export function violations(checks: Check[]): Check[] {
   return checks

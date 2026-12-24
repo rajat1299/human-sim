@@ -11,6 +11,12 @@ Status = Literal["pass", "fail", "unknown", "error"]
 Bounds = tuple[float, float]
 Parameters = dict[Name, str | float | bool]
 
+# A verdict on simulated bodies, kept apart from the verified pass: its scope, the words that
+# go with it wherever it is shown, and what it never assesses.
+SIMULATED_SCOPE = "simulated_retrieve_v1"
+SIMULATED_LABEL = "simulated, not tested on real people"
+NOT_ASSESSED = ("visibility", "balance_and_gait", "dynamics", "cost")
+
 
 class Transform(Record):
     translation: Vec3

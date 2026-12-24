@@ -35,7 +35,11 @@ def diagnostic() -> Bundle:
 
 
 def load(path) -> Bundle:
-    """A run directory written by `hs run` or `hs scenario`."""
+    """A run directory written by `hs run`, `hs scenario` or `hs recommend`."""
+    if (Path(path) / "result.json").is_file() and not (Path(path) / "manifest.json").exists():
+        from .simulated import load as load_study
+
+        return load_study(path)
     return _checked(replay(path))
 
 

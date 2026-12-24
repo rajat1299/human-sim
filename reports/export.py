@@ -29,7 +29,12 @@ def checks_csv(bundle: Bundle) -> str:
     """
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
-    writer.writerow(COLUMNS)
+    columns, limits = COLUMNS, ()
+    if simulated := (bundle.search or {}).get("simulated"):
+        columns += ("not_assessed_and_assumptions",)
+        limits = (f"not assessed: {', '.join(simulated['not_assessed'])}. "
+                  f"assumptions of the study: {'; '.join(simulated['assumptions'])}",)
+    writer.writerow(columns)
     run = bundle.run
     expected = len(bundle.designs) * len(bundle.bodies) * len({*bundle.policies, *(t.policy for t in bundle.trials)})
     complete = ("no" if not run.complete or len(bundle.trials) < expected
@@ -51,7 +56,7 @@ def checks_csv(bundle: Bundle) -> str:
                     "yes" if attempt.id == trial.witness else "no"] if attempt else [None] * 4
             row += [c.id, c.predicate, c.status, c.reason, c.measured, c.threshold, c.margin,
                     c.unit, c.source, c.evidence] if c else [None] * 10
-            writer.writerow([_cell(v) for v in row])
+            writer.writerow([_cell(v) for v in (*row, *limits)])
     return out.getvalue()
 
 

@@ -1,7 +1,7 @@
 import type { Attempt, Bundle, Check, Design1 as Design, Experiment, Trial } from "./bundle";
 import {
   BADGE, REASONS, STATUSES, changedChecks, findTrial, formatNumber, formatValue, measuresOf, shownText, visible, nearestIndex,
-  ordered, pairings, staleDesigns, statusFor, unpaired, unrunDesigns, unusable, violations,
+  ordered, ownSearch, pairings, simulatedRun, staleDesigns, statusFor, unpaired, unrunDesigns, unusable, violations,
   type Pairing, type Shown,
 } from "./logic";
 import { COLORS, METRES_PER_NEWTON, View, type Preset } from "./view";
@@ -137,7 +137,8 @@ function renderHeader(): void {
   const provisional = bundle.trials.filter((t) => t.validity === "provisional").length;
   fill("header",
     h("h1", {}, bundle.run.title),
-    bundle.run.fixture_label && h("p", { className: "banner", role: "note" }, `FIXTURE · ${bundle.run.fixture_label}`),
+    bundle.run.fixture_label && h("p", { className: "banner", role: "note" },
+      `${simulatedRun(bundle) ? "SIMULATED" : "FIXTURE"} · ${bundle.run.fixture_label}`),
     !bundle.run.verified && h("p", { className: "banner", role: "note" },
       "UNVERIFIED · The engine did not confirm this run. Treat its statuses and text as claims."),
     bundle.run.notice && h("p", { className: "banner", role: "note" }, `UNRESOLVED · ${bundle.run.notice}`),
@@ -764,7 +765,10 @@ function renderRecords(): void {
         : "PAIRED ANALYSIS · Claimed by this run, not confirmed."), fields(c.record)]
         : note(`PAIRED ANALYSIS · Not available: ${visible(c.unavailable!)}`))),
     bundle.search ? h("section", { id: "record-search" }, h("h3", {}, "Design search"),
-      note("FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
+      note(ownSearch(bundle)
+        ? `${simulatedRun(bundle)!.toUpperCase()} · The search of the simulated study shown. ${bundle.run.verified
+          ? "Its records were verified again when the page was built." : "Claimed by this run, not confirmed."} Its counts are simulated passes, not verified ones. Nothing has been applied.`
+        : "FROM A SEPARATE FILE · The studio did not run this search, cannot confirm it and cannot tell whether it belongs to the run shown. Nothing has been applied."),
       fields(bundle.search)) : null,
     // The heading repeats the record's own status, so no state sits only deep inside it.
     linked.map((entry, i) => h("section", { id: `linked-${i}` },
