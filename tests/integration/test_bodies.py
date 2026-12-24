@@ -68,8 +68,30 @@ def test_an_arm_that_cannot_clear_its_torso_is_never_clear_of_itself(walked):
     assert found["self_collision"][0] != "pass"
 
 
+def test_the_verifier_refuses_a_body_with_other_shapes(walked):
+    """Same id, joints and limits: only the capsules or the hand differ."""
+    for other in (replace(reduced.SYNTHETIC, capsules=()),
+                  replace(reduced.SYNTHETIC, grip=0.09),
+                  replace(reduced.SYNTHETIC, max_aperture=0.5)):
+        status, _ = checks(other, walked, reduced.human())
+        assert status == "error"
+
+
+def test_a_step_is_not_shown_by_a_motion_that_broke_a_limit_first(walked):
+    hurried = {**walked, "samples": [{**s, "t": s["t"] / 1000} for s in walked["samples"]]}
+    _, found = checks(reduced.SYNTHETIC, hurried)
+    assert found["speed"][0] == "fail"
+    for step in ("step:approach", "step:open", "step:take"):
+        assert found[step][0] == "unknown", step
+    opened = copy.deepcopy(walked["samples"][:1])
+    opened[0]["joints"]["door_hinge"] = [1.5]
+    _, found = checks(reduced.SYNTHETIC, {**walked, "samples": opened})
+    assert found["initial_state"][0] == "fail" and found["step:open"][0] != "pass"
+    assert found["goals"][0] == "unknown"
+
+
 def test_published_values_are_the_ones_in_the_file():
-    limits, grip, used = _published("female:42")
+    limits, grip, used, ends = _published("female:42")
     records = load_sourced().records
 
     def value(quantity, age):
@@ -82,9 +104,11 @@ def test_published_values_are_the_ones_in_the_file():
     supination = value("rom_forearm_supination", "20-44").value
     assert limits["r_pron"][0] == -round(math.radians(supination), 4)
     assert len(used) == 7 and all(u.startswith("published:") for u in used)
+    assert ("flex", 0) not in ends and ("abd", 0) not in ends
     # nothing is published for these joints, so they keep their authored limits
     assert not {"r_rot", "r_wflex", "r_wdev", "lean"} & set(limits)
-    assert _published("male:12") == ({}, None, [])
+    with pytest.raises(ValueError, match="nothing is published"):
+        _published("male:12")
     for bad in ("female", "other:30", "male:x"):
         with pytest.raises(ValueError, match="profile"):
             _published(bad)
@@ -113,7 +137,7 @@ def test_a_result_that_rests_on_assumptions_says_so(profiled):
     for expected in ("synthetic_body", "capabilities_not_measured_for_this_body",
                      "assumption:cup.mass_kg=0.3", "assumption:cup.friction=0.6",
                      "assumption:hand_max_aperture_m=0.09",
-                     "assumption:authored_joint_limits=lean,rot,wdev,wflex",
+                     "assumption:authored_joint_limits=lean,flex_low,abd_low,rot,wflex,wdev",
                      "assumption:published_group_values_taken_as_this_body",
                      "assumption:grip_dynamometer_force_taken_as_each_pad_force"):
         assert expected in reasons, expected

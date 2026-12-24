@@ -66,7 +66,8 @@ These read `unknown`, each with a test that it cannot pass:
 - Grip force for an object with parts attached to it, a second object in the same hand, or a
   mass or friction that is not positive.
 - Any step or goal of an actor the record does not move.
-- A step or joint goal resting on a motion that did not verify.
+- A step or joint goal resting on a door or object motion that did not verify (since widened to
+  the start state, limits, speed and collisions; see `claude-bodies.md`).
 
 Known false `fail`s, not fixed: a long handle held far from its middle with the hand
 slightly turned reads off centre; the hand judged at a grasp is the one nearest the object's

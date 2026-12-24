@@ -15,7 +15,7 @@ hs trial docs/human-sim/experiment.json --check outcome.json
 ```
 
 - The planner and the verifier take the body as an input (`engine.humans.reduced.Body`). The
-  verifier refuses a human record that does not match it.
+  verifier refuses a human record whose id, joints, limits or shapes are not that body's.
 - `--body gnm:SEED:INDEX` sizes the body from GNM v4 body `INDEX` of the cohort `SEED`:
   joint distances give the lengths, the model surface gives the radii. Without it the
   authored body of PR #13 runs.
@@ -61,12 +61,18 @@ How to read it:
 | --- | --- |
 | cup mass and friction (no source for this cup or a hand on ceramic) | `assumption:cup.…` |
 | a supplied grip force | `assumption:grip_force_n=…` |
-| joint limits for trunk, shoulder rotation and wrist; all of them without a profile | `assumption:authored_joint_limits=…` |
+| joint limits for trunk, shoulder rotation and wrist, and the lower shoulder flexion and abduction ends; all of them without a profile | `assumption:authored_joint_limits=…` |
+| palm size, finger length past the grip, and the check's speed limits | `assumption:palm_radius…`, `…speed_limits…` |
+| the top of the upper arm counts as torso where the shoulder sits inside it | `assumption:top_of_upper_arm_counts_as_torso_in_self_collision` |
 | 90 mm hand opening, 10 mm finger radius, two-pad grip | `assumption:hand_max_aperture_m`, `…finger_radius_m` |
 | the body has the profile's sex and age (GNM bodies have neither) | `assumption:profile=…` |
 | a group's published value holds for this body | `assumption:published_group_values_taken_as_this_body` |
 | right-side ranges hold for both sides | `assumption:published_joint_ranges_apply_to_both_sides` |
 | a hand dynamometer's force is the force at each pad; this likely overstates a pinch | `assumption:grip_dynamometer_force_taken_as_each_pad_force` |
+
+Published elbow ranges and female shoulder abduction can be wider than the authored limits;
+the outcome lists those ends (`published_limits_wider_than_authored=…`). Ranges are group
+means while grip strength is the group's 5th percentile.
 
 A grasp-force verdict is labelled `two_pad_friction_bound_on_assumed_inputs`.
 
@@ -77,15 +83,22 @@ mass (a different mug), the cabinet door force (dynamics are not checked).
 ## Limits of the reduced GNM body
 
 - One round capsule per segment. The torso is as deep as the model's trunk and narrower
-  than it. The surface leaves the capsules by 9 to 12 cm somewhere on each body tried; the
-  outcome states the number. A clear sweep is clear for the capsules, not for the surface.
+  than it. The model's surface leaves the capsules by 9 to 12 cm somewhere on each body
+  tried; the outcome states the number (hands aside, limbs posed like the model's). A clear
+  sweep is clear for the capsules, not for the surface.
 - Where the shoulder joint sits inside the torso capsule, the top third of the upper arm
   counts as part of the torso in the self-collision check.
+- For 57 of the 200 bodies of cohort 0 even that leaves the arm inside the torso. Their
+  self-collision is never `pass`.
 - A resting arm is held out as far as it must be to clear the torso, up to 0.6 rad.
 - GNM bodies are standing adults' model geometry. No children, no seated posture, no chair.
 - Planner changes made for other sizes: places to stand scale with arm reach, one more
   distance, up to four places are tried for a door, and the fingers may no longer graze a
   handle on the way in.
+
+A step or goal reads `unknown` when the motion broke the start state, a joint limit, a speed
+limit or a collision check before it, or the door or object motion did not verify. A
+collision check that is only `unknown` does not do this, so a step can pass beside it.
 
 ## What `design.optimize` still needs to call this trial
 

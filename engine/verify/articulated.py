@@ -34,6 +34,8 @@ MIN_PAD_OVERLAP_M = 0.005  # of each finger's inner face along the object
 TOUCH_M = 0.001  # a finger this near the surface is on it
 FINGERS_ALONG_AXIS = 0.17  # |cos| beyond which a side grip is not modelled: about 10 degrees
 WIDE = "wider_than_one_hand_opens"
+# a step is not shown by a motion that broke one of these first
+MOTION = ("initial_state", "joint_limits", "speed", "collision", "self_collision")
 GRAVITY = 9.81
 HAND_PARTS = ("palm", "thumb", "finger")
 
@@ -180,7 +182,7 @@ def _overlap(motion, other_low, other_high):
 
 class _Run:
     def __init__(self, record, cs, task, trajectory, body=reduced.SYNTHETIC):
-        if record.id != body.id or record.envelopes.keys() != {j[0] for j in body.joints} or any(
+        if record.id != body.id or record.surface != body.surface or record.envelopes.keys() != {j[0] for j in body.joints} or any(
                 tuple(record.frames[n].translation) != tuple(map(float, offset))
                 or tuple(record.envelopes[n]) != tuple(map(float, bounds))
                 for n, _, offset, _, bounds in body.joints):
@@ -593,7 +595,9 @@ class _Run:
 
     def reaches(self, i, node, angles):
         """Is part of `node` within arm's length of a shoulder, in a clear straight line?
-        None when it is that near but something is, or may be, in the way."""
+        None when it is that near but something is, or may be, in the way, or it was moved."""
+        if node in self.held and self.held[node][0] <= i:
+            return None  # it is no longer where the scene has it
         shapes = [c.shape for c in colliders(self.cs, angles, nodes={node})]
         frames = _chain(self.body, self.poses[i])
         own = subtree(self.cs, node) | self.mounted_in(node)
@@ -678,6 +682,12 @@ class _Run:
             return (*found, "removed") if found else "not_removed"
         return "op_not_implemented"
 
+    def broken(self, index):
+        """The first of `MOTION` that failed at or before sample `index`, or None."""
+        return next((name for name in MOTION if name in self.found
+                     and self.found[name][0] == "fail"
+                     and self.found[name][3] <= self.times[index]), None)
+
     def steps(self):
         out, times = [], {}
         order = {s.id: s for s in self.task.steps}
@@ -716,6 +726,10 @@ class _Run:
             moved_by = {"grasp_and_remove": "object_motion", "open": "door_motion"}.get(step.op)
             if moved_by in self.found:
                 out.append((name, "unknown", moved_by + "_not_verified", done))
+                continue
+            broken = self.broken(done)
+            if broken:
+                out.append((name, "unknown", broken + "_violated_before_it", done))
                 continue
             times[step.id] = done
             out.append((name, "pass", how, done))
@@ -757,6 +771,8 @@ class _Run:
         """Do the task's goals hold at the end? Anything not shown is named."""
         pose, angles = self.poses[-1], self.angles[-1]
         actors = {"actor"}  # the only one a record moves
+        if self.broken(len(self.times) - 1):
+            return list(self.task.goals)  # an end state reached that way is not shown
         unmet = []
         for goal in self.task.goals:
             subject, _, predicate = goal.partition(".")

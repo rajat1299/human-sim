@@ -40,7 +40,7 @@ class Body:
     shoulder_x: float
     footprint: float  # radius of the walking disc
     height: float  # of the walking disc
-    surface_outside_m: float | None = None  # how far the model's surface leaves the capsules
+    surface_outside_m: float | None = None  # how far the model leaves them, hands aside
     max_aperture: float = MAX_APERTURE_M
     finger_radius: float = FINGER_RADIUS_M
     unchecked: tuple = ()  # link pairs this shape cannot tell apart, so they are never `pass`
@@ -76,12 +76,19 @@ class Body:
         return replace(self, joints=tuple((*j[:4], tuple(limits.get(j[0], j[4])))
                                           for j in self.joints))
 
+    @property
+    def surface(self):
+        """Names the shapes, so that a human record cannot pass for another body's."""
+        return "capsules-" + canonical_digest({
+            "shapes": self.shapes(dict.fromkeys(GRIPS, 0.05)), "grip": self.grip,
+            "hand": (self.max_aperture, self.finger_radius), "unchecked": self.unchecked})
+
     def human(self, grip_force_n=None, force_source=SOURCE, limit_source=SOURCE):
         """The shared record. `grip_force_n` is a capability someone supplied, or absent."""
         identity = (0.0, 0.0, 0.0, 1.0)
         return Human(
             schema="human-sim.human.v1", id=self.id, coefficients=(), skeleton=self.id,
-            surface="capsules-v1",
+            surface=self.surface,
             frames={name: Transform(translation=offset, rotation=identity)
                     for name, _, offset, _, _ in self.joints},
             landmarks={"eye": self.eye}, masses=None, inertia=None,
@@ -213,14 +220,35 @@ def from_gnm(model, seed, index):
     feet = of("right_foot", "right_toe_base")
     foot_r = float(np.ptp(feet[:, 1])) / 2
 
-    trunk = of("hips", "spine_1", "spine_2", "spine_3", "right_shoulder", "left_shoulder")
-    axis = np.tile((pivot[0], 0.0, pivot[2] + torso_z), (len(trunk), 1))
-    axis[:, 1] = pivot[1] + np.clip(trunk[:, 1] - pivot[1], 0.05, up - 0.07)
-    beyond = np.linalg.norm(trunk - axis, axis=1).max() - torso_r
-    outside = max(float(beyond), upper_far - upper_r, fore_far - fore_r, leg_far - leg_r)
-
     def mm(value):  # derived numbers are rounded so that a rebuilt body is the same body
         return round(float(value), 3)
+
+    def beyond(points, a, b, radius):
+        """How far the furthest of `points` is outside the capsule from `a` to `b`."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        axis = b - a
+        t = np.clip((points - a) @ axis / max(axis @ axis, 1e-12), 0, 1)
+        return float(np.linalg.norm(points - a - np.outer(t, axis), axis=1).max()) - radius
+
+    def placed(y, z=0.0, x=0.0):  # from the lean pivot into the model's coordinates
+        return (pivot[0] + x, pivot[1] + y, pivot[2] + z)
+
+    trunk = of("hips", "spine_1", "spine_2", "spine_3", "neck", "right_shoulder", "left_shoulder")
+    head_at = placed(middle[1] - pivot[1], middle[2] - pivot[2])
+    outside = [beyond(trunk, placed(0.05, torso_z), placed(up - 0.07, torso_z), torso_r),
+               beyond(head, head_at, head_at, float(np.ptp(head[:, 0]) / 2))]
+    for s in ("right", "left"):
+        # limbs as they would be posed like the model's; hands are a two-pad gripper
+        for bones, a, b, radius in ((("arm",), "arm", "elbow", upper_r),
+                                    (("elbow",), "elbow", "hand", fore_r),
+                                    (("leg", "knee"), "leg", "foot", leg_r)):
+            outside.append(beyond(of(*(f"{s}_{n}" for n in bones)), at[f"{s}_{a}"],
+                                  at[f"{s}_{b}"], radius))
+        foot = of(f"{s}_foot", f"{s}_toe_base")
+        low, high = foot[:, 2].min() + foot_r, foot[:, 2].max() - foot_r
+        centre = at[f"{s}_foot"][0]
+        outside.append(beyond(foot, (centre, floor + foot_r, low), (centre, floor + foot_r, high),
+                              foot_r))
 
     return build(
         f"gnm-v4-{seed}-{index}", GNM_SOURCE, hip=mm(pivot[1] - floor),
@@ -233,7 +261,7 @@ def from_gnm(model, seed, index):
         leg_x=mm(abs(at["right_leg"][0] - at["left_leg"][0]) / 2), leg_r=mm(leg_r),
         foot=(mm(foot_r), mm(feet[:, 2].min() + foot_r - pivot[2]),
               mm(feet[:, 2].max() - foot_r - pivot[2])),
-        stature=mm(vertices[:, 1].max() - floor), surface_outside_m=mm(outside))
+        stature=mm(vertices[:, 1].max() - floor), surface_outside_m=mm(max(outside)))
 
 
 def _neighbours():

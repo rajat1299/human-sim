@@ -14,7 +14,7 @@ import world
 from contracts import Attempt, Check, Outcome, Trajectory, outcome_reference
 from contracts.provenance import canonical_digest, evidence_digest, make_trial
 from engine.humans import reduced
-from engine.verify.articulated import verify
+from engine.verify.articulated import MAX_GRIP_M_S, MAX_JOINT_RAD_S, MAX_ROOT_M_S, verify
 from studies.scenarios.load import REGISTRY, Registry, _check_measurements, load
 from studies.scenarios.sourced import load_sourced, si
 from tasks import compile_task
@@ -107,7 +107,8 @@ def _spec(humans):
 
 
 def _published(profile):
-    """(joint limits, grip force in N or None, what was used) for `female:42` or `male:70`.
+    """(joint limits, grip force in N or None, what was used, the limit ends replaced) for
+    `female:42` or `male:70`.
 
     These are values published for a group of people. Taking them for this body is an
     assumption, which the caller states by naming the profile.
@@ -128,7 +129,9 @@ def _published(profile):
             if r.quantity in records:
                 raise ValueError(f"two published values for {r.quantity}, {sex} {years}")
             records[r.quantity] = r
-    limits, used, grip = {}, [], None
+    if not records:
+        raise ValueError(f"nothing is published for a {sex} of {years}")
+    limits, used, grip, ends = {}, [], None, set()
     for quantity, record in sorted(records.items()):
         where = f"{record.source} {sex} {record.age} {record.locator}"
         if quantity == "grip_strength":
@@ -140,9 +143,10 @@ def _published(profile):
         bounds = list(limits.get(joint, reduced.LIMITS[joint]))
         bounds[end] = radians if end else -radians  # extension and supination are negative
         limits[joint] = tuple(bounds)
-        used.append(f"published:{quantity}={record.value} deg ({where})")
+        ends.add((joint, end))
+        used.append(f"published:{quantity}={record.value} deg, group mean ({where})")
     named = {f"{side}_{joint}": bounds for joint, bounds in limits.items() for side in "rl"}
-    return named, grip, used
+    return named, grip, used, ends
 
 
 class _Trial:
@@ -165,10 +169,10 @@ class _Trial:
         settings = {"planner": "articulated-v1", "stances": ",".join(stances),
                     **{FACT + k: v for k, v in self.facts.items()}}
         model = _body(body)  # which body is the record's `humans`, not a solver setting
-        limits, published_grip, used = {}, None, []
+        limits, published_grip, used, ends = {}, None, [], set()
         if profile is not None:
             settings["profile"] = profile
-            limits, published_grip, used = _published(profile)
+            limits, published_grip, used, ends = _published(profile)
             if grip_force_n is not None:  # a supplied force replaces the published one
                 published_grip, used = None, [u for u in used if "grip_strength" not in u]
         if grip_force_n is not None:
@@ -178,7 +182,7 @@ class _Trial:
         record = self.record = model.human(
             force, reduced.SOURCE if published_grip is None else "published_group_value",
             "published_group_values_and_authored" if limits else reduced.SOURCE)
-        self.declared = self._declared(model, profile, limits, grip_force_n, published_grip, used)
+        self.declared = self._declared(model, profile, ends, grip_force_n, published_grip, used)
         self.trial = make_trial(
             input_digest=canonical_digest(spec.model_dump(mode="json", by_alias=True)),
             scene=self.scene.name, scene_revision=self.scene.digest,
@@ -200,12 +204,15 @@ class _Trial:
         self.strategies = [] if self.unsupported else \
             [(stance, hand) for stance in stances for hand in hands]
 
-    def _declared(self, body, profile, limits, grip_force_n, published_grip, used):
+    def _declared(self, body, profile, ends, grip_force_n, published_grip, used):
         """Every value the run used that is not this body's own measured one."""
         out = ["synthetic_body"]
         if body.source == reduced.GNM_SOURCE:
             out += ["body_dimensions_from_gnm_model_geometry",
-                    f"capsules_leave_the_model_surface_by_up_to_{body.surface_outside_m}_m"]
+                    f"model_surface_leaves_the_capsules_by_up_to_{body.surface_outside_m}_m"
+                    "_hands_aside"]
+        if any(link.endswith("_socket") for link, *_ in body.capsules):
+            out.append("assumption:top_of_upper_arm_counts_as_torso_in_self_collision")
         if body.unchecked:
             out.append("arm_against_torso_not_modelled")
         out.append("capabilities_not_measured_for_this_body" if profile else
@@ -213,15 +220,30 @@ class _Trial:
         out += [f"assumption:{name}={value}" for name, value in sorted(self.facts.items())]
         if grip_force_n is not None:
             out.append(f"assumption:grip_force_n={float(grip_force_n)}")
-        authored = sorted({name.split("_")[-1] for name, *_ in body.joints} -
-                          {name.split("_")[-1] for name in limits})
+        authored, wider = [], []
+        for joint, limits in reduced.LIMITS.items():
+            published = [end for end in (0, 1) if (joint, end) in ends]
+            if not published:
+                authored.append(joint)
+                continue
+            for end, name in enumerate(("low", "high")):
+                value = next(j[4] for j in body.joints if j[0] in (joint, f"r_{joint}"))[end]
+                if end not in published:
+                    authored.append(f"{joint}_{name}")
+                elif value < limits[0] if end == 0 else value > limits[1]:
+                    wider.append(f"{joint}_{name}")
+        if wider:
+            out.append(f"published_limits_wider_than_authored={','.join(wider)}")
         out += [f"assumption:authored_joint_limits={','.join(authored)}",
                 f"assumption:hand_max_aperture_m={body.max_aperture}",
-                f"assumption:finger_radius_m={body.finger_radius}"]
+                f"assumption:finger_radius_m={body.finger_radius}",
+                "assumption:palm_radius_0.015_m_and_fingers_0.012_m_past_the_grip",
+                f"assumption:speed_limits_root_{MAX_ROOT_M_S}_m/s_joint_{MAX_JOINT_RAD_S}"
+                f"_rad/s_grip_{MAX_GRIP_M_S}_m/s"]
         if profile:
             out += [f"assumption:profile={profile} (neither body has a sex or an age)",
                     "assumption:published_group_values_taken_as_this_body"]
-            if limits:
+            if ends:
                 out.append("assumption:published_joint_ranges_apply_to_both_sides")
         if published_grip is not None:
             out.append("assumption:grip_dynamometer_force_taken_as_each_pad_force")
