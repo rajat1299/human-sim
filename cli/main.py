@@ -98,7 +98,7 @@ def execute(args):
                 "attempts": {a["strategy"]: a["status"] for a in outcome["attempts"]},
                 "output": args.output}
     if args.cmd == "recommend":
-        from runtime.simulated import check, recommend
+        from runtime.simulated import NOT_REVERIFIED, check, recommend
         if args.jobs < 1:
             raise ValueError("--jobs is at least 1")
         if args.check:
@@ -110,7 +110,9 @@ def execute(args):
                                facts=_assumed(args.assume) or None, processes=args.jobs)
         verdict = result["optimize"]["simulated"]
         return {"label": result["label"], "recommended": verdict["recommended"],
-                "reasons": verdict["reasons"], "shown": result["shown"]}
+                "reasons": verdict["reasons"], "assumptions": verdict["assumptions"],
+                "not_assessed": verdict["not_assessed"], "shown": result["shown"],
+                **({"not_reverified": list(NOT_REVERIFIED)} if args.check else {})}
     if args.cmd == "verify":
         return verify(source)
     if args.cmd == "studio" or (args.cmd == "export" and args.html):

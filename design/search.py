@@ -568,8 +568,10 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
     # the same decision, under its own key and label; never as best or confirmed
+    blocked = errors or short or not screen_valid  # then nothing counts as confirmed either
     verdict = {"label": SIMULATED_LABEL, "recommended": best_candidate,
-               "confirmed": [c["id"] for c in qualified], "reasons": list(reasons),
+               "confirmed": [] if blocked else [c["id"] for c in qualified],
+               "reasons": list(reasons),
                "assumptions": sorted(assumed), "not_assessed": list(NOT_ASSESSED)} \
         if simulated else None
     if (simulated or not NAME_DESIGNS) and (best_candidate or qualified):

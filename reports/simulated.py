@@ -127,6 +127,7 @@ def _recommendations(result):
     verdict = optimized["simulated"]
     names = {ident: row["design"] for ident, row in result["shown"].items()}
     best = verdict["recommended"]
+    unassessed = ", ".join(name.replace("_", " ") for name in verdict["not_assessed"])
     out = []
     for candidate in optimized["candidates"]:
         if not candidate["edits"]:
@@ -137,10 +138,13 @@ def _recommendations(result):
         elif best:
             said = f"the simulation recommends {names[best]}, not this design"
         else:
-            said = "no recommendation: " + "; ".join(verdict["reasons"])
+            said = "no recommendation"
+        if verdict["reasons"]:
+            said += (". Noted: " if best else ": ") + "; ".join(verdict["reasons"])
         out.append({
             "baseline": names["base"], "candidate": name,
-            "recommendation": f"{SIMULATED_LABEL}: {said}. Not assessed: {UNASSESSED}.",
+            "recommendation": f"{SIMULATED_LABEL}: {said}. Not assessed: {unassessed}. "
+                              "The assumptions are listed in the run notes.",
             "record": candidate["comparison"],
             "stats": [{"label": f"{SIMULATED_LABEL}: conservative change in the share of simulated "
                                 f"bodies that pass, {end} bound", "value":
@@ -155,12 +159,21 @@ def _bundle(path, spec, result, verified):
     facts = tuple(sorted(result["facts"].items()))
     base = simulated._compiled(spec_json, facts, (), ())[0]
     scenes, designs = {}, []
-    for design in spec.designs:
+
+    def built(name, deltas):
         edits = tuple(sorted((n, v if isinstance(v, str) else round(base.parameter(n) + v, 9))
-                             for n, v in design.edits_m))
-        scenes[design.id] = simulated._compiled(spec_json, facts, edits, ())[0]
-        designs.append({"id": design.id, "label": design.id, "edits_m": design.edits_m,
-                        "scene": _nodes(scenes[design.id])})
+                             for n, v in deltas))
+        scenes[name] = simulated._compiled(spec_json, facts, edits, ())[0]
+        return {"id": name, "label": name, "edits_m": deltas, "scene": _nodes(scenes[name])}
+
+    for design in spec.designs:
+        designs.append(built(design.id, design.edits_m))
+    # the search also evaluates grid points the experiment did not name
+    for candidate in result["optimize"]["candidates"]:
+        name = result["shown"][candidate["id"]]["design"]
+        if name not in scenes:  # the studio takes the first design as the baseline
+            designs.insert(len(designs) if candidate["edits"] else 0,
+                           built(name, candidate["edits"]))
     known = {d["id"]: {n["id"] for n in d["scene"]} for d in designs}
 
     keys = sorted({key for c in result["optimize"]["candidates"]

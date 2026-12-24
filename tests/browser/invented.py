@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from contracts.records import SIMULATED_LABEL
+from contracts.records import NOT_ASSESSED, SIMULATED_LABEL
 from reports.bundle import Bundle
 from reports.export import report_html
 from reports.runs import DOCS
@@ -128,7 +128,7 @@ def simulated_bundle() -> Bundle:
     result = {
         "optimize": {
             "simulated": {"label": SIMULATED_LABEL, "recommended": "shelf.top_y=-0.15",
-                          "reasons": []},
+                          "reasons": [], "assumptions": [], "not_assessed": list(NOT_ASSESSED)},
             "candidates": [{"id": "shelf.top_y=-0.15", "edits": [["shelf.top_y", -0.15]],
                             "comparison": {"change": {"lower": 0.25, "upper": 0.5}}}],
         },

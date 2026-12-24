@@ -3,11 +3,12 @@ import json
 
 import pytest
 from test_design_search import (BASE_SCENE, EXPERIMENT, FLAT, HOLDOUT, NUISANCE_VALUES, SEARCH,
-                                SPACE, compiler, deltas, outcomes, passing_checks, records)
+                                SPACE, compiler, deltas, outcomes, passing_checks, records, sized)
 
 from contracts.records import (NOT_ASSESSED, SIMULATED_LABEL, SIMULATED_SCOPE, Check, Outcome,
                                outcome_reference)
 from design import export_patch, optimize
+from studies.analysis.ledger import assigned
 
 SAID = [SIMULATED_LABEL, *(f"not_assessed:{n}" for n in NOT_ASSESSED)]
 ASSUMED = ["assumption:synthetic fact", "published:synthetic value"]
@@ -47,11 +48,11 @@ def winner(edits, i):
         else "fail"
 
 
-def run(evaluate, scope=SIMULATED):
-    return optimize(EXPERIMENT, SPACE, records(SEARCH, **scope), evaluate, compiler(SPACE),
+def run(evaluate, scope=SIMULATED, experiment=EXPERIMENT, **options):
+    return optimize(experiment, SPACE, records(SEARCH, **scope), evaluate, compiler(SPACE),
                     check=passing_checks, cost_model=FLAT,
                     holdout=records(HOLDOUT, "holdout", **scope), confirm=evaluate,
-                    nuisances=NUISANCE_VALUES, replicates=50)
+                    nuisances=NUISANCE_VALUES, replicates=50, **options)
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -68,7 +69,9 @@ def test_a_clear_winner_is_only_ever_the_simulated_recommendation(monkeypatch, n
 
     preview = export_patch(result, BEST, SPACE)["review"]
     assert preview["recommended"] is False
-    assert preview["simulated"] == {"label": SIMULATED_LABEL, "recommended": True}
+    assert preview["simulated"] == {
+        "label": SIMULATED_LABEL, "recommended": True,
+        "assumptions": sorted(ASSUMED), "not_assessed": list(NOT_ASSESSED)}
     other = export_patch(result, "shelf.top_y=-0.05", SPACE)["review"]
     assert other["simulated"]["recommended"] is False
 
@@ -93,3 +96,25 @@ def test_other_scopes_have_no_simulated_answer():
     result = run(source(winner), scope={})
     assert result["simulated"] is None
     assert "simulated" not in export_patch(result, BEST, SPACE)["review"]
+
+
+def broken_base(edits, i):
+    return "error" if not edits and i == 0 else winner(edits, i)
+
+
+def everywhere(edits):
+    """A screen claiming every trial of every edit fails, which the passes contradict."""
+    return [assigned(t).key for t in records(SEARCH, **SIMULATED)] if edits else []
+
+
+@pytest.mark.parametrize("status_of,options,reason", [
+    (winner, dict(experiment=sized(4, 1000)), "too few held-out bodies"),
+    (broken_base, {}, "execution errors"),
+    (winner, dict(screen=everywhere), "screening bound was contradicted"),
+])
+def test_a_study_that_may_not_recommend_confirms_nothing(status_of, options, reason):
+    result = run(source(status_of), **options)
+    verdict = result["simulated"]
+    assert verdict["recommended"] is None and verdict["confirmed"] == []
+    assert any(reason in r for r in verdict["reasons"])
+    assert any(c["confirmations"] for c in result["candidates"])  # some finalist did confirm

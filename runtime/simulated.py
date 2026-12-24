@@ -31,6 +31,7 @@ from world.patch import _constraints
 
 from .execution import revision
 from .store import publish
+from .trial import NOT_REVERIFIED as NOT_REPLAYED
 from .trial import (FACT, MEASURED, _body, _entry, _record, _score, _strategy_shown, _Trial)
 
 SCOPE = SIMULATED_SCOPE
@@ -39,6 +40,8 @@ FIDELITY = "simulated_reduced_body"
 SCHEMA = "human-sim.simulated-study.v1"
 # said by every outcome that decides, and by every unknown one too
 ALWAYS = (LABEL, *(f"not_assessed:{name}" for name in NOT_ASSESSED))
+# what checking saved records again cannot establish
+NOT_REVERIFIED = (*NOT_REPLAYED, "that a found motion was not replaced by a worse one")
 # prespecified stature groups, metres
 SHORT_M, TALL_M = 1.60, 1.75
 # the perturbations a held-out confirmation applies
@@ -128,6 +131,9 @@ class _Run(_Trial):
         x, z = _entry(self.scene, self.task)
         self.start = (x + draw.get("stance.offset_m", 0.0), z)
         if fact := _SCALED.get(trial.nuisance):
+            held = f"{self.held_object()}.{fact}"
+            if held not in facts:
+                raise ValueError(f"{trial.nuisance} changes nothing: {held} was not supplied")
             scale, = draw.values()
             facts = {name: value * scale if name.rpartition(".")[2] == fact else value
                      for name, value in facts.items()}
@@ -142,7 +148,8 @@ class _Run(_Trial):
 
     def bound(self):
         node = self.held_object()
-        if node is None or len(self.task.actors) != 1:
+        # the certificate is about the modelled body and policy only; a chair could raise it
+        if node is None or self.unsupported:
             return None
         return exclusion(self.scene, node, self.body)
 
@@ -195,6 +202,10 @@ class _Run(_Trial):
             attempts.append(self.attempt(stance, hand, old["trajectory"]))
             if attempts[-1]["status"] == "error":
                 raise ValueError(f"attempt {stance}/{hand} is not a readable motion")
+            # the verifier accepts a start anywhere near the entry, so the stated one is bound here
+            x, _, z = old["trajectory"]["samples"][0]["roots"][self.task.actors[0].id]["translation"]
+            if max(abs(x - self.start[0]), abs(z - self.start[1])) > 1e-6:
+                raise ValueError(f"attempt {stance}/{hand} does not start where the trial does")
             if not _strategy_shown(stance, hand, old["trajectory"], self.scene):
                 raise ValueError(f"the motion is not a {stance}/{hand} attempt")
         return attempts
@@ -332,6 +343,19 @@ class Study:
     def _stature(body):
         return round(body.height + 0.06, 4)  # `height` is the walking disc's, 6 cm short
 
+    def proven_at_base(self, cohorts):
+        """Per cohort, the base trials a certificate already fails. Nothing is planned.
+
+        Only those can be counted as gained, so a cohort with none rules out a recommendation.
+        """
+        out = {}
+        for name, trials in cohorts.items():
+            bounds = [_Run(self.spec_json, t, self._bodies[t.humans[0]]).bound() for t in trials]
+            fail = sum(bool(b and b["excluded"]) for b in bounds)
+            out[name] = {"bodies_proven_to_fail_at_base": fail, "of": len(trials),
+                         "fraction": fail / len(trials) if trials else 0.0}
+        return out
+
     def described(self, trial):
         body = _sized(self._bodies[trial.humans[0]])
         joints = {name: offset for name, _, offset, _, _ in body.joints}
@@ -366,6 +390,14 @@ class Study:
         groups = {name: {(t.policy, g) for t in trials for g in t.groups}
                   for name, trials in cohorts.items()}
         uncovered = sorted(groups["search"] - groups["holdout"]) if cohorts["holdout"] else []
+        proven = self.proven_at_base(cohorts)
+        words = {"search": "search", "holdout": "held-out"}
+        impossible = [f"no {words[name]} body is proven to fail on the base design, so no design "
+                      "can show a proven gain" for name, found in proven.items()
+                      if found["of"] and not found["bodies_proven_to_fail_at_base"]]
+        print("proven to fail on the base design, before any planning: " + ", ".join(
+            f"{found['bodies_proven_to_fail_at_base']} of {found['of']} {words[name]} trials"
+            for name, found in proven.items()), *impossible, sep="\n", file=sys.stderr, flush=True)
         try:
             result = optimize(
                 self.spec, self.space, cohorts["search"], self.evaluate, self.compile_scene,
@@ -378,12 +410,11 @@ class Study:
         not_assessed = [*NOT_ASSESSED, *(f"constraint:{n}" for n in sorted(self.unassessed))]
         result["simulated"]["not_assessed"] = not_assessed
         if uncovered:
-            why = f"no confirmation was run: the held-out cohort lacks {uncovered}"
-            result["reasons"].append(why)
-            result["simulated"]["reasons"].append(why)
+            impossible.append(f"no confirmation was run: the held-out cohort lacks {uncovered}")
+        result["reasons"] += impossible
+        result["simulated"]["reasons"] += impossible
         names = {design_id(self.space.edits(dict(d.edits_m))): d.id
                  for d in reversed(self.spec.designs)}
-        base = next(c for c in result["candidates"] if not c["edits"])["summary"]
         data = {
             "schema": SCHEMA, "scope": SCOPE, "label": LABEL,
             "input": self.spec.model_dump(mode="json", by_alias=True),
@@ -392,8 +423,7 @@ class Study:
             "shown_note": "counts of simulated bodies; not a recommendation",
             "shown": {c["id"]: _counts(names.get(c["id"], c["id"]), c) for c in result["candidates"]},
             "largest_conservative_gain": {
-                "bodies_proven_to_fail_at_base": base["count"]["fail"], "of": base["assigned"],
-                "fraction": base["mass"]["fail"],
+                **proven, "fraction": min(found["fraction"] for found in proven.values()),
                 "note": "a design can be counted as gaining no more than the share proven to "
                         "fail at base, since an unknown at base may already have been a pass"},
             "bodies": [self.described(t) for trials in cohorts.values() for t in trials

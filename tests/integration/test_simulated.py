@@ -4,6 +4,8 @@ One trial here is really planned, on the authored body. Everything else replays 
 still. No outcome says anything about a person.
 """
 import copy
+import csv
+import io
 import json
 import subprocess
 import sys
@@ -14,7 +16,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from contracts import Trajectory
+from cli.main import main
+from contracts import Experiment, Trajectory
 from contracts.provenance import make_trial
 from contracts.records import NOT_ASSESSED, SIMULATED_LABEL, SIMULATED_SCOPE
 from design.search import _derive
@@ -193,6 +196,56 @@ def test_each_perturbation_is_applied_from_the_record(study):
             perturbed(name, values)
 
 
+def test_a_stance_record_must_start_where_the_actor_was_moved_to(real, tmp_path, monkeypatch):
+    """The nominal motion is within the verifier's 5 cm of the entry, so only replay binds it."""
+    _, trial, outcome = real
+    motions = {a["strategy"]: a["trajectory"] for a in outcome["attempts"]}
+    making = simulated.Study(STUDY, tmp_path, **SETTINGS)
+    making.cohort("search", [None])
+    moved = _derive(trial, "base", making.compile_scene((), {}), "stance", {"stance.offset_m": 0.04})
+    monkeypatch.setattr(simulated, "_plan", lambda run, stance, hand: motions[f"{stance}/{hand}"]
+                        | {"trial_key": run.trial.trial_key})
+    making.evaluate([moved])  # a record of the unmoved motion, saved as the moved trial's
+    checking = simulated.Study(STUDY, tmp_path, planning=False, **SETTINGS)
+    checking.cohort("search", [None])
+    with pytest.raises(ValueError, match="does not start where the trial does"):
+        checking.evaluate([moved])
+
+
+def test_a_perturbation_of_a_fact_nobody_supplied_is_refused(tmp_path):
+    study = simulated.Study(STUDY, tmp_path, profile="female:42", facts={"cup.mass_kg": 0.3})
+    trial, = study.cohort("search", [None])
+    base = study.compile_scene((), {})
+    build(study, _derive(trial, "base", base, "load", {"load.scale": 1.3}))
+    with pytest.raises(ValueError, match="cup.friction was not supplied"):
+        build(study, _derive(trial, "base", base, "friction", {"friction.scale": 0.7}))
+
+
+def test_an_unmodelled_policy_gets_no_certificate(tmp_path, monkeypatch):
+    monkeypatch.setattr(simulated, "_plan", forbidden)
+    spec = json.loads(STUDY.read_text())
+    spec["policies"] = [{**spec["policies"][0], "device": "registry://devices/powered-chair"}]
+    study = simulated.Study(Experiment.model_validate_json(json.dumps(spec)), tmp_path, **SETTINGS)
+    outcome, = study.evaluate(study.cohort("search", ["test:short"]))
+    assert outcome.status == "unknown" and outcome.certificate is None
+    assert "mobility_device_not_implemented" in outcome.reasons
+
+
+def test_a_recommendation_is_ruled_out_before_planning_when_nothing_fails_at_base(
+        tmp_path, monkeypatch, capsys):
+    def interrupted(*args):
+        raise RuntimeError("planning started")
+
+    monkeypatch.setattr(simulated, "_plan", interrupted)
+    study = simulated.Study(STUDY, tmp_path, **SETTINGS)
+    with pytest.raises(RuntimeError, match="planning started"):
+        study.run({"search": [None], "holdout": ["test:short"]})
+    said = capsys.readouterr().err
+    assert "0 of 1 search trials, 1 of 1 held-out trials" in said
+    assert "no search body is proven to fail on the base design" in said
+    assert "no held-out body is proven" not in said
+
+
 def attempt(number, **statuses):
     """A constructed attempt whose checks have these statuses."""
     listed = [{"schema": "human-sim.check.v1", "predicate": name.replace("__", ":"),
@@ -364,7 +417,11 @@ def test_a_study_with_unknown_designs_recommends_nothing_and_checks(saved):
         "pass_not_at_base": 0, "pass_at_base_not_here": 0}
     lowered = result["shown"]["shelf.top_y=-0.1"]
     assert lowered["design"] == "lower-10" and lowered["pass_at_base_not_here"] == 1
-    assert result["largest_conservative_gain"]["fraction"] == 0
+    gain = result["largest_conservative_gain"]
+    assert gain["fraction"] == 0 and gain["search"]["of"] == gain["holdout"]["of"] == 1
+    for reasons in (result["optimize"]["reasons"], verdict["reasons"]):
+        assert {f"no {who} body is proven to fail on the base design, so no design can show a "
+                "proven gain" for who in ("search", "held-out")} <= set(reasons)
     assert [b["group"] for b in result["bodies"]] == ["1.60_to_1.75m"] * 2
     assert simulated.check(STUDY, out) == result
 
@@ -387,6 +444,54 @@ def test_the_label_and_assumptions_reach_the_page_and_the_table(saved):
     assert table and all(SIMULATED_LABEL in row for row in table)
     if (export.STUDIO / "dist" / "studio.js").exists():
         assert SIMULATED_LABEL in export.report_html(bundle)
+
+
+def test_the_limits_travel_with_the_recommendation(saved, capsys):
+    out, result = saved
+    verdict = result["optimize"]["simulated"]
+    bundle = runs.load(out)
+    for comparison in bundle.comparisons:
+        assert "constraint:missing facts" in comparison.recommendation
+        assert "assumptions are listed in the run notes" in comparison.recommendation
+    rows = list(csv.DictReader(io.StringIO(export.checks_csv(bundle))))
+    for row in rows:
+        said = row["not_assessed_and_assumptions"]
+        assert all(item in said for item in (*verdict["not_assessed"], *verdict["assumptions"]))
+
+    capsys.readouterr()
+    main(["recommend", str(STUDY), "--check", str(out)])
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["assumptions"] == verdict["assumptions"]
+    assert printed["not_assessed"] == verdict["not_assessed"]
+    assert printed["not_reverified"] == [
+        "that the motions came from the planner", "that the planner used this seed",
+        "that a found motion was not replaced by a worse one"]
+
+
+def test_a_recommended_design_still_shows_the_verdicts_reasons():
+    said = page._recommendations({
+        "optimize": {
+            "simulated": {"recommended": "a", "reasons": ["only part was searched"],
+                          "not_assessed": ["visibility"]},
+            "candidates": [{"id": "a", "edits": [["shelf.top_y", -0.1]],
+                            "comparison": {"change": {"lower": 0.1, "upper": 0.2}}}]},
+        "shown": {"base": {"design": "base"}, "a": {"design": "lower"}}})
+    assert said[0]["recommendation"].startswith(
+        f"{SIMULATED_LABEL}: the simulation recommends lower. Noted: only part was searched.")
+
+
+def test_grid_designs_the_experiment_did_not_name_reach_the_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(simulated, "_specs", lambda spec, name: [None] if name == "search" else [])
+    monkeypatch.setattr(simulated, "_plan", lambda run, stance, hand: standing(run))
+    monkeypatch.setattr(page, "JOBS", 1)
+    spec = json.loads(STUDY.read_text())
+    spec["designs"] = [d for d in spec["designs"] if d["id"] == "lower-10-forward-10"]
+    simulated.recommend(Experiment.model_validate_json(json.dumps(spec)), tmp_path, **SETTINGS)
+    bundle = runs.load(tmp_path)
+    assert [d.id for d in bundle.designs][0] == "base"
+    assert {d.id for d in bundle.designs} == {
+        "base", "lower-10-forward-10", "shelf.top_y=-0.1", "cup.rest_z=+0.1"}
+    assert {t.design for t in bundle.trials} == {d.id for d in bundle.designs}
 
 
 def test_without_the_weights_it_is_shown_as_not_verified(saved, monkeypatch):
