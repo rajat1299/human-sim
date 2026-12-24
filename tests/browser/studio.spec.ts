@@ -5,6 +5,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { formatValue, ownSearch, shownText, simulatedRun } from "../../studio/src/logic";
+import { paced, poseAt } from "../../studio/src/motion";
+import { carried, gripRest, skeleton, solve } from "../../studio/src/retarget";
+import { placeDecorations } from "../../studio/src/set";
+import {
+  bestDesign, changeFromToday, hint, incomplete, managedCount, plainName, qualifies, stateKey, stateOf, stateShort, stillUnsure,
+  stuckAt, why, withWhat,
+} from "../../studio/src/words";
 import { ANALYTIC, INVENTED, MOTION, SERVICE } from "./playwright.config";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -634,4 +641,549 @@ test("never shows a nonzero measurement as zero", () => {
   expect(formatValue(-1e-7, "m")).toBe("-0.0001 mm");
   expect(formatValue(0.001, "deg")).toBe("0.001°");
   expect(formatValue(0, "m")).toBe("0.00 mm");
+});
+
+test("names a kitchen from its edits", () => {
+  expect(plainName([])).toBe("Today’s kitchen");
+  expect(plainName([["shelf.top_y", -0.1]])).toBe("Shelf 10 cm lower");
+  expect(plainName([["shelf.top_y", 0.05]])).toBe("Shelf 5 cm higher");
+  expect(plainName([["cup.rest_z", -0.025]])).toBe("Cup 2.5 cm further back");
+  expect(plainName([["cup.rest_z", 0.1], ["shelf.top_y", -0.2]])).toBe("Shelf 20 cm lower, cup 10 cm further forward");
+  expect(plainName([["counter.depth", -0.03]])).toBe("Counter.depth −3 cm");
+  expect(plainName([["shelf.top_y", -0.000001]])).toBe("Shelf 0.0001 cm lower");
+  expect(withWhat([["cup.rest_z", 0.1], ["shelf.top_y", -0.2]])).toBe("the shelf 20 cm lower and the cup 10 cm further forward");
+});
+
+test("never turns an error or a gap into an answer", () => {
+  const trial = (status: string | null, checks: [string, string][] = []) =>
+    ({ status, checks: checks.map(([predicate, s]) => ({ predicate, status: s })) }) as any;
+  expect([undefined, trial(null), trial("error"), trial("unknown"), trial("fail"), trial("pass")].map(stateOf))
+    .toEqual(["none", "none", "none", "unsure", "reach", "managed"]);
+  expect(stuckAt(trial("unknown", [["step:approach", "pass"], ["step:open", "unknown"], ["step:take", "unknown"]]))).toBe("open");
+  expect(stuckAt(trial("unknown", [["step:approach", "pass"], ["step:open", "pass"], ["step:take", "pass"]]))).toBe("rest");
+  expect(stuckAt(trial("unknown"))).toBe("unrecorded");
+});
+
+test.describe("what the plain page may say", () => {
+  /** The invented take-a-cup study, with the wording the reports layer gives its verdict. */
+  const made = new Map<boolean, string>();
+  function study(recommended = false): any {
+    if (!made.has(recommended)) {
+      made.set(recommended, execFileSync("uv", ["run", "python", "-c",
+        "from tests.browser.invented import retrieve_bundle;" +
+        `print(retrieve_bundle(recommended=${recommended ? "True" : "False"}).model_dump_json(by_alias=True))`,
+      ], { cwd: ROOT }).toString());
+    }
+    return JSON.parse(made.get(recommended)!);
+  }
+  /** The study with every result of a design set by `outcomes`: "pass", "unknown" or nothing. */
+  function tallied(outcomes: Record<string, (string | null)[]>) {
+    const b = study();
+    b.trials = Object.entries(outcomes).flatMap(([design, row]) => row.flatMap((status, i) =>
+      status ? [{ design, body: `b${i + 1}`, policy: "standing", status, checks: [] }] : []));
+    return b;
+  }
+
+  test("turns to the recommended kitchen, and says apart that another had a higher count", () => {
+    const b = study(true);
+    expect(qualifies(b)).toBe(true);
+    expect(bestDesign(b).id).toBe("lower");
+    const change = changeFromToday(b);
+    expect(change.title).toBe("1 managed it today. 1 did with this change.");
+    expect(change.lines).toEqual([
+      "The change the simulation suggests: the shelf 10 cm lower.",
+      "Another kitchen had a higher count: 3, with the cup 10 cm further forward. It is not the one suggested.",
+      "2 are still not sure and 1 has no result with this change.",
+    ]);
+    expect(stillUnsure(b)).toBe("But 2 are still not sure and 1 has no result.");
+    expect(hint(b).slice(0, 3)).toEqual([
+      "The simulation suggests the shelf 10 cm lower: 1 person managed it there. Today’s kitchen has 1.",
+      "Another kitchen had a higher count: 3, with the cup 10 cm further forward. It is not the one suggested.",
+      "But 2 are still not sure and 1 has no result with the suggested change.",
+    ]);
+  });
+
+  test("says who has no result instead of that everyone got an answer", () => {
+    const b = tallied({ base: ["pass", "pass", "pass", "pass"], lower: ["pass", null, "pass", "pass"],
+      forward: ["pass", "pass", "pass", "pass"] });
+    expect(stillUnsure(b)).toBe("But in one changed kitchen, 1 has no result.");
+    const better = tallied({ base: ["pass", "unknown", "unknown", "unknown"], lower: ["pass", "pass", "pass", null],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(stillUnsure(better)).toBe("But 1 has no result.");
+  });
+
+  test("takes its caveats from the changed kitchens where today’s is as high as any", () => {
+    const tied = tallied({ base: ["pass", "pass", "pass", "pass"], lower: ["pass", "pass", "pass", "pass"],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(stillUnsure(tied)).toBe("But in one changed kitchen, 3 are still not sure.");
+    expect(why(tied)).toContain("With so many people not sure");
+    expect(changeFromToday(tied).lines).toEqual(["4 people managed it today. One changed kitchen had the same count.",
+      "But in one changed kitchen, 3 are still not sure."]);
+    expect(hint(tied).slice(0, 2)).toEqual([
+      "With the shelf 10 cm lower the count was the same as today’s: 4 people managed it in each.",
+      "But in one changed kitchen, 3 are still not sure, so a change could still turn out better.",
+    ]);
+  });
+
+  test("does not take a verdict from another record for the study’s own", () => {
+    const foreign = study();
+    foreign.search.simulated.recommended = "cup.rest_z=+0.1"; // the comparisons still say none
+    expect(qualifies(foreign)).toBe(false);
+    const other = study(true);
+    other.search.simulated.recommended = "cup.rest_z=+0.1";
+    expect(qualifies(other)).toBe(false);
+    other.search.simulated.recommended = null;
+    expect(qualifies(other)).toBe(false);
+    const unrun = study();
+    unrun.run.experiment_ran = false;
+    expect(qualifies(unrun)).toBe(false);
+  });
+
+  test("warns of missing results and never counts a kitchen without any as none managing it", () => {
+    const b = study();
+    expect(incomplete(b)).toContain("Some results are missing");
+    const whole = tallied({ base: ["pass", "pass", "pass", "pass"], lower: ["pass", "pass", "pass", "pass"],
+      forward: ["pass", "pass", "pass", "pass"] });
+    expect(incomplete(whole)).toBe("");
+    whole.run.complete = false;
+    expect(incomplete(whole)).toContain("Some results are missing");
+    const empty = tallied({ base: ["pass", "unknown", "pass", "pass"], lower: [] });
+    expect(managedCount(empty, "lower")).toBe("No results stored");
+    expect(managedCount(empty, "base")).toBe("3 of 4 managed it");
+    const none = tallied({ forward: ["pass", "pass", "pass", "pass"] });
+    expect(changeFromToday(none).title).toBe("No results are stored for today’s kitchen.");
+    expect(hint(none)).toEqual(["No results are stored for today’s kitchen, so nothing can be compared with it."]);
+  });
+
+  test("says the cup is out of reach only where the outer reach check failed", () => {
+    const b = study();
+    expect(stateShort(b, "reach", "base")).toBe("can’t reach");
+    expect(stateKey(b, "reach")).toContain("too far for their arm");
+    b.trials.find((t: any) => t.status === "fail").checks = [{ predicate: "collision", status: "fail" }];
+    expect(stateShort(b, "reach", "base")).toBe("can’t do it");
+    expect(stateShort(b, "reach", "base", "b1")).toBe("can’t do it");
+    expect(stateKey(b, "reach")).toBe("Can’t do it");
+  });
+
+  test("plays the taking of the cup slower, with the cup moving in step with the hand", () => {
+    // Ten saved moments; the hand holds the cup still until the last one, then carries it out.
+    const frames = Array.from({ length: 10 }, (_, i) => {
+      const out = i === 9 ? 1 : 0;
+      return { t: i, joints: { r_hand: [0.1 * out, 1.5 + 0.03 * out, 0.2 + 0.24 * out] },
+        transforms: { cup: [1, 0, 0, 0.1 * out, 0, 1, 0, 0.03 * out, 0, 0, 1, 0.24 * out, 0, 0, 0, 1] } };
+    }) as any;
+    expect(paced(frames, "cup", 0)).toBe(0);
+    expect(paced(frames, "cup", 0.65)).toBeCloseTo(8 / 9, 6); // the last saved step gets 35% of the playback
+    expect(paced(frames, "cup", 1)).toBe(1);
+    expect(paced(frames, "other", 0.4)).toBe(0.4);
+    for (const u of [0.7, 0.8, 0.9, 1]) {
+      const pose = poseAt(frames, paced(frames, "cup", u), true);
+      const [x, y, z] = pose.joints.r_hand!;
+      const [cx, cy, cz] = pose.transforms.cup.elements.slice(12, 15);
+      expect(Math.hypot(x - cx, y - 1.5 - cy, z - 0.2 - cz)).toBeLessThan(1e-9);
+    }
+  });
+
+  test("sets things on the counter and table only where the kitchen has them there", () => {
+    const decor = { children: ["counter", "cupboard", "table", ""].map((name) => ({ name, visible: true })) };
+    placeDecorations(decor as any, { scene: [
+      { id: "counter", role: "counter", kind: "box", min: [-0.6, 0.86, 0], max: [0.6, 0.9, 0.6] },
+      { id: "table", role: "table", kind: "box", min: [0.5, 0, 0.75], max: [1.3, 0.75, 1.25] },
+    ] } as any);
+    expect(decor.children.map((c) => c.visible)).toEqual([true, false, false, true]);
+  });
+});
+
+test.describe("plain front page of a simulated study", () => {
+  type Info = { outputPath: (name: string) => string };
+  /** An offline report of the invented take-a-cup study, opened from disk. */
+  async function retrieve(page: Page, info: Info, verdict = "--retrieve") {
+    const path = info.outputPath("retrieve.html");
+    execFileSync("uv", ["run", "python", "-m", "tests.browser.invented", path, verdict], { cwd: ROOT });
+    const url = pathToFileURL(path).href;
+    await open(page, url);
+    return url;
+  }
+  const plain = (page: Page) => page.locator("#plain");
+  const stage = (page: Page) => page.locator("#story .s-stage");
+  const story = (page: Page) => page.locator("#story canvas");
+  /** The 3D picture alone: the words and controls that lie over it are left out. */
+  const picture = (page: Page) => story(page).screenshot({ style: "#story .s-card { visibility: hidden !important; }" });
+  const card = (page: Page, n: number) => page.locator(`#story .s-c${n}`);
+  const person = (page: Page, n: number) => page.getByRole("button", { name: new RegExp(`^Person ${n},`) });
+  const kitchen = (page: Page, name: string) => page.getByRole("radio", { name: new RegExp(`^${name} \\d`) }).check();
+  const chosen = (page: Page) => page.locator("#results .p-chosen");
+  const scrollWidth = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth);
+
+  /** Scrolls to the end of the time chapter `n` holds the screen, and waits for the camera. */
+  async function chapter(page: Page, n: number) {
+    await page.evaluate((i) => {
+      const holds = [0.12, 1.05, 0.55, 1.0, 0.55, 0.3, 0];
+      const top = document.querySelector(`.s-c${i}`)!.getBoundingClientRect().top + scrollY;
+      const bar = document.querySelector(".p-label")!.getBoundingClientRect().height;
+      scrollTo({ top: Math.ceil(top - bar + holds[i] * innerHeight * 0.97), behavior: "instant" });
+    }, n);
+    await expect(stage(page)).toHaveAttribute("data-at", n === 6 ? "6.00" : new RegExp(`^${n}\\.(4|50)`));
+  }
+
+  test("opens on a story that says it is a simulation with no answer yet", async ({ page }, info) => {
+    await retrieve(page, info);
+    await expect(page.getByText("Computer simulation. Not tested on real people.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Can 4 people reach this cup?");
+    await expect(card(page, 0)).toContainText("The short answer: we can’t say yet.");
+    await expect(card(page, 0)).toContainText("The results in this file have not been double-checked.");
+    await expect(page.locator("#results .p-verdict")).toHaveText("We can’t say yet which kitchen works best");
+    await expect(plain(page)).toContainText("4 virtual adults each tried");
+    await expect(plain(page)).toContainText("In 4 of 12 tries, the computer could not work out");
+    await expect(plain(page)).toContainText("2 of 12 tries have no result.");
+    await expect(page.locator("#technical")).toBeHidden();
+    await expect(page.locator(".skip")).toHaveAttribute("href", "#results");
+    await expect(stage(page)).toHaveAttribute("data-at", "0.00");
+    const text = await plain(page).evaluate((element) => element.textContent!);
+    expect(text).not.toMatch(/\b(trials?|witness|provisional|base|unknown|pass)\b|\u2014/i);
+    await card(page, 0).getByRole("link", { name: "Skip to the results" }).click();
+    await expect(page.locator("#results .p-verdict")).toBeInViewport();
+  });
+
+  test("tells each chapter with the stored counts as the page scrolls", async ({ page }, info) => {
+    await retrieve(page, info);
+    await chapter(page, 1);
+    await expect(card(page, 1).locator("h2")).toHaveText("Person 3 gives it a try.");
+    await expect(card(page, 1).locator(".s-end")).toBeVisible();
+    await expect(card(page, 1).locator(".s-end")).toHaveText("1.70 m tall. The computer found a way to do it in today’s kitchen.");
+    await expect(card(page, 1)).toContainText("The movement between 3 saved moments is filled in.");
+    await chapter(page, 2);
+    await expect(card(page, 2).locator(".s-counts li")).toHaveText(["1managed it", "1not sure", "1can’t reach", "1no result"]);
+    await expect(card(page, 2)).toContainText("Not sure means the computer couldn’t work it out. It does not mean they can’t.");
+    const first = await picture(page);
+    await chapter(page, 3);
+    await expect(card(page, 3).locator("li")).toHaveText(["Today’s kitchen", "Shelf 10 cm lower", "Cup 10 cm further forward"]);
+    await expect(card(page, 3).locator("[aria-current]")).toHaveCount(1);
+    await chapter(page, 4);
+    await expect(card(page, 4).locator("h2")).toHaveText("1 managed it today. 3 did with this change.");
+    await expect(card(page, 4)).toContainText("1 is still not sure with this change.");
+    await expect(card(page, 4)).toContainText("The highest count was with the cup 10 cm further forward.");
+    await chapter(page, 5);
+    await expect(card(page, 5)).toContainText("But 1 is still not sure.");
+    await expect(card(page, 5).locator("h2")).toHaveText("We can’t say yet which kitchen works best.");
+    // The picture is a function of the scroll position alone: coming back draws it again.
+    await chapter(page, 2);
+    expect(await differing(page, first, await picture(page))).toBeLessThan(2000);
+  });
+
+  test("names a recommended kitchen as a suggestion", async ({ page }, info) => {
+    await retrieve(page, info, "--recommended");
+    await expect(card(page, 0)).toContainText("The short answer: the simulation suggests one change.");
+    await expect(card(page, 5).locator("h2")).toHaveText("The simulation suggests: Shelf 10 cm lower.");
+    await expect(page.locator("#results .p-verdict")).toHaveText("The simulation suggests: Shelf 10 cm lower");
+    await chapter(page, 4);
+    await expect(card(page, 4).locator("h2")).toHaveText("1 managed it today. 1 did with this change.");
+    await expect(card(page, 4)).toContainText("Another kitchen had a higher count: 3, with the cup 10 cm further forward.");
+    await chapter(page, 5);
+    await expect(card(page, 5)).toContainText("But 2 are still not sure and 1 has no result.");
+  });
+
+  test("warns where results are missing, on the title screen and with the results", async ({ page }, info) => {
+    await retrieve(page, info);
+    const warning = "Some results are missing from this file";
+    await expect(card(page, 0).getByText(warning)).toBeVisible();
+    await expect(page.locator("#results .p-warning", { hasText: warning })).toBeVisible();
+  });
+
+  test("falls back to the words when the graphics context is lost, and comes back", async ({ page }, info) => {
+    await retrieve(page, info);
+    await chapter(page, 6);
+    const before = await picture(page);
+    await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>("#story canvas")!;
+      const lose = canvas.getContext("webgl2")!.getExtension("WEBGL_lose_context")!;
+      (window as any).lose = lose;
+      lose.loseContext();
+    });
+    await expect(page.locator("#story.no3d")).toBeVisible();
+    await expect(story(page)).toBeHidden();
+    await expect(card(page, 5).locator(".s-card")).toBeVisible();
+    await expect(page.getByRole("button", { name: "See this in the room" })).toBeHidden();
+    await page.evaluate(() => (window as any).lose.restoreContext());
+    await expect(page.locator("#story.no3d")).toHaveCount(0);
+    await chapter(page, 6);
+    await expect.poll(async () => differing(page, before, await picture(page))).toBeLessThan(2000);
+  });
+
+  test("takes the keyboard into the picture only in the room, and announces a choice once", async ({ page }, info) => {
+    await retrieve(page, info);
+    await expect(story(page)).not.toHaveAttribute("tabindex", /.*/);
+    const status = plain(page).locator("[role=status]");
+    await expect(status).toHaveCount(1);
+    await expect(status).toHaveText("");
+    await chapter(page, 6);
+    await expect(story(page)).toHaveAttribute("tabindex", "0");
+    await page.getByRole("combobox", { name: "Person" }).selectOption("b2");
+    await expect(status).toContainText("Person 2,");
+    await chapter(page, 2);
+    await expect(story(page)).not.toHaveAttribute("tabindex", /.*/);
+  });
+
+  test("counts every person, with those without a result", async ({ page }, info) => {
+    await retrieve(page, info);
+    const rows = page.locator("#results .p-row");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0)).toContainText("Today’s kitchen");
+    await expect(rows.nth(0)).toContainText("1 of 4 managed it");
+    await expect(rows.nth(0)).toContainText("1 managed it, 1 not sure, 1 can’t reach, 1 no result");
+    await expect(rows.nth(1)).toContainText("Shelf 10 cm lower");
+    await expect(rows.nth(1)).toContainText("1 managed it, 2 not sure, 1 no result");
+    await expect(rows.nth(2)).toContainText("Cup 10 cm further forward");
+    await expect(rows.nth(2)).toContainText("3 of 4 managed it");
+    await expect(page.locator("#results .p-key li")).toHaveCount(4);
+    await expect(page.locator("#results .p-person")).toHaveCount(4);
+    await expect(person(page, 4)).toHaveAccessibleName("Person 4, 1.80 m, no result");
+    await expect(plain(page)).toContainText("The shortest person who managed it in any kitchen is 1.60 m tall.");
+    await expect(plain(page)).toContainText("The highest count is 3, with the cup 10 cm further forward. Today’s kitchen has 1.");
+    await expect(plain(page)).toContainText("Whether the change fits a budget");
+    await expect(plain(page)).toContainText("constraint:something_new");
+    await expect(plain(page)).toContainText("how heavy the cup is (0.3 kg)");
+    await expect(plain(page)).not.toContainText("published figures");
+  });
+
+  test("says how far the computer got, and keeps the person across kitchens", async ({ page }, info) => {
+    await retrieve(page, info);
+    // The person who managed it in the most kitchens is shown first.
+    await expect(person(page, 3)).toHaveAttribute("aria-pressed", "true");
+    await expect(chosen(page)).toHaveText("Person 3, 1.70 m tall, managed it in this kitchen.");
+    await person(page, 2).click();
+    await expect(chosen(page)).toContainText("not sure. The computer couldn’t find a way to open the door.");
+    await kitchen(page, "Shelf 10 cm lower");
+    await expect(person(page, 2)).toHaveAttribute("aria-pressed", "true");
+    await expect(chosen(page)).toContainText("couldn’t find a way to take out the cup");
+    await person(page, 1).click();
+    await expect(chosen(page)).toContainText("couldn’t find a way to walk up to the cabinet");
+    await kitchen(page, "Today’s kitchen");
+    await expect(chosen(page)).toContainText("can’t reach. Even at full stretch, the cup is too far away");
+    await person(page, 4).click();
+    await expect(chosen(page)).toContainText("no result. The computer hit an error.");
+    await kitchen(page, "Shelf 10 cm lower");
+    await expect(chosen(page)).toContainText("Nothing is stored for this person in this kitchen.");
+    // The room at the end of the story shows the same choice.
+    await page.getByRole("button", { name: "See this in the room" }).click();
+    await expect(stage(page)).toHaveAttribute("data-at", "6.00");
+    await expect(page.getByRole("combobox", { name: "Person" })).toHaveValue("b4");
+    await expect(page.getByRole("button", { name: /^Shelf 10 cm lower/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator(".s-said")).toContainText("There is no movement to show, so they stay in the crowd.");
+    await expect(page.getByRole("button", { name: "Play" })).toBeHidden();
+  });
+
+  test("moves the person when played or dragged, and never by itself", async ({ page }, info) => {
+    await retrieve(page, info);
+    await chapter(page, 6);
+    const scrub = page.getByRole("slider", { name: "Move through the movement" });
+    await expect(scrub).toHaveValue("1000");
+    const end = await picture(page);
+    await page.waitForTimeout(300);
+    expect(await differing(page, end, await picture(page))).toBeLessThan(100);
+    await scrub.fill("0");
+    await expect.poll(async () => differing(page, end, await picture(page))).toBeGreaterThan(1000);
+    await page.getByRole("button", { name: "Play" }).click();
+    await expect.poll(async () => Number(await scrub.inputValue())).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Pause" }).click();
+    const paused = await scrub.inputValue();
+    await page.waitForTimeout(300);
+    await expect(scrub).toHaveValue(paused);
+    // The room turns from the keyboard.
+    await story(page).focus();
+    const before = await picture(page);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowLeft");
+    await expect.poll(async () => differing(page, before, await picture(page))).toBeGreaterThan(1000);
+  });
+
+  test("opens the room beside the chosen person, with slim controls and the note folded away", async ({ page }, info) => {
+    await retrieve(page, info);
+    await chapter(page, 6);
+    const note = page.locator(".s-card.dock .s-illustration");
+    await expect(note).toBeHidden();
+    const share = () => page.evaluate(() => (document.querySelector(".s-card.dock") as HTMLElement).offsetHeight / innerHeight);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await chapter(page, 6);
+    expect(await share()).toBeLessThanOrEqual(0.18);
+    const close = await picture(page);
+    await page.getByRole("button", { name: "See everyone" }).click();
+    await expect(page.getByRole("button", { name: "Look closer" })).toBeVisible();
+    await expect.poll(async () => differing(page, close, await picture(page))).toBeGreaterThan(1000);
+    await page.getByText("What’s real here?").click();
+    await expect(note).toBeVisible();
+    await page.getByText("What’s real here?").click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await chapter(page, 6);
+    expect(await share()).toBeLessThanOrEqual(0.3);
+    await expect(page.getByText("Swipe the kitchens sideways for more.")).toBeVisible();
+  });
+
+  test("chooses a person who is clicked in the room", async ({ page }, info) => {
+    await retrieve(page, info);
+    await chapter(page, 6);
+    await page.getByRole("button", { name: "See everyone" }).click();
+    const select = page.getByRole("combobox", { name: "Person" });
+    const box = (await story(page).boundingBox())!;
+    const found = new Set([await select.inputValue()]);
+    for (let y = 0.3; y < 0.75 && found.size < 2; y += 0.04) {
+      for (let x = 0.2; x < 0.8 && found.size < 2; x += 0.03) {
+        await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+        found.add(await select.inputValue());
+      }
+    }
+    expect(found.size).toBe(2);
+    await expect(page.locator(".s-said")).toContainText(`Person ${[...found][1].slice(1)},`);
+    await expect(person(page, Number([...found][1].slice(1)))).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("cuts between still views and stored moments when motion is reduced", async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await retrieve(page, info);
+    await expect(card(page, 1)).toContainText("The computer saved 3 moments of this movement.");
+    await expect(plain(page)).not.toContainText("filled in");
+    await page.evaluate(() => scrollTo({ top: document.querySelector(".s-c2")!.getBoundingClientRect().top + scrollY, behavior: "instant" }));
+    await expect(stage(page)).toHaveAttribute("data-at", "2.50");
+    await chapter(page, 6);
+    const scrub = page.getByRole("slider", { name: "Move through the movement" });
+    await scrub.fill("0");
+    await page.waitForTimeout(500);
+    const first = await picture(page);
+    await scrub.fill("400"); // still before the second stored moment
+    await page.waitForTimeout(500);
+    expect(await differing(page, first, await picture(page))).toBeLessThan(100);
+    await scrub.fill("600");
+    await expect.poll(async () => differing(page, first, await picture(page))).toBeGreaterThan(1000);
+  });
+
+  test("draws clothed stand-ins where there is no body surface, and says so", async ({ page }, info) => {
+    await retrieve(page, info);
+    await expect(stage(page)).toHaveAttribute("data-figures", "stand-ins");
+    await expect(card(page, 6)).toContainText("The figures are simple stand-ins");
+    expect(await page.locator("#people-data").textContent()).toBe("null");
+  });
+
+  test("draws the real bodies where their surfaces can be rebuilt", async ({ page }, info) => {
+    test.skip(!process.env.HS_GNM_WEIGHTS, "needs the GNM weights");
+    await retrieve(page, info, "--gnm");
+    await expect(stage(page)).toHaveAttribute("data-figures", "bodies");
+    await expect(card(page, 6)).toContainText("Body shapes, room sizes and arm movements come from the simulation. The computer checked a simpler version of each body than the one drawn.");
+    await chapter(page, 1);
+    await expect(card(page, 1).locator(".s-end")).toContainText("The computer found a way to do it");
+  });
+
+  test("tells the same things without 3D", async ({ page }, info) => {
+    await page.addInitScript(() => {
+      const real = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...rest: any[]) {
+        return kind.startsWith("webgl") ? null : (real as any).call(this, kind, ...rest);
+      } as typeof real;
+    });
+    // three reports the context it could not get before the page falls back
+    await retrieve(page, info);
+    await expect(page.locator("#story.no3d")).toBeVisible();
+    await expect(page.locator("#story canvas")).toHaveCount(0);
+    for (const n of [0, 1, 2, 3, 4, 5]) await expect(card(page, n).locator(".s-card")).toBeVisible();
+    await expect(card(page, 1).locator(".s-end")).toHaveText("1.70 m tall. The computer found a way to do it in today’s kitchen.");
+    await expect(page.getByRole("button", { name: "See this in the room" })).toBeHidden();
+    await person(page, 2).click();
+    await expect(chosen(page)).toContainText("open the door");
+    problems = problems.filter((p) => !/WebGL/i.test(p));
+  });
+
+  test("keeps the studio behind the technical details button and its address", async ({ page }, info) => {
+    const url = await retrieve(page, info);
+    await expect(page.locator("#view3d canvas")).toHaveCount(0); // not made until asked for
+    const toggle = page.getByRole("button", { name: "Show the technical details" });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(page.locator("#header")).toContainText("SIMULATED ·");
+    await expect(inspector(page)).toBeVisible();
+    await expect.poll(() => drawn(page)).toBeGreaterThan(1000);
+    await expect(page.locator(".skip")).toHaveAttribute("href", "#inspector");
+    await page.getByRole("button", { name: "Hide the technical details" }).click();
+    await expect(inspector(page)).toBeHidden();
+    await page.goto("about:blank");
+    await open(page, `${url}#technical`);
+    await expect(inspector(page)).toBeVisible();
+    await expect.poll(() => drawn(page)).toBeGreaterThan(1000);
+  });
+
+  test("fits narrow screens and has no detectable accessibility violations", async ({ page }, info) => {
+    await retrieve(page, info);
+    const violations = async () => (await new AxeBuilder({ page }).analyze())
+      .violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+    expect(await violations()).toEqual([]);
+    for (const width of [1440, 700, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const n of [0, 2, 6]) {
+        await chapter(page, n);
+        expect(await scrollWidth(page), `chapter ${n} at ${width} px`).toBeLessThanOrEqual(width);
+      }
+      expect(await violations(), `the room at ${width} px`).toEqual([]);
+    }
+  });
+
+  test("other runs open straight to the studio", async ({ page }, info) => {
+    for (const url of [ANALYTIC, INVENTED, MOTION]) {
+      await open(page, url);
+      await expect(page.locator("#plain")).toHaveCount(0);
+      await expect(page.locator("#header")).toBeVisible();
+    }
+    const path = info.outputPath("simulated.html");
+    execFileSync("uv", ["run", "python", "-m", "tests.browser.invented", path, "--simulated"], { cwd: ROOT });
+    await open(page, pathToFileURL(path).href);
+    await expect(page.locator("#plain")).toHaveCount(0);
+    await expect(inspector(page)).toBeVisible();
+  });
+});
+
+// The drawn body must stand on the stored joints. Stored points here are built from the body's own
+// segment lengths, with the held thing a knuckle's length from the wrist, as the engine has it.
+test("lands the drawn hand within 2 cm of the stored hand", () => {
+  const { joint_names: names, parents } = JSON.parse(readFileSync(join(ROOT, "studio/assets/people.json"), "utf8"));
+  const at = (name: string): [number, number, number] => {
+    const left = name.startsWith("left_"), part = name.replace(/^(right|left)_/, "");
+    const [, finger, step] = /^hand_(\w+?)_(\d)$/.exec(part) ?? [];
+    const spread = { thumb: -0.04, index: -0.022, middle: 0, ring: 0.02, pinky: 0.038 }[finger as "thumb"];
+    const spot: Record<string, [number, number, number]> = {
+      hips: [0, 0.95, 0], spine_1: [0, 1.05, 0], spine_2: [0, 1.18, 0], spine_3: [0, 1.3, 0], neck: [0, 1.48, 0],
+      head: [0, 1.58, 0], shoulder: [0.04, 1.42, 0], arm: [0.18, 1.42, 0], elbow: [0.2, 1.13, 0], hand: [0.21, 0.87, 0],
+      leg: [0.09, 0.92, 0], knee: [0.09, 0.5, 0], foot: [0.09, 0.08, 0.02], toe_base: [0.09, 0.02, -0.11],
+    };
+    const [x, y, z] = finger ? [0.215, 0.87 - 0.09 * (0.6 + 0.3 * Number(step)), spread!]
+      : spot[part] ?? [0.03, 1.66, -0.08];
+    return [left ? -x : x, y, z];
+  };
+  const body = skeleton({ names, parents }, names.flatMap(at));
+  const rest = (a: string, b: string) => body.at[body.index[b]].distanceTo(body.at[body.index[a]]);
+  let seed = 7;
+  const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647) * 2 - 1;
+  const step = (from: number[], length: number, towards: number[]) => {
+    const d = towards.map((v) => v + 0.5 * random());
+    const size = Math.hypot(...d);
+    return from.map((v, i) => v + (d[i] / size) * length) as [number, number, number];
+  };
+  let worst = 0;
+  for (let n = 0; n < 200; n++) {
+    const points: Record<string, [number, number, number]> = { pelvis: [random(), 0.95, random()] };
+    for (const [s, side, sign] of [["r", "right", 1], ["l", "left", -1]] as const) {
+      const [px, , pz] = points.pelvis;
+      points[`${s}_shoulder`] = [px + sign * 0.18, 1.42 + 0.02 * random(), pz];
+      points[`${s}_elbow`] = step(points[`${s}_shoulder`], rest(`${side}_arm`, `${side}_elbow`), [sign * 0.2, random(), -0.6]);
+      points[`${s}_wrist`] = step(points[`${s}_elbow`], rest(`${side}_elbow`, `${side}_hand`), [0, random(), -1]);
+      points[`${s}_hand`] = step(points[`${s}_wrist`], rest(`${side}_hand`, `${side}_hand_middle_1`), [0, random(), -1]);
+      points[`${s}_foot`] = [px + sign * 0.1, 0.08, pz];
+    }
+    const solved = solve(body, points);
+    for (const [s, side] of [["r", "right"], ["l", "left"]] as const) {
+      const drawnHand = carried(body, solved, `${side}_hand`, gripRest(body, side));
+      worst = Math.max(worst, Math.hypot(...drawnHand.toArray().map((v, i) => v - points[`${s}_hand`][i])));
+      for (const [joint, point] of [["arm", "shoulder"], ["elbow", "elbow"], ["hand", "wrist"]]) {
+        const p = solved.p[body.index[`${side}_${joint}`]].toArray();
+        expect(Math.hypot(...p.map((v, i) => v - points[`${s}_${point}`][i]))).toBeLessThan(1e-6);
+      }
+    }
+    for (const q of solved.q) expect(Number.isFinite(q.x + q.y + q.z + q.w)).toBe(true);
+  }
+  expect(worst).toBeLessThan(0.02);
 });

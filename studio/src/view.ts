@@ -35,9 +35,9 @@ export const COLORS: Record<string, number> = {
 };
 export const METRES_PER_NEWTON = 0.005;
 
-const vec = (v: Vec) => new THREE.Vector3(...v);
+export const vec = (v: Vec) => new THREE.Vector3(...v);
 
-function geometry(node: Node): { geometry: THREE.BufferGeometry; position: THREE.Vector3; quaternion?: THREE.Quaternion } {
+export function geometry(node: Node): { geometry: THREE.BufferGeometry; position: THREE.Vector3; quaternion?: THREE.Quaternion } {
   if (node.kind === "box") {
     const min = vec(node.min), max = vec(node.max), size = max.clone().sub(min);
     return { geometry: new THREE.BoxGeometry(size.x, size.y, size.z), position: min.add(max).multiplyScalar(0.5) };
@@ -75,7 +75,7 @@ export class View {
   private sectionX = 0;
   private section = false;
   preset: Preset = "cutaway";
-  readonly available: boolean;
+  private started = false;
 
   constructor(private mainHost: HTMLElement, private planHost: HTMLElement) {
     this.scene.background = new THREE.Color(0xeef1f5);
@@ -83,6 +83,17 @@ export class View {
     const sun = new THREE.DirectionalLight(0xffffff, 1);
     sun.position.set(2, 4, 3);
     this.scene.add(sun);
+  }
+
+  get available(): boolean {
+    return Boolean(this.main && this.plan);
+  }
+
+  /** Takes the WebGL contexts. Not before the views are on screen, so that none are wasted. */
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    const { mainHost, planHost } = this;
     try {
       const make = (host: HTMLElement) => {
         const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -124,7 +135,6 @@ export class View {
         host.replaceChildren(note);
       }
     }
-    this.available = Boolean(this.main && this.plan);
   }
 
   update(drawing: Drawing): void {
@@ -175,7 +185,7 @@ export class View {
     this.sectionX = body?.shoulder?.[0] ?? 0;
     const mark = design.scene.find((n) => n.role === "sight_mark");
     this.eye = drawing.eye && mark?.kind === "sphere" ? { from: drawing.eye, to: mark.center as Vec } : undefined;
-    if (!this.framed) {
+    if (!this.framed && this.main) {
       this.bounds.setFromObject(this.content).union(new THREE.Box3().setFromObject(this.rig));
       for (const node of design.scene) {
         const shape = geometry(node);

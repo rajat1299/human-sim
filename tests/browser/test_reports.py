@@ -1,8 +1,10 @@
 """Python side of the studio: run adapters, exports, the local server and the api."""
 
+import base64
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,19 +13,20 @@ from math import cos, sin
 from threading import Thread
 
 import httpx
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from api.client import Client
 from api.main import create_app
-from reports import export, runs
+from reports import export, people, runs
 from reports.bundle import Bundle
 from reports.schema import studio_schema
 from reports.serve import server, validate_experiment
 from runtime.execution import evaluate, save, scenario, serialize
 
-from .invented import invented_bundle
+from .invented import invented_bundle, retrieve_bundle
 
 DOCS = runs.DOCS
 STUDIO = export.STUDIO
@@ -307,7 +310,7 @@ def test_csv_includes_violations_found_on_attempts():
 @built
 def test_report_is_one_file_and_bundle_text_cannot_break_out():
     page = export.report_html(invented_bundle())
-    assert page.count("<script") == 3 and page.count("</script>") == 3
+    assert page.count("<script") == 4 and page.count("</script>") == 4  # bundle, CSV, bodies, code
     assert "src=" not in page.split("<script")[0]
     assert "</script><b>" not in page
 
@@ -509,3 +512,73 @@ def test_a_reopened_file_does_not_claim_the_engine_computed_it(tmp_path):
     main(["json", str(source), "-o", str(output)])
     run = Bundle.model_validate_json(output.read_bytes()).run
     assert "engine computed" not in run.fixture_label and not run.verified
+
+
+def embedded_people(bundle):
+    page = export.report_html(bundle)
+    return json.loads(page.split('id="people-data">', 1)[1].split("</script>", 1)[0])
+
+
+@built
+def test_no_body_surfaces_without_gnm_ids_or_weights(monkeypatch, tmp_path):
+    weights = tmp_path / "gnm_body.npz"
+    weights.write_bytes(b"not read: these ids are not GNM ids")
+    monkeypatch.setenv("HS_GNM_WEIGHTS", str(weights))
+    assert people.people(retrieve_bundle()) is None
+    monkeypatch.delenv("HS_GNM_WEIGHTS")
+    assert people.people(retrieve_bundle(gnm=True)) is None
+    assert embedded_people(retrieve_bundle(gnm=True)) is None
+
+
+@built
+def test_only_a_simulated_study_has_its_bodies_rebuilt(monkeypatch, tmp_path):
+    weights = tmp_path / "gnm_body.npz"
+    weights.write_bytes(b"not weights")
+    monkeypatch.setenv("HS_GNM_WEIGHTS", str(weights))
+    bundle = retrieve_bundle(gnm=True)
+    monkeypatch.setattr(people, "_surfaces", lambda *a: pytest.fail("must not be reached"))
+    assert people.people(bundle.model_copy(update={"search": None})) is None
+
+
+@pytest.mark.parametrize("index", [10_001, 10**30])
+def test_a_wild_body_index_is_not_sampled(monkeypatch, tmp_path, capsys, index):
+    weights = tmp_path / "gnm_body.npz"
+    weights.write_bytes(b"not weights")
+    monkeypatch.setenv("HS_GNM_WEIGHTS", str(weights))
+    bundle = retrieve_bundle(gnm=True)
+    body = bundle.bodies[0].model_copy(update={"id": f"gnm-v4-7-{index}"})
+    assert people.people(bundle.model_copy(update={"bodies": (body,)})) is None
+    assert "above 10000" in capsys.readouterr().err
+
+
+def test_bodies_that_cannot_be_rebuilt_cost_the_drawing_and_not_the_report(monkeypatch, tmp_path, capsys):
+    weights = tmp_path / "gnm_body.npz"
+    weights.write_bytes(b"not weights")
+    monkeypatch.setenv("HS_GNM_WEIGHTS", str(weights))
+    assert embedded_people(retrieve_bundle(gnm=True)) is None
+    assert "cannot be rebuilt" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not os.environ.get("HS_GNM_WEIGHTS"), reason="needs the GNM weights")
+def test_each_body_surface_and_its_joints_round_trip():
+    pytest.importorskip("gnm")
+    from engine.humans.gnm import BodyModel
+
+    bundle = retrieve_bundle(gnm=True)
+    data = embedded_people(bundle)
+    assert [b["id"] for b in data["bodies"]] == [b.id for b in bundle.bodies]
+    model = BodyModel.load(os.environ["HS_GNM_WEIGHTS"])
+    topology = json.loads(people.TOPOLOGY.read_text())
+    vertices = np.frombuffer(base64.b64decode(topology["ids"]), "<u4")
+    assert len(vertices) == topology["vertex_count"]
+
+    def unpack(text):
+        return np.frombuffer(base64.b64decode(text), "<i2").reshape(-1, 3) * data["step_m"]
+
+    for index, body in enumerate(data["bodies"]):
+        posed = model.pose(model.sample(index + 1, 7).coefficients[index], surface=True)
+        assert unpack(body["positions"]) == pytest.approx(posed.vertices[vertices], abs=people.STEP)
+        joints = np.stack([posed.landmarks[name] for name in topology["joint_names"]])
+        assert unpack(body["joints"]) == pytest.approx(joints, abs=people.STEP)
+    # 40 bodies must stay under 2.5 MB of page
+    assert sum(len(b["positions"]) + len(b["joints"]) for b in data["bodies"]) / len(data["bodies"]) * 40 < 2_500_000
