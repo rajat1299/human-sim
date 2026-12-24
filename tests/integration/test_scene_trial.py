@@ -51,11 +51,11 @@ def test_planner_and_verifier_pose_the_same_body():
     for _ in range(20):
         q = planner.REST.copy()
         q[:3] = rng.uniform(-2, 2, 3)
-        q[3:] = rng.uniform(planner.LIMITS[:, 0], planner.LIMITS[:, 1])
-        theirs = planner.frames(q)
+        q[3:] = rng.uniform(*planner.limits(reduced.SYNTHETIC).T)
+        theirs = planner.frames(reduced.SYNTHETIC, q)
         pose = {"x": q[0], "z": q[1], "yaw": q[2],
                 **{name: q[i] for name, i in planner.INDEX.items()}}
-        for name, (rotation, position) in verifier._chain(pose).items():
+        for name, (rotation, position) in verifier._chain(reduced.SYNTHETIC, pose).items():
             assert np.allclose(theirs[name][:3, :3], rotation, atol=1e-12)
             assert np.allclose(theirs[name][:3, 3], position, atol=1e-12)
 
@@ -99,8 +99,8 @@ def test_supplied_synthetic_facts_decide_grasp_force_and_are_recorded():
     facts = {"cup.mass_kg": 0.3, "cup.friction": 0.6}
     strong = run_trial(KITCHEN, facts=facts, grip_force_n=30)
     found = checks(strong["attempts"][0])
-    assert found["grasp_force"] == ("pass", "two_pad_friction_bound")
-    assert strong["status"] == "unknown" and "synthetic_grip_force" in strong["reasons"]
+    assert found["grasp_force"] == ("pass", "two_pad_friction_bound_on_assumed_inputs")
+    assert strong["status"] == "unknown" and "assumption:grip_force_n=30.0" in strong["reasons"]
     assert strong["trial"]["solver_config"]["fact:cup.mass_kg"] == 0.3
     _, scene, task, _ = prepare(KITCHEN, facts=facts)
     trajectory = strong["attempts"][0]["trajectory"]

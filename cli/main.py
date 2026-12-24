@@ -30,6 +30,11 @@ def main(argv=None):
             cmd.add_argument("--design", default="base")
             cmd.add_argument("--policy", default="standing")
             cmd.add_argument("--stance", action="append", choices=["step", "fixed"])
+            cmd.add_argument("--body", help="gnm:SEED:INDEX; needs HS_GNM_WEIGHTS")
+            cmd.add_argument("--profile", help="female:AGE or male:AGE, for published values")
+            cmd.add_argument("--assume", action="append", metavar="NAME=VALUE",
+                             help="an assumed mass_kg or friction, e.g. cup.mass_kg=0.3")
+            cmd.add_argument("--grip-force", type=float, help="an assumed grip force, newtons")
         if name == "compare":
             cmd.add_argument("candidate")
             cmd.add_argument("--paired", action="store_true")
@@ -69,13 +74,20 @@ def execute(args):
     if args.cmd == "trial":
         from runtime.trial import recheck, run_trial, write
         if args.check:
-            if args.stance or (args.design, args.policy) != ("base", "standing"):
-                raise ValueError("--check reads design, policy and stance from the outcome")
+            if args.stance or args.body or args.profile or args.assume \
+                    or args.grip_force is not None \
+                    or (args.design, args.policy) != ("base", "standing"):
+                raise ValueError("--check reads every setting from the outcome")
             return recheck(source, json.loads(args.check.read_bytes()))
         if Path(args.output).exists():  # found out before the minutes of planning, not after
             raise ValueError(f"{args.output} exists")
+        facts = {}
+        for item in args.assume or []:
+            name, _, value = item.partition("=")
+            facts[name] = float(value)
         outcome = run_trial(source, design=args.design, policy=args.policy,
-                            stances=tuple(args.stance or ["step"]))
+                            stances=tuple(args.stance or ["step"]), facts=facts or None,
+                            grip_force_n=args.grip_force, body=args.body, profile=args.profile)
         write(outcome, args.output)
         return {"status": outcome["status"], "reasons": outcome["reasons"],
                 "attempts": {a["strategy"]: a["status"] for a in outcome["attempts"]},

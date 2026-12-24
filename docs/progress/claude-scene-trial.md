@@ -66,7 +66,8 @@ These read `unknown`, each with a test that it cannot pass:
 - Grip force for an object with parts attached to it, a second object in the same hand, or a
   mass or friction that is not positive.
 - Any step or goal of an actor the record does not move.
-- A step or joint goal resting on a motion that did not verify.
+- A step or joint goal resting on a door or object motion that did not verify (since widened to
+  the start state, limits, speed and collisions; see `claude-bodies.md`).
 
 Known false `fail`s, not fixed: a long handle held far from its middle with the hand
 slightly turned reads off centre; the hand judged at a grasp is the one nearest the object's
@@ -86,7 +87,7 @@ Also open:
 - "Within reach" is a distance from a shoulder with a clear straight line, not a planned path.
 - The initial state check covers joints, objects and where the actor stands, not every
   initial fact. Goals are `pass` only when an implemented step shows them.
-- GNM body: not used by the trial. The weights now download (checksum matches).
+- GNM body dimensions are used since the change logged in `claude-bodies.md`.
 - The planner is a heuristic search.
 - The design comparison, `hs run`, reports and the studio do not read these outcomes yet.
 
