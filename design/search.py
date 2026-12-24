@@ -36,7 +36,7 @@ import numpy as np
 
 from contracts.inputs import Experiment, Name, Record
 from contracts.provenance import Digest, Trial, canonical_digest, make_trial
-from contracts.records import Outcome
+from contracts.records import NOT_ASSESSED, SIMULATED_LABEL, SIMULATED_SCOPE, Outcome
 from studies.analysis.ledger import Ledger, Study, TrialKey, assigned, observed, summarize
 from studies.analysis.paired import EPS, compare
 
@@ -284,6 +284,9 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
         if unset:
             raise ValueError(f"no values declared for the {unset} perturbations")
     max_group_loss = experiment.search.max_group_loss
+    simulated = cohort[0].validation_scope == SIMULATED_SCOPE  # held-out trials share it
+    said = {SIMULATED_LABEL, *(f"not_assessed:{name}" for name in NOT_ASSESSED)}
+    assumed = set()  # what the outcomes used here say they assumed
     rng = np.random.default_rng(experiment.seed)
     ledgers, screened, excluded, rejected = {}, {}, {}, {}
     declared_ids = {space.edits(dict(d.edits_m)): d.id for d in reversed(experiment.designs)}
@@ -328,6 +331,11 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
             # the key is a digest of the whole trial record, so membership is equality
             if outcome.trial_key not in wanted or outcome.trial_key in found:
                 raise ValueError("evaluator returned an outcome for a trial it was not asked for, or twice")
+            if simulated:
+                if outcome.status in ("pass", "fail") and not said <= set(outcome.reasons):
+                    raise ValueError("a simulated verdict must say what it did not assess")
+                assumed.update(r for r in outcome.reasons
+                               if r.startswith(("assumption:", "published:")))
             found[outcome.trial_key] = outcome
         return Ledger(study=frozen, design=design_id(edits), revision=trials[0].scene_revision,
                       nuisance=trials[0].nuisance, results=tuple(map(observed, found.values())))
@@ -559,7 +567,12 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
         reasons.append("the search did not cover the whole grid; a better edit may exist")
 
     unsearched = sorted(set(experiment.search.variables) - {v.name for v in variables})
-    if not NAME_DESIGNS and (best_candidate or qualified):
+    # the same decision, under its own key and label; never as best or confirmed
+    verdict = {"label": SIMULATED_LABEL, "recommended": best_candidate,
+               "confirmed": [c["id"] for c in qualified], "reasons": list(reasons),
+               "assumptions": sorted(assumed), "not_assessed": list(NOT_ASSESSED)} \
+        if simulated else None
+    if (simulated or not NAME_DESIGNS) and (best_candidate or qualified):
         best_candidate, qualified = None, []
         reasons.append("no design is named best or confirmed: no physical evidence supports these results")
 
@@ -568,6 +581,7 @@ def optimize(experiment: Experiment, space: DesignSpace, cohort: Iterable[Trial]
         "recommended": None,
         "best_candidate": best_candidate,
         "confirmed": [c["id"] for c in qualified],
+        "simulated": verdict,
         "reasons": reasons,
         "cohort": sizes_seen,
         "candidates": candidates,

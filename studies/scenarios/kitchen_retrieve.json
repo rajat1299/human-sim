@@ -1,0 +1,46 @@
+{
+  "schema": "human-sim.experiment.v1",
+  "id": "kitchen-retrieve",
+  "mode": "synthetic_study",
+  "units": "si",
+  "seed": 230127,
+  "scene": "registry://kitchen/adjustable",
+  "roundtrip": "ifc",
+  "bindings": ["wall_cabinet", "door", "handle", "shelf", "cup", "floor", "entry"],
+  "population": {
+    "generator": "gnm-v4-body",
+    "identities": 40,
+    "pair_across_designs": true,
+    "weighting": "uniform",
+    "holdout_identities": 40,
+    "holdout_seed": 9084
+  },
+  "policies": [{"id": "standing", "strategies": ["step", "turn", "lean", "switch_hand"]}],
+  "diagnostics": [],
+  "initial": ["door.closed", "cup.on_shelf", "actor.at_entry"],
+  "actions": [
+    {"id": "approach", "op": "approach", "target": "handle", "after": []},
+    {"id": "open", "op": "open", "target": "door", "via": "handle", "after": ["approach"]},
+    {"id": "take", "op": "grasp_and_remove", "target": "cup", "after": ["open"]}
+  ],
+  "goals": ["door.open", "actor.holding_cup"],
+  "invariants": ["allowed_contacts_only"],
+  "designs": [
+    {"id": "base", "edits_m": []},
+    {"id": "lower-10", "edits_m": [["shelf.top_y", -0.1]]},
+    {"id": "lower-20", "edits_m": [["shelf.top_y", -0.2]]},
+    {"id": "forward-10", "edits_m": [["cup.rest_z", 0.1]]},
+    {"id": "lower-10-forward-10", "edits_m": [["shelf.top_y", -0.1], ["cup.rest_z", 0.1]]},
+    {"id": "lower-20-forward-10", "edits_m": [["shelf.top_y", -0.2], ["cup.rest_z", 0.1]]}
+  ],
+  "edit_semantics": "delta_from_base",
+  "search": {
+    "variables": ["shelf.top_y", "cup.rest_z"],
+    "constraints": ["valid_assembly", "preserve_storage", "fixed_structure"],
+    "primary": "verified_task_mass",
+    "secondary": ["worst_group_loss"]
+  },
+  "requires_registry": ["scene"],
+  "if_missing": "report_unresolved",
+  "outputs": ["trial_ledger"]
+}

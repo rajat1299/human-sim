@@ -14,7 +14,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="hs")
     commands = parser.add_subparsers(dest="cmd", required=True)
     for name in ("validate", "run", "verify", "replay", "optimize", "compare",
-                 "studio", "export", "benchmark", "scenario", "trial"):
+                 "studio", "export", "benchmark", "scenario", "trial", "recommend"):
         cmd = commands.add_parser(name)
         if name == "benchmark":
             cmd.add_argument("--suite", choices=["complete"], default="complete")
@@ -35,6 +35,14 @@ def main(argv=None):
             cmd.add_argument("--assume", action="append", metavar="NAME=VALUE",
                              help="an assumed mass_kg or friction, e.g. cup.mass_kg=0.3")
             cmd.add_argument("--grip-force", type=float, help="an assumed grip force, newtons")
+        if name == "recommend":
+            either = cmd.add_mutually_exclusive_group(required=True)
+            either.add_argument("--output", help="save every record and result.json here")
+            either.add_argument("--check", type=Path, help="re-verify a saved study without planning")
+            cmd.add_argument("--profile", help="female:AGE or male:AGE, for published values")
+            cmd.add_argument("--assume", action="append", metavar="NAME=VALUE",
+                             help="an assumed mass_kg or friction, e.g. cup.mass_kg=0.3")
+            cmd.add_argument("--jobs", type=int, default=1, help="trials to run at once")
         if name == "compare":
             cmd.add_argument("candidate")
             cmd.add_argument("--paired", action="store_true")
@@ -81,10 +89,7 @@ def execute(args):
             return recheck(source, json.loads(args.check.read_bytes()))
         if Path(args.output).exists():  # found out before the minutes of planning, not after
             raise ValueError(f"{args.output} exists")
-        facts = {}
-        for item in args.assume or []:
-            name, _, value = item.partition("=")
-            facts[name] = float(value)
+        facts = _assumed(args.assume)
         outcome = run_trial(source, design=args.design, policy=args.policy,
                             stances=tuple(args.stance or ["step"]), facts=facts or None,
                             grip_force_n=args.grip_force, body=args.body, profile=args.profile)
@@ -92,6 +97,20 @@ def execute(args):
         return {"status": outcome["status"], "reasons": outcome["reasons"],
                 "attempts": {a["strategy"]: a["status"] for a in outcome["attempts"]},
                 "output": args.output}
+    if args.cmd == "recommend":
+        from runtime.simulated import check, recommend
+        if args.jobs < 1:
+            raise ValueError("--jobs is at least 1")
+        if args.check:
+            if args.profile or args.assume:
+                raise ValueError("--check reads every setting from result.json")
+            result = check(source, args.check, processes=args.jobs)
+        else:
+            result = recommend(source, args.output, profile=args.profile,
+                               facts=_assumed(args.assume) or None, processes=args.jobs)
+        verdict = result["optimize"]["simulated"]
+        return {"label": result["label"], "recommended": verdict["recommended"],
+                "reasons": verdict["reasons"], "shown": result["shown"]}
     if args.cmd == "verify":
         return verify(source)
     if args.cmd == "studio" or (args.cmd == "export" and args.html):
@@ -129,6 +148,14 @@ def execute(args):
                 "reason": "full-task validation and reimport unavailable",
                 **declared_designs(data, export=True)}
     raise ValueError(f"unknown command {args.cmd}")
+
+
+def _assumed(items):
+    facts = {}
+    for item in items or []:
+        name, _, value = item.partition("=")
+        facts[name] = float(value)
+    return facts
 
 
 if __name__ == "__main__":

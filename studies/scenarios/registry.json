@@ -70,6 +70,11 @@
     }
   },
   "scenarios": {
+    "kitchen-retrieve": {
+      "capabilities": "registry://capabilities/published-v1",
+      "contact_materials": "registry://contact-materials/published-v1",
+      "task_tolerances": "registry://tolerances/authored-v1"
+    },
     "kitchen-retrieve-fill-serve": {
       "capabilities": "registry://capabilities/published-v1",
       "contact_materials": "registry://contact-materials/published-v1",

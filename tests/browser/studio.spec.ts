@@ -344,6 +344,18 @@ test.describe("kitchen diagnostic from the engine", () => {
   });
 });
 
+test("a simulated recommendation is shown with its label beside it", async ({ page }, info) => {
+  const path = info.outputPath("simulated.html");
+  execFileSync("uv", ["run", "python", "-m", "tests.browser.invented", path, "--simulated"], { cwd: ROOT });
+  await open(page, pathToFileURL(path).href);
+  const label = "simulated, not tested on real people";
+  await expect(page.locator("#header")).toContainText(label);
+  const shown = page.locator("#recommendation");
+  await expect(shown).toBeVisible();
+  await expect(shown).toContainText(`${label}: the simulation recommends lower.`);
+  await expect(shown).toContainText("Not assessed: visibility");
+});
+
 test.describe("motion run from the engine", () => {
   test.beforeEach(({ page }) => open(page, MOTION));
 

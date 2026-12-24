@@ -20,7 +20,8 @@ AISLE = ROOT / "studies/scenarios/shared_aisle.json"
 BAY = ROOT / "studies/scenarios/shared_aisle_bay.json"
 LOADING = ROOT / "studies/scenarios/workstation_loading.json"
 HANDOFF = ROOT / "studies/scenarios/shared_aisle_handoff.json"
-EVERY = [KITCHEN, WORKSTATION, AISLE, BAY, LOADING, HANDOFF]
+RETRIEVE = ROOT / "studies/scenarios/kitchen_retrieve.json"
+EVERY = [KITCHEN, WORKSTATION, AISLE, BAY, LOADING, HANDOFF, RETRIEVE]
 
 
 @pytest.mark.parametrize("path", EVERY)

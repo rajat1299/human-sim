@@ -58,7 +58,8 @@ def export_patch(result, candidate_id, space):
             reverse_edits=old,
             reimport_digest=None,
         )
-    return {
+    simulated = result.get("simulated")
+    out = {
         "patch": patch,
         "review": {
             "design": candidate_id,
@@ -75,3 +76,7 @@ def export_patch(result, candidate_id, space):
             "confirmations": candidate["confirmations"],
         },
     }
+    if simulated:  # never `recommended`; the simulated answer goes with its label
+        out["review"]["simulated"] = {"label": simulated["label"],
+                                      "recommended": simulated["recommended"] == candidate_id}
+    return out
