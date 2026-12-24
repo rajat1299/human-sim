@@ -72,7 +72,8 @@ def test_the_verifier_refuses_a_body_with_other_shapes(walked):
     """Same id, joints and limits: only the capsules or the hand differ."""
     for other in (replace(reduced.SYNTHETIC, capsules=()),
                   replace(reduced.SYNTHETIC, grip=0.09),
-                  replace(reduced.SYNTHETIC, max_aperture=0.5)):
+                  replace(reduced.SYNTHETIC, max_aperture=0.5),
+                  replace(reduced.SYNTHETIC, upper=3.0)):
         status, _ = checks(other, walked, reduced.human())
         assert status == "error"
 
@@ -88,6 +89,17 @@ def test_a_step_is_not_shown_by_a_motion_that_broke_a_limit_first(walked):
     _, found = checks(reduced.SYNTHETIC, {**walked, "samples": opened})
     assert found["initial_state"][0] == "fail" and found["step:open"][0] != "pass"
     assert found["goals"][0] == "unknown"
+
+
+def test_a_hand_at_something_too_wide_is_not_shown_by_a_broken_motion(walked):
+    narrow = replace(reduced.SYNTHETIC, max_aperture=0.03)  # the motion opens past it
+    _, scene, task, _ = prepare(KITCHEN)
+    take = next(s for s in task.steps if s.id == "take").model_copy(update={"after": ()})
+    alone = task.model_copy(update={"steps": (take,), "witness_order": ("take",)})
+    report = verifier.verify(narrow.human(), scene, alone, walked, narrow)
+    found = {c["predicate"]: (c["status"], c["reason"]) for c in report["checks"]}
+    assert found["joint_limits"][0] == "fail"
+    assert found["hand_at:take"] == ("unknown", "joint_limits_violated_before_it")
 
 
 def test_published_values_are_the_ones_in_the_file():

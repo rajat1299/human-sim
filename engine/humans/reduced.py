@@ -6,7 +6,7 @@ which is model geometry and not a measured person. Either way a trial on it must
 
 Actor frame: +x is the person's right, +y up, -z forward (yaw 0 faces -z).
 """
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from itertools import combinations
 from math import sin
 
@@ -78,10 +78,8 @@ class Body:
 
     @property
     def surface(self):
-        """Names the shapes, so that a human record cannot pass for another body's."""
-        return "capsules-" + canonical_digest({
-            "shapes": self.shapes(dict.fromkeys(GRIPS, 0.05)), "grip": self.grip,
-            "hand": (self.max_aperture, self.finger_radius), "unchecked": self.unchecked})
+        """Names everything about the body, so a record cannot pass for another body's."""
+        return "capsules-" + canonical_digest(asdict(self))
 
     def human(self, grip_force_n=None, force_source=SOURCE, limit_source=SOURCE):
         """The shared record. `grip_force_n` is a capability someone supplied, or absent."""
@@ -223,34 +221,14 @@ def from_gnm(model, seed, index):
     def mm(value):  # derived numbers are rounded so that a rebuilt body is the same body
         return round(float(value), 3)
 
-    def beyond(points, a, b, radius):
-        """How far the furthest of `points` is outside the capsule from `a` to `b`."""
+    def off(points, a, b, radius):
+        """How far each of `points` is outside the capsule from `a` to `b`."""
         a, b = np.asarray(a, float), np.asarray(b, float)
         axis = b - a
         t = np.clip((points - a) @ axis / max(axis @ axis, 1e-12), 0, 1)
-        return float(np.linalg.norm(points - a - np.outer(t, axis), axis=1).max()) - radius
+        return np.linalg.norm(points - a - np.outer(t, axis), axis=1) - radius
 
-    def placed(y, z=0.0, x=0.0):  # from the lean pivot into the model's coordinates
-        return (pivot[0] + x, pivot[1] + y, pivot[2] + z)
-
-    trunk = of("hips", "spine_1", "spine_2", "spine_3", "neck", "right_shoulder", "left_shoulder")
-    head_at = placed(middle[1] - pivot[1], middle[2] - pivot[2])
-    outside = [beyond(trunk, placed(0.05, torso_z), placed(up - 0.07, torso_z), torso_r),
-               beyond(head, head_at, head_at, float(np.ptp(head[:, 0]) / 2))]
-    for s in ("right", "left"):
-        # limbs as they would be posed like the model's; hands are a two-pad gripper
-        for bones, a, b, radius in ((("arm",), "arm", "elbow", upper_r),
-                                    (("elbow",), "elbow", "hand", fore_r),
-                                    (("leg", "knee"), "leg", "foot", leg_r)):
-            outside.append(beyond(of(*(f"{s}_{n}" for n in bones)), at[f"{s}_{a}"],
-                                  at[f"{s}_{b}"], radius))
-        foot = of(f"{s}_foot", f"{s}_toe_base")
-        low, high = foot[:, 2].min() + foot_r, foot[:, 2].max() - foot_r
-        centre = at[f"{s}_foot"][0]
-        outside.append(beyond(foot, (centre, floor + foot_r, low), (centre, floor + foot_r, high),
-                              foot_r))
-
-    return build(
+    body = build(
         f"gnm-v4-{seed}-{index}", GNM_SOURCE, hip=mm(pivot[1] - floor),
         shoulder=(mm(shoulder_x), mm(up), mm(at["right_arm"][2] - pivot[2])),
         upper=mm(sides("arm", "elbow")), forearm=mm(sides("elbow", "hand")),
@@ -261,7 +239,24 @@ def from_gnm(model, seed, index):
         leg_x=mm(abs(at["right_leg"][0] - at["left_leg"][0]) / 2), leg_r=mm(leg_r),
         foot=(mm(foot_r), mm(feet[:, 2].min() + foot_r - pivot[2]),
               mm(feet[:, 2].max() - foot_r - pivot[2])),
-        stature=mm(vertices[:, 1].max() - floor), surface_outside_m=mm(max(outside)))
+        stature=mm(vertices[:, 1].max() - floor))
+
+    # hands are a two-pad gripper and are left out. Trunk, head, legs and feet stand as the
+    # capsules do; arms are measured along the model's own bones, since they can be posed.
+    origin = {"lean": np.array(pivot), "root": np.array((pivot[0], floor, pivot[2]))}
+    standing = [(origin[frame] + a, origin[frame] + b, radius)
+                for _, frame, a, b, radius in body.capsules if frame in origin]
+    rest_of_it = of("hips", "spine_1", "spine_2", "spine_3", "neck", "right_shoulder",
+                    "left_shoulder", "head", "left_eye", "right_eye",
+                    *(f"{s}_{n}" for s in ("right", "left")
+                      for n in ("leg", "knee", "foot", "toe_base")))
+    outside = [np.min([off(rest_of_it, a, b, r) for a, b, r in standing], axis=0).max()]
+    for s in ("right", "left"):
+        for bone_name, a, b, radius in (("arm", "arm", "elbow", upper_r),
+                                        ("elbow", "elbow", "hand", fore_r)):
+            outside.append(off(of(f"{s}_{bone_name}"), at[f"{s}_{a}"], at[f"{s}_{b}"],
+                               radius).max())
+    return replace(body, surface_outside_m=mm(max(outside)))
 
 
 def _neighbours():

@@ -70,7 +70,7 @@ How to read it:
 | right-side ranges hold for both sides | `assumption:published_joint_ranges_apply_to_both_sides` |
 | a hand dynamometer's force is the force at each pad; this likely overstates a pinch | `assumption:grip_dynamometer_force_taken_as_each_pad_force` |
 
-Published elbow ranges and female shoulder abduction can be wider than the authored limits;
+Published elbow ranges and shoulder abduction can be wider than the authored limits;
 the outcome lists those ends (`published_limits_wider_than_authored=…`). Ranges are group
 means while grip strength is the group's 5th percentile.
 
@@ -83,9 +83,9 @@ mass (a different mug), the cabinet door force (dynamics are not checked).
 ## Limits of the reduced GNM body
 
 - One round capsule per segment. The torso is as deep as the model's trunk and narrower
-  than it. The model's surface leaves the capsules by 9 to 12 cm somewhere on each body
-  tried; the outcome states the number (hands aside, limbs posed like the model's). A clear
-  sweep is clear for the capsules, not for the surface.
+  than it. The model's surface leaves the capsules by about 8 to 12 cm somewhere on each body
+  tried; the outcome states the number. It leaves out the hands, and measures the arms along
+  the model's own bones. A clear sweep is clear for the capsules, not for the surface.
 - Where the shoulder joint sits inside the torso capsule, the top third of the upper arm
   counts as part of the torso in the self-collision check.
 - For 57 of the 200 bodies of cohort 0 even that leaves the arm inside the torso. Their
@@ -97,8 +97,9 @@ mass (a different mug), the cabinet door force (dynamics are not checked).
   handle on the way in.
 
 A step or goal reads `unknown` when the motion broke the start state, a joint limit, a speed
-limit or a collision check before it, or the door or object motion did not verify. A
-collision check that is only `unknown` does not do this, so a step can pass beside it.
+limit or a collision check before it. Opening and taking also need the door or object motion
+to verify, as do door and holding goals; a goal about where the actor stands does not. A
+collision check that is only `unknown` blocks none of these, so a step can pass beside it.
 
 ## What `design.optimize` still needs to call this trial
 

@@ -683,10 +683,11 @@ class _Run:
         return "op_not_implemented"
 
     def broken(self, index):
-        """The first of `MOTION` that failed at or before sample `index`, or None."""
+        """The first of `MOTION` that failed by sample `index`, or None. A failure is timed
+        at the end of its interval, so one that starts at `index` counts."""
         return next((name for name in MOTION if name in self.found
                      and self.found[name][0] == "fail"
-                     and self.found[name][3] <= self.times[index]), None)
+                     and self.times.index(self.found[name][3]) - 1 <= index), None)
 
     def steps(self):
         out, times = [], {}
@@ -704,7 +705,11 @@ class _Run:
             if isinstance(result, str):
                 status = "unknown"
                 if result == WIDE:
-                    out.append(self.presented(step))
+                    name_at, status_at, how_at, at = self.presented(step)
+                    broken = self.broken(at)
+                    if status_at == "pass" and broken:
+                        status_at, how_at = "unknown", broken + "_violated_before_it"
+                    out.append((name_at, status_at, how_at, at))
                     out.append((f"grip:{step.id}", "fail", WIDE, 0))
                     if self.task.actors[0].hands == 1:
                         status = "fail"
@@ -787,7 +792,7 @@ class _Run:
             # carried is not held: the grip must have passed, and nothing moved unsupported
             if predicate.startswith("holding_") and subject in actors \
                     and self.grips.get(predicate[8:]) and self.strong[predicate[8:]] is not False \
-                    and self.found.get("object_motion", ("pass",))[0] != "fail":
+                    and "object_motion" not in self.found:
                 continue
             if predicate.startswith("at_") and subject in actors and \
                     "pose" in self.cs.sites.get(predicate[3:], {}):
