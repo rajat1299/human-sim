@@ -4,6 +4,9 @@ validity. TEST DATA ONLY. No number here comes from any model or measurement.
 
     python -m tests.browser.invented out.json
     python -m tests.browser.invented out.html --simulated   # an offline page of simulated wording
+    python -m tests.browser.invented out.html --retrieve    # one that gets the plain front page
+    python -m tests.browser.invented out.html --recommended # the same, with a recommendation
+    python -m tests.browser.invented out.html --gnm         # the same, with real GNM body ids
 """
 
 import json
@@ -14,7 +17,9 @@ from contracts.records import NOT_ASSESSED, SIMULATED_LABEL
 from reports.bundle import Bundle
 from reports.export import report_html
 from reports.runs import DOCS
-from reports.simulated import _recommendations
+from reports.simulated import BONES, _recommendations
+
+ROOT = Path(__file__).resolve().parents[2]
 
 LABEL = "INVENTED TEST DATA. Made up to exercise the interface; it describes no one."
 SOURCE = "invented test data v0"
@@ -140,8 +145,119 @@ def simulated_bundle() -> Bundle:
     return Bundle.model_validate_json(json.dumps(data))
 
 
+def _box(ident, role, *corners):
+    low, high = corners
+    return {"id": ident, "role": role, "kind": "box", "min": low, "max": high}
+
+
+def _boxes(ident, role, *boxes):
+    """Several boxes in one mesh, eight corners each, as the kitchen stores its cabinets."""
+    vertices = [[x, y, z] for low, high in boxes
+                for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+    return {"id": ident, "role": role, "kind": "mesh", "vertices": vertices, "faces": [[0, 1, 2]]}
+
+
+def _kitchen(shelf_y, cup_z):
+    return [
+        _box("floor", "floor", [-2, -0.05, -0.1], [2, 0, 3]),
+        _box("wall", "wall", [-2, 0, -0.1], [2, 2.5, 0]),
+        _box("aisle", "clearance", [-2, 0, 1.8], [2, 2.5, 1.9]),
+        _boxes("wall_cabinet", "cabinet", ([-0.3, 1.4, 0], [-0.28, 2.2, 0.35]),
+               ([0.28, 1.4, 0], [0.3, 2.2, 0.35]), ([-0.28, 1.4, 0], [0.28, 2.2, 0.02])),
+        _box("shelf", "shelf", [-0.28, shelf_y - 0.02, 0.02], [0.28, shelf_y, 0.32]),
+        _box("cup", "cup", [-0.035, shelf_y, cup_z - 0.035], [0.035, shelf_y + 0.1, cup_z + 0.035]),
+        _box("door", "door", [-0.3, 1.4, 0.35], [0.3, 2.2, 0.37]),
+    ]
+
+
+def _walk():
+    """Three poses: at the entry, at the cabinet, and reaching up with the door open."""
+    frames = []
+    for i, (x, hand_y, hand_z) in enumerate(((-1.2, 0.8, 1.0), (0.0, 0.8, 1.0), (0.0, 1.65, 0.4))):
+        joints = {"pelvis": [x, 0.93, 1.0], "head": [x, 1.6, 1.0]}
+        for side, sign in (("r", 1), ("l", -1)):
+            lifted = side == "r" and i == 2
+            joints |= {f"{side}_foot": [x + 0.1 * sign, 0.09, 1.0],
+                       f"{side}_shoulder": [x + 0.18 * sign, 1.42, 1.0],
+                       f"{side}_elbow": [x + 0.22 * sign, 1.5 if lifted else 1.15, 0.8 if lifted else 1.0],
+                       f"{side}_wrist": [x + 0.2 * sign, hand_y if lifted else 0.9, hand_z + 0.08 if lifted else 1.0],
+                       f"{side}_hand": [x + 0.18 * sign, hand_y if lifted else 0.8, hand_z if lifted else 1.0]}
+        turned = [0, 0, -1, 0.05, 0, 1, 0, 0, 1, 0, 0, 0.65, 0, 0, 0, 1]  # swung a quarter turn
+        still = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        frames.append({"t": i * 6.0, "joints": joints,
+                       "transforms": {"door": turned if i == 2 else still}})
+    return frames
+
+
+def retrieve_bundle(recommended=False, gnm=False) -> Bundle:
+    """A simulated take-a-cup study, small enough to read: every state the front page shows."""
+    experiment = json.loads((ROOT / "studies/scenarios/kitchen_retrieve.json").read_text())
+    designs = {"base": [], "lower": [["shelf.top_y", -0.1]], "forward": [["cup.rest_z", 0.1]]}
+    ids = {"base": "base", "lower": "shelf.top_y=-0.1", "forward": "cup.rest_z=+0.1"}
+    # pass: managed. reach: proven out of reach. A step name: how far an unknown got.
+    # error: the run failed. None: nothing stored.
+    table = {"base": ("reach", "open", "pass", "error"),
+             "lower": ("approach", "take", "pass", None),
+             "forward": ("open", "pass", "pass", "pass")}
+    # With `gnm`, ids the page can rebuild body surfaces from; the results stay invented.
+    who = {n: f"gnm-v4-7-{n - 1}" if gnm else f"b{n}" for n in range(1, 5)}
+    trials = []
+    for design, row in table.items():
+        for n, outcome in enumerate(row, 1):
+            if outcome is None:
+                continue
+            key = f"{design}-b{n}"
+            status = {"pass": "pass", "reach": "fail", "error": "error"}.get(outcome, "unknown")
+            steps = ("approach", "open", "take")
+            if outcome == "reach":
+                checks = [_check(key, "outer_reach", "reach", "fail")]
+            elif status == "error":
+                checks = []
+            else:
+                done = len(steps) if status == "pass" else steps.index(outcome)
+                checks = [_check(key, f"step:{step}", "task", "pass" if i < done else "unknown")
+                          for i, step in enumerate(steps)]
+            attempt = {"id": "witness", "strategy": "step/right", "status": "pass",
+                       "bones": BONES, "radius": 0.03, "frames": _walk()}
+            trials.append({"key": key, "design": design, "body": who[n], "policy": "standing",
+                           "pair": f"{who[n]}/standing", "status": status, "validity": "provisional",
+                           "checks": checks, "attempts": [attempt] if status == "pass" else [],
+                           "witness": "witness" if status == "pass" else None})
+    result = {
+        "optimize": {
+            "simulated": {"label": SIMULATED_LABEL,
+                          "recommended": ids["lower"] if recommended else None, "reasons": [],
+                          "assumptions": ["assumption:cup.friction=0.6", "assumption:cup.mass_kg=0.3"],
+                          "not_assessed": [*NOT_ASSESSED, "constraint:within_budget",
+                                           "constraint:something_new"]},
+            "candidates": [{"id": ids[name], "edits": edits,
+                            "comparison": {"change": {"lower": 0.0, "upper": len(edits) / 4}, "of": name}}
+                           for name, edits in designs.items()],
+        },
+        "shown": {ids[name]: {"design": name} for name in designs},
+    }
+    return Bundle.model_validate_json(json.dumps({
+        "schema": "human-sim.studio-bundle.v0",
+        "run": {"id": "invented-retrieve", "title": "Invented retrieve study", "source": "fixture",
+                "fixture_label": f"{SIMULATED_LABEL}. {LABEL}", "complete": True,
+                "experiment_ran": True, "code_revision": "test", "inputs_sha256": {}, "notes": []},
+        "experiment": experiment,
+        "designs": [{"id": name, "label": name, "edits_m": edits,
+                     "scene": _kitchen(1.55 if name == "lower" else 1.65,
+                                       0.3 if name == "forward" else 0.2)}
+                    for name, edits in designs.items()],
+        "bodies": [{"id": who[n], "label": f"Invented body {n}",
+                    "measurements_m": {"stature": stature}}
+                   for n, stature in enumerate((1.5, 1.6, 1.7, 1.8), 1)],
+        "policies": ["standing"], "trials": trials,
+        "comparisons": _recommendations(result), "search": result["optimize"]}))
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1])
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(report_html(simulated_bundle()) if sys.argv[2:] == ["--simulated"]
+    pages = {"--simulated": simulated_bundle, "--retrieve": retrieve_bundle,
+             "--recommended": lambda: retrieve_bundle(recommended=True),
+             "--gnm": lambda: retrieve_bundle(gnm=True)}
+    out.write_text(report_html(pages[sys.argv[2]]()) if sys.argv[2:]
                    else invented_bundle().model_dump_json(by_alias=True))

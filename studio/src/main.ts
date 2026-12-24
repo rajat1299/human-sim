@@ -1,10 +1,13 @@
 import type { Attempt, Bundle, Check, Design1 as Design, Experiment, Trial } from "./bundle";
+import { h, type Child } from "./dom";
 import {
   BADGE, REASONS, STATUSES, changedChecks, findTrial, formatNumber, formatValue, measuresOf, shownText, visible, nearestIndex,
   ordered, ownSearch, pairings, simulatedRun, staleDesigns, statusFor, unpaired, unrunDesigns, unusable, violations,
   type Pairing, type Shown,
 } from "./logic";
+import { showPlain } from "./plain";
 import { COLORS, METRES_PER_NEWTON, View, type Preset } from "./view";
+import { qualifies } from "./words";
 
 const read = (id: string) => JSON.parse(document.getElementById(id)!.textContent!);
 const bundle: Bundle = read("bundle-data");
@@ -47,24 +50,6 @@ const state = {
   running: false,
   eye: "middle" as "middle" | "left" | "right",
 };
-
-// --- DOM helpers: text is always set as text, never parsed as HTML. ---
-
-type Child = Node | string | null | false | undefined;
-
-function h<K extends keyof HTMLElementTagNameMap>(
-  tag: K, props: Record<string, unknown> = {}, ...children: (Child | Child[])[]
-): HTMLElementTagNameMap[K] {
-  const element = document.createElement(tag);
-  for (const [name, value] of Object.entries(props)) {
-    if (value === undefined || value === false) continue;
-    if (name.startsWith("on")) element.addEventListener(name.slice(2), value as EventListener);
-    else if (name in element && !name.startsWith("aria-")) Object.assign(element, { [name]: value });
-    else element.setAttribute(name, String(value));
-  }
-  element.append(...children.flat().filter((c): c is Node | string => Boolean(c)));
-  return element;
-}
 
 const words = (name: string) => name.replaceAll("_", " ");
 const $ = (id: string) => document.getElementById(id)!;
@@ -796,9 +781,21 @@ function render(): void {
   if (key) document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
 }
 
+/** The studio's own 3D views take their WebGL contexts only when the studio is on screen. */
+function openStudio(): void {
+  view.start();
+  render();
+}
+
 renderRecords();
-render();
-document.body.dataset.ready = "true";
+if (qualifies(bundle)) {
+  render();
+  // ready once the story's first frame is drawn
+  void showPlain(bundle, read("people-data"), openStudio).then(() => { document.body.dataset.ready = "true"; });
+} else {
+  openStudio();
+  document.body.dataset.ready = "true";
+}
 if (!offline && state.draft) {
   fetch("/capabilities").then((r) => r.json()).then((c) => set({ canRun: Boolean(c.run) })).catch(() => {});
 }
