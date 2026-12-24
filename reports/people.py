@@ -45,15 +45,15 @@ def people(bundle):
     Only a simulated study is drawn this way. The ids come from the file, so whatever goes wrong
     with them costs the drawing and not the report.
     """
-    label = ((bundle.search or {}).get("simulated") or {}).get("label")
-    if not (label and (bundle.run.fixture_label or "").startswith(label)):
-        return None
-    ids = [body.id for body in bundle.bodies]
-    path = os.environ.get("HS_GNM_WEIGHTS")
-    matches = [BODY_ID.fullmatch(i) for i in ids]
-    if not (ids and all(matches) and path and Path(path).is_file()):
-        return None
     try:
+        label = ((bundle.search or {}).get("simulated") or {}).get("label")
+        if not (label and (bundle.run.fixture_label or "").startswith(label)):
+            return None
+        ids = [body.id for body in bundle.bodies]
+        path = os.environ.get("HS_GNM_WEIGHTS")
+        matches = [BODY_ID.fullmatch(i) for i in ids]
+        if not (ids and all(matches) and path and Path(path).is_file()):
+            return None
         if any(int(match[2]) > MAX_INDEX for match in matches):
             raise ValueError(f"a body index is above {MAX_INDEX}")
         return _surfaces(path, ids)

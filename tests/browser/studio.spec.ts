@@ -649,7 +649,6 @@ test("names a kitchen from its edits", () => {
   expect(plainName([["shelf.top_y", 0.05]])).toBe("Shelf 5 cm higher");
   expect(plainName([["cup.rest_z", -0.025]])).toBe("Cup 2.5 cm further back");
   expect(plainName([["cup.rest_z", 0.1], ["shelf.top_y", -0.2]])).toBe("Shelf 20 cm lower, cup 10 cm further forward");
-  expect(plainName([["counter.depth", -0.03]])).toBe("Counter.depth −3 cm");
   expect(plainName([["shelf.top_y", -0.000001]])).toBe("Shelf 0.0001 cm lower");
   expect(withWhat([["cup.rest_z", 0.1], ["shelf.top_y", -0.2]])).toBe("the shelf 20 cm lower and the cup 10 cm further forward");
 });
@@ -755,6 +754,43 @@ test.describe("what the plain page may say", () => {
     expect(hint(none)).toEqual(["No results are stored for today’s kitchen, so nothing can be compared with it."]);
   });
 
+  test("compares nothing with a kitchen that has no results", () => {
+    const suggested = study(true);
+    suggested.trials = suggested.trials.filter((t: any) => t.design !== "lower");
+    const change = changeFromToday(suggested);
+    expect(change.title).toBe("1 person managed it today.");
+    expect(change.lines).toEqual(["The change the simulation suggests: the shelf 10 cm lower.",
+      "No results are stored for that kitchen, so it cannot be compared with today’s."]);
+    expect(change.lost).toEqual([]);
+    expect(hint(suggested)[0]).toBe("The simulation suggests the shelf 10 cm lower, but no results are stored for that kitchen, so it cannot be compared with today’s.");
+    expect(hint(suggested).join(" ")).not.toMatch(/0 people|higher count|have no result/);
+
+    const alone = tallied({ base: ["pass", "unknown", "pass", "pass"] });
+    expect(changeFromToday(alone).lines).toEqual(["No results are stored for any changed kitchen, so no change can be compared with today’s."]);
+    expect(hint(alone)[0]).toBe("No results are stored for any changed kitchen, so no change can be compared with today’s.");
+    expect(stillUnsure(alone)).toBe("No results are stored for any changed kitchen.");
+    expect(changeFromToday(tallied({ base: ["unknown", "unknown", "unknown", "unknown"], lower: ["unknown", "unknown", "unknown", "unknown"] })).title)
+      .toBe("Nobody managed it in any kitchen, in the results stored.");
+
+    // someone without a result there is not counted as not managing it
+    const gap = study(true);
+    gap.trials = gap.trials.filter((t: any) => !(t.design === "lower" && t.body === "b3"));
+    expect(changeFromToday(gap).lost).toEqual([]);
+    expect(changeFromToday(gap).lines.join(" ")).not.toContain("did not manage it there");
+
+    const unknownToday = tallied({ forward: ["pass", "unknown", "pass", "pass"] });
+    expect(stillUnsure(unknownToday)).toBe("But with the cup 10 cm further forward, 1 is still not sure.");
+  });
+
+  test("tells only changes to the shelf and the cup", () => {
+    expect(qualifies(study())).toBe(true);
+    for (const edit of [["counter.depth", -0.03], ["shelf.top_y", "low"], ["toString", 1]]) {
+      const b = study();
+      b.designs[1].edits_m = [edit];
+      expect(qualifies(b), String(edit)).toBe(false);
+    }
+  });
+
   test("says the cup is out of reach only where the outer reach check failed", () => {
     const b = study();
     expect(stateShort(b, "reach", "base")).toBe("can’t reach");
@@ -833,7 +869,7 @@ test.describe("plain front page of a simulated study", () => {
     await expect(card(page, 0)).toContainText("The short answer: we can’t say yet.");
     await expect(card(page, 0)).toContainText("The results in this file have not been double-checked.");
     await expect(page.locator("#results .p-verdict")).toHaveText("We can’t say yet which kitchen works best");
-    await expect(plain(page)).toContainText("4 virtual adults each tried");
+    await expect(plain(page)).toContainText("4 virtual adults were each meant to try");
     await expect(plain(page)).toContainText("In 4 of 12 tries, the computer could not work out");
     await expect(plain(page)).toContainText("2 of 12 tries have no result.");
     await expect(page.locator("#technical")).toBeHidden();
@@ -851,7 +887,7 @@ test.describe("plain front page of a simulated study", () => {
     await expect(card(page, 1).locator("h2")).toHaveText("Person 3 gives it a try.");
     await expect(card(page, 1).locator(".s-end")).toBeVisible();
     await expect(card(page, 1).locator(".s-end")).toHaveText("1.70 m tall. The computer found a way to do it in today’s kitchen.");
-    await expect(card(page, 1)).toContainText("The movement between 3 saved moments is filled in.");
+    await expect(card(page, 1)).toContainText("The movement between 3 saved moments is filled in. Not shown at its real speed.");
     await chapter(page, 2);
     await expect(card(page, 2).locator(".s-counts li")).toHaveText(["1managed it", "1not sure", "1can’t reach", "1no result"]);
     await expect(card(page, 2)).toContainText("Not sure means the computer couldn’t work it out. It does not mean they can’t.");
@@ -876,11 +912,14 @@ test.describe("plain front page of a simulated study", () => {
     await expect(card(page, 0)).toContainText("The short answer: the simulation suggests one change.");
     await expect(card(page, 5).locator("h2")).toHaveText("The simulation suggests: Shelf 10 cm lower.");
     await expect(page.locator("#results .p-verdict")).toHaveText("The simulation suggests: Shelf 10 cm lower");
+    await expect(page.getByRole("radio", { name: /^Shelf 10 cm lower \d/ })).toBeChecked();
     await chapter(page, 4);
     await expect(card(page, 4).locator("h2")).toHaveText("1 managed it today. 1 did with this change.");
     await expect(card(page, 4)).toContainText("Another kitchen had a higher count: 3, with the cup 10 cm further forward.");
     await chapter(page, 5);
     await expect(card(page, 5)).toContainText("But 2 are still not sure and 1 has no result.");
+    await chapter(page, 6);
+    await expect(page.locator(".s-kitchens button[aria-pressed=true]")).toContainText("Shelf 10 cm lower");
   });
 
   test("warns where results are missing, on the title screen and with the results", async ({ page }, info) => {

@@ -11,7 +11,7 @@ same results set out in 2D. The studio above sits behind "Show the technical det
 
 Room sizes and the stored pelvis, arm, hand and foot points are drawn as stored. The cabinet door
 and near side are drawn as glass, though solid in the study. Clothes, hair, skin colours, walking
-steps, finger curl, the side wall and its window, decorations and waiting places are illustration,
+steps, finger curl, the cup going back to the shelf, the side wall and its window, decorations and waiting places are illustration,
 and the page says so. A person the computer could not decide about is drawn
 as an unpainted plaster figure. `src/words.ts` holds wording and counts, `src/plain.ts` the page, `src/story.ts`
 the chapters, `src/world.ts` and `src/set.ts` the 3D, `src/people.ts` and `src/retarget.ts` the

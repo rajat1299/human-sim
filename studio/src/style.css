@@ -114,6 +114,7 @@ body:has(> #plain) { margin: 0; }
 #story .s-card h1, #story .s-card h2 { margin: 0 0 12px; letter-spacing: -0.025em; line-height: 1.02; font-weight: 800; }
 #story .s-card.title h1, #story .s-card.top h2, #story .s-card.top p { text-wrap: balance; }
 #story .s-card h2 { font-size: clamp(30px, 3.6vw, 52px); }
+#story .s-card .s-sentence { display: inline-block; }
 #story .s-card p { margin: 0 0 10px; }
 #story .s-small, #story .s-note { font-size: 14px; color: var(--soft); line-height: 1.4; }
 #story .s-lead { font-size: clamp(17px, 1.6vw, 21px); }

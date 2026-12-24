@@ -36,6 +36,8 @@ export function qualifies(bundle: Bundle): boolean {
   const actions = (bundle.experiment?.actions ?? []).map((a) => `${a.op} ${a.target}`).sort();
   return bundle.run.experiment_ran === true && actions.join() === ACTIONS.join()
     && bundle.designs.some((d) => d.edits_m.length === 0)
+    // the story slides the shelf and the cup, so those are the only changes it can tell
+    && bundle.designs.every((d) => d.edits_m.every(([variable, value]) => Object.hasOwn(EDITS, variable) && typeof value === "number"))
     && bundle.bodies.length > 0 && bundle.bodies.every((b) => typeof b.measurements_m?.stature === "number")
     && sameVerdict(bundle);
 }
@@ -77,10 +79,8 @@ export function plainName(edits: Edits): string {
   const said = [...edits]
     .sort(([a], [b]) => Number(b === "shelf.top_y") - Number(a === "shelf.top_y"))
     .map(([variable, value]) => {
-      if (typeof value === "string") return `${visible(variable)}: ${visible(value)}`;
-      const known = EDITS[variable];
-      return known ? `${known[0]} ${centimetres(value)} cm ${value > 0 ? known[1] : known[2]}`
-        : `${visible(variable)} ${value > 0 ? "+" : "−"}${centimetres(value)} cm`;
+      const [thing, more, less] = EDITS[variable]; // qualifies() lets no other change through
+      return `${thing} ${centimetres(value as number)} cm ${(value as number) > 0 ? more : less}`;
     })
     .join(", ");
   return said.charAt(0).toUpperCase() + said.slice(1);
@@ -141,7 +141,7 @@ export function lead(bundle: Bundle): string {
   const all = bundle.designs.map((d) => counts(bundle, d.id));
   const unsure = all.reduce((sum, c) => sum + c.unsure, 0), none = all.reduce((sum, c) => sum + c.none, 0);
   const tries = bodies * bundle.designs.length;
-  const first = `${plural(bodies, "virtual adult")} each tried to open the wall cabinet and take out a cup, ${where}.`;
+  const first = `${plural(bodies, "virtual adult")} ${none ? "were each meant to try" : "each tried"} to open the wall cabinet and take out a cup, ${where}.`;
   const second = unsure === 0 ? ""
     : all.every((c) => c.unsure * 2 > bodies) ? " For most of them, the computer could not work out whether they could do it."
     : ` In ${unsure} of ${tries} tries, the computer could not work out whether the person could do it.`;
@@ -223,6 +223,9 @@ function leastSettled(bundle: Bundle): { where: string; counts: Record<State, nu
 }
 
 const NO_TODAY = "No results are stored for today’s kitchen";
+const NO_CHANGED = "No results are stored for any changed kitchen";
+const noChangedResults = (bundle: Bundle) =>
+  bundle.designs.length > 1 && changedKitchens(bundle).every((d) => noResults(bundle, d.id));
 
 /** What the counts suggest, and why that is not an answer. */
 export function hint(bundle: Bundle): string[] {
@@ -237,13 +240,17 @@ export function hint(bundle: Bundle): string[] {
   const people = (n: number) => plural(n, "person", "people");
   const suggested = rows.find((r) => r.design === recommendedDesign(bundle));
   const out: string[] = [];
-  if (suggested) {
+  if (suggested && noResults(bundle, suggested.design.id)) {
+    out.push(`The simulation suggests ${withWhat(suggested.design.edits_m)}, but no results are stored for that kitchen, so it cannot be compared with today’s.`);
+  } else if (suggested) {
     out.push(`The simulation suggests ${withWhat(suggested.design.edits_m)}: ${people(suggested.managed)} managed it there. Today’s kitchen has ${now.managed}.`);
     const higher = higherCount(bundle);
     if (higher) out.push(higher);
     if (open(suggested)) out.push(`But ${open(suggested)} with the suggested change.`);
   } else if (rows.length === 1) {
     out.push(`${people(max)} managed it.`);
+  } else if (noChangedResults(bundle)) {
+    out.push(`${NO_CHANGED}, so no change can be compared with today’s.`);
   } else if (now.managed === max) {
     const tied = top.filter((r) => r !== now);
     out.push(!tied.length ? `No change did better than today’s kitchen, where ${people(max)} managed it.`
@@ -266,7 +273,7 @@ export function hint(bundle: Bundle): string[] {
  *  suggested. */
 export function higherCount(bundle: Bundle): string {
   const suggested = recommendedDesign(bundle);
-  if (!suggested) return "";
+  if (!suggested || noResults(bundle, suggested.id)) return "";
   const best = mostManaged(bundle);
   const max = counts(bundle, best[0].id).managed;
   if (max <= counts(bundle, suggested.id).managed) return "";
@@ -353,23 +360,34 @@ export function changeFromToday(bundle: Bundle): { title: string; lines: string[
   const base = today(bundle), best = bestDesign(bundle);
   const managed = (design: string) => bundle.bodies.filter((b) => stateOf(trialOf(bundle, design, b.id)) === "managed").map((b) => b.id);
   const before = managed(base.id), after = managed(best.id);
-  const gained = after.filter((id) => !before.includes(id)), lost = before.filter((id) => !after.includes(id));
+  const gained = after.filter((id) => !before.includes(id));
+  // without a result there, nobody can be said to have not managed it
+  const lost = before.filter((id) => !after.includes(id) && stateOf(trialOf(bundle, best.id, id)) !== "none");
   const people = (n: number) => plural(n, "person", "people");
   if (bundle.designs.length === 1) return { title: `${people(before.length)} managed it.`, lines: ["No changed kitchen was tried."], gained, lost };
   if (noResults(bundle, base.id)) {
     return { title: `${NO_TODAY}.`, lines: ["So no changed kitchen can be compared with it."], gained: [], lost };
   }
+  const change = inKitchen(best).replace(/^with /, "");
+  // only a recommendation can turn the story to a kitchen without results
+  if (best !== base && noResults(bundle, best.id)) {
+    return { title: `${people(before.length)} managed it today.`, gained: [], lost,
+      lines: [`The change the simulation suggests: ${change}.`, "No results are stored for that kitchen, so it cannot be compared with today’s."] };
+  }
+  if (noChangedResults(bundle)) {
+    return { title: `${people(before.length)} managed it today.`, lines: [`${NO_CHANGED}, so no change can be compared with today’s.`], gained, lost };
+  }
   if (best === base) {
     const tied = mostManaged(bundle).length - 1;
+    const stored = bundle.designs.some((d) => counts(bundle, d.id).none) ? ", in the results stored" : "";
     return {
-      title: before.length ? "No change did better than today’s kitchen." : "Nobody managed it in any kitchen.",
+      title: before.length ? "No change did better than today’s kitchen." : `Nobody managed it in any kitchen${stored}.`,
       lines: [...(before.length ? [`${people(before.length)} managed it today. ${!tied ? "No changed kitchen had more."
         : tied === 1 ? "One changed kitchen had the same count." : `${tied} changed kitchens had the same count.`}`] : []),
       stillUnsure(bundle)],
       gained, lost,
     };
   }
-  const change = inKitchen(best).replace(/^with /, "");
   const ties = mostManaged(bundle).length;
   const lines = recommendedDesign(bundle)
     ? [`The change the simulation suggests: ${change}.`, higherCount(bundle)].filter(Boolean)
@@ -385,13 +403,17 @@ export function changeFromToday(bundle: Bundle): { title: string; lines: string[
  *  kitchens could still turn out better, so it is their gaps that are said. */
 export function stillUnsure(bundle: Bundle): string {
   const shown = bestDesign(bundle);
+  if (noChangedResults(bundle)) return `${NO_CHANGED}.`;
   if (shown === today(bundle) && bundle.designs.length > 1) {
     const rest = leastSettled(bundle);
     return open(rest.counts) ? `But ${rest.where}, ${open(rest.counts)}.`
       : "Every person got an answer in the changed kitchens.";
   }
   const said = open(counts(bundle, shown.id));
-  return said ? `But ${said}.` : "Every person got an answer.";
+  // with nothing stored for today, the reader needs telling which kitchen this is
+  const where = noResults(bundle, today(bundle).id) ? inKitchen(shown) : "";
+  if (!said) return where ? `Every person got an answer ${where}.` : "Every person got an answer.";
+  return where ? `But ${where}, ${said}.` : `But ${said}.`;
 }
 
 export function why(bundle: Bundle): string {
@@ -416,7 +438,7 @@ export function armAgainstTorso(bundle: Bundle): number {
 }
 
 const SEE_THROUGH = "The cabinet is drawn see-through so you can see the cup.";
-const DRAWN = "Clothes, hair, colours, finger positions, walking steps, the window, decorations and where people wait are illustration.";
+const DRAWN = "Clothes, hair, colours, finger positions, walking steps, the cup going back to the shelf, the window, decorations and where people wait are illustration.";
 export const ILLUSTRATION = `Body shapes, room sizes and arm movements come from the simulation. The computer checked a simpler version of each body than the one drawn. ${SEE_THROUGH} ${DRAWN}`;
 export const CREDIT = "Bodies: Google GNM v4 (Apache 2.0).";
 /** Where the page has no body surfaces, the figures are not those bodies and must not say so. */

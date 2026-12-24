@@ -551,6 +551,11 @@ def test_a_wild_body_index_is_not_sampled(monkeypatch, tmp_path, capsys, index):
     assert "above 10000" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("search", [{"simulated": "yes"}, {"simulated": {"label": 3}}])
+def test_an_odd_simulated_record_costs_the_drawing_and_not_the_report(search):
+    assert people.people(retrieve_bundle().model_copy(update={"search": search})) is None
+
+
 def test_bodies_that_cannot_be_rebuilt_cost_the_drawing_and_not_the_report(monkeypatch, tmp_path, capsys):
     weights = tmp_path / "gnm_body.npz"
     weights.write_bytes(b"not weights")

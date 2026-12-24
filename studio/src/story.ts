@@ -104,7 +104,8 @@ export class Story {
     this.moves = bundle.designs.map((d) => offsets(d, today(bundle)));
     this.element = this.words();
     this.attemptLine.textContent = attemptEnd(bundle, this.told.id, choice.body);
-    this.viewButton.textContent = "See everyone";
+    this.close = Boolean(this.frames(choice.design, choice.body));
+    this.viewButton.textContent = this.close ? "See everyone" : "Look closer";
     this.notes();
     this.arrange();
   }
@@ -126,7 +127,7 @@ export class Story {
       this.sections.push(section);
       return section;
     };
-    const head = (i: number, text: string, tag: "h1" | "h2" = "h2") => h(tag, { id: `s-h${i}` }, text);
+    const head = (i: number, text: string | (Node | string)[], tag: "h1" | "h2" = "h2") => h(tag, { id: `s-h${i}` }, text);
     const illustrated = () => {
       const p = h("p", { className: "s-note s-illustration" }, ILLUSTRATION);
       this.illustration.push(p);
@@ -172,11 +173,12 @@ export class Story {
         h("p", {}, "Not sure means the computer couldn’t work it out. It does not mean they can’t.")),
       chapter(3, "side",
         head(3, "So we moved things."),
-        h("p", {}, "The computer tried each of these kitchens, one after another."),
+        h("p", {}, "These are the kitchens in the study, one after another."),
         h("ol", { className: "s-changes" }, this.changeList),
         h("p", { className: "s-small" }, "Dashed lines show where the shelf and cup are today.")),
       chapter(4, "top",
-        head(4, change.title),
+        // each sentence starts its own line where they do not fit on one
+        head(4, change.title.split(/(?<=\.) /).flatMap((part, i) => [i ? " " : "", h("span", { className: "s-sentence" }, part)])),
         change.lines.map((line) => h("p", {}, line))),
       chapter(5, "top",
         h("p", { className: "s-lead strong", id: "s-still" }, stillUnsure(bundle)),
@@ -207,9 +209,12 @@ export class Story {
     const still = this.reduced.matches;
     this.attemptNote.textContent = !saved ? "There is no movement to show for this person."
       : still ? `The computer saved ${saved} moments of this movement.`
-        : `Scroll to move through it. The movement between ${saved} saved moments is filled in.`;
-    const shown = this.frames(this.choice.design, this.choice.body)?.length;
-    this.dockMoments.textContent = !shown ? "" : `The computer saved ${shown} moments of this movement${still ? "." : "; the rest is filled in."}`;
+        : `Scroll to move through it. The movement between ${saved} saved moments is filled in. Not shown at its real speed.`;
+    const shown = this.frames(this.choice.design, this.choice.body);
+    // Play is never at the stored speed, reduced motion or not; paced() may change it part way too.
+    this.dockMoments.textContent = !shown ? ""
+      : `The computer saved ${shown.length} moments of this movement${still ? "." : "; the rest is filled in."} ${
+        paced(shown, this.cup, 0.5) === 0.5 ? "Not shown at its real speed." : "The speed is changed: faster at first, slower as the cup comes out."}`;
   }
 
   // --- Scroll ---

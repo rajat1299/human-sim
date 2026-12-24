@@ -7,7 +7,7 @@ import type { PeopleData } from "./people";
 import { Story, type Choice } from "./story";
 import {
   STATES, STUCK_STEPS, armAgainstTorso, caption, counts, defaultBody, guesses, headline, hint, incomplete, lead, managedCount,
-  noResults, personName, plainName, shortestManaged, stateKey, stateOf, stateShort, stature, stuckAt, today, trialOf, unchecked,
+  noResults, personName, plainName, recommendedDesign, shortestManaged, stateKey, stateOf, stateShort, stature, stuckAt, today, trialOf, unchecked,
   withWhat, CREDIT, type State,
 } from "./words";
 import type { Quality } from "./world";
@@ -26,7 +26,7 @@ function figure(state: State, height: number): SVGElement {
 export function showPlain(bundle: Bundle, people: PeopleData | null, openStudio: () => void): Promise<void> {
   const base = today(bundle);
   const bodies = bundle.bodies.length;
-  const choice: Choice = { design: base, body: defaultBody(bundle), u: 1 };
+  const choice: Choice = { design: recommendedDesign(bundle) ?? base, body: defaultBody(bundle), u: 1 };
   const story = new Story(bundle, choice, () => update());
 
   // --- Picker ---
