@@ -103,6 +103,8 @@ collision check that is only `unknown` blocks none of these, so a step can pass 
 
 ## What `design.optimize` still needs to call this trial
 
+Update: all five are done for a retrieve-only task, see `claude-simulated.md`.
+
 1. **A verdict it can count.** Every outcome here is `unknown`, and `optimize` can rank only
    `pass` and `fail`. `contracts.Outcome` allows `pass` only with every check passing and a
    witness. So it needs a named simulated-only scope whose checks can all be decided:
