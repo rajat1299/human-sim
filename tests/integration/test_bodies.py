@@ -209,7 +209,7 @@ def test_a_gnm_trial_is_unknown_says_why_and_rechecks():
     out = run_trial(KITCHEN, body="gnm:0:43", facts=CUP)
     assert out["status"] == "unknown"
     assert "body_dimensions_from_gnm_model_geometry" in out["reasons"]
-    assert any(r.startswith("capsules_leave_the_model_surface") for r in out["reasons"])
+    assert any(r.startswith("model_surface_leaves_the_capsules") for r in out["reasons"])
     assert out["trial"]["humans"] == ["gnm-v4-0-43"]
     assert recheck(KITCHEN, out)["integrity"] == "valid"
     # the cup is 1.7 m up and this body's shoulder about 1.06 m
