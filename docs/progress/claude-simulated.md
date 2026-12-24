@@ -83,6 +83,9 @@ Why nothing can be recommended:
   the 34 the body is also one whose arm and torso the capsule model cannot tell apart, so it
   could not pass whatever the motion.
 
+Update, 25 December: the planner now opens the door; see `claude-door-opening.md` for the new
+counts, which replace the table above.
+
 What would change it: a planner that opens the door for most bodies, a body model that
 handles those arms and torsos, and either proofs of failure that reach further than arm
 length or a base design that really is out of reach for more bodies.
