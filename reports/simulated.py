@@ -23,7 +23,7 @@ from world.scene import subtree, world_transforms
 from .bundle import Bundle
 
 JOBS = os.cpu_count() or 1
-FRAMES_PER_MOTION, FRAMES_IN_ALL = 20, 2000  # to keep a full study's page under about 10 MB
+FRAMES_PER_MOTION, FRAMES_IN_ALL = 20, 5000  # to bound the size of a full study's page
 BONES = (("pelvis", "head"), ("pelvis", "r_foot"), ("pelvis", "l_foot"),
          *((a, b) for side in "rl" for a, b in (
              ("head", f"{side}_shoulder"), (f"{side}_shoulder", f"{side}_elbow"),

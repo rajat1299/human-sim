@@ -9,7 +9,7 @@ import { complete, standing, type Points } from "./retarget";
 import { FLOOR_DROP, boundsOf } from "./set";
 import {
   CREDIT, ILLUSTRATION, STAND_IN, STATES, attemptEnd, bestDesign, caption, changeFromToday, counts, incomplete, managedCount,
-  noResults, personName, plainName, shortAnswer, stateOf, stateShort, stature, stillUnsure, storyTitle, today, trialOf,
+  crowdSeats, noResults, personName, plainName, shortAnswer, stateOf, stateShort, stature, stillUnsure, storyTitle, today, trialOf,
   verdictTitle, why,
 } from "./words";
 import { World, aim, between, type Camera, type Label, type Quality, type Shot } from "./world";
@@ -284,44 +284,20 @@ export class Story {
 
   private across = 0;
 
-  /** Stands the crowd in loose, staggered rows beyond the aisle. Those who managed it or could not
-   *  reach in any kitchen wait nearest the kitchen, where nobody hides them. A place is kept
-   *  through the whole story, and it is illustration. A tall screen gets narrower, deeper rows. */
+  /** Stands the crowd in loose, staggered rows beyond the aisle, the front row nearest the
+   *  kitchen, where nobody hides it. A place is kept through the whole story (see crowdSeats). A
+   *  tall screen gets narrower, deeper rows. */
   private arrange(): boolean {
     const across = window.innerWidth / window.innerHeight < 0.82 ? 6 : 10;
     if (across === this.across) return false;
     this.across = across;
-    const { bundle } = this;
-    const n = bundle.bodies.length;
-    const states = (i: number) => bundle.designs.map((d) => stateOf(trialOf(bundle, d.id, bundle.bodies[i].id)));
-    const all = Array.from({ length: n }, (_, i) => i);
-    const marked = (i: number) => states(i).some((state) => state === "managed" || state === "reach");
-    // Today's results and the others take turns, so that no colour bunches up.
-    const now = all.filter((i) => marked(i) && ["managed", "reach"].includes(states(i)[bundle.designs.indexOf(today(bundle))]));
-    const later = all.filter((i) => marked(i) && !now.includes(i));
-    const notable: number[] = [];
-    for (let k = 0; k < Math.max(now.length, later.length); k++) {
-      for (const list of [now, later]) if (k < list.length) notable.push(list[k]);
-    }
-    if (notable.includes(this.actor)) notable.splice(notable.indexOf(this.actor), 1);
-    notable.splice(Math.min(2, notable.length), 0, this.actor);
-    const seats: (number | undefined)[] = new Array(n);
-    const front = Math.min(across, n);
-    const first = notable.slice(0, front);
-    first.forEach((body, k) => { seats[Math.floor(((k + 0.5) * front) / first.length)] = body; });
-    // what does not fit in front waits in the gaps of the second row
-    notable.slice(front).forEach((body, k) => {
-      const seat = across + ((2 * k + 1) % across);
-      seats[seat < n && seats[seat] === undefined ? seat : seats.findIndex((v, at) => at >= across && v === undefined)] = body;
-    });
-    const rest = all.filter((i) => !seats.includes(i));
-    for (let slot = 0; slot < n; slot++) {
-      const body = seats[slot] ?? rest.shift()!;
+    const n = this.bundle.bodies.length;
+    crowdSeats(this.bundle, this.actor, across).forEach((body, slot) => {
       const row = Math.floor(slot / across), col = slot % across;
       const count = Math.min(across, n - row * across);
       const x = (col - (count - 1) / 2) * 0.64 + (row % 2 ? 0.17 : -0.15) + 0.03 * Math.sin(body * 2.3);
       this.slots[body] = V(x, -FLOOR_DROP, 3.3 + row * 0.8 + 0.035 * x * x + (row ? 0.07 : 0.03) * Math.sin(body * 5.1));
-    }
+    });
     return true;
   }
 

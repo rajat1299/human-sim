@@ -23,6 +23,7 @@ export function stateOf(trial: Trial | undefined): State {
     : trial?.status === "fail" ? "reach" : "none";
 }
 
+const ARM_TORSO = "arm_against_torso_not_modelled";
 const ACTIONS = ["approach handle", "grasp_and_remove cup", "open door"];
 
 const candidates = (bundle: Bundle) => (bundle.search?.candidates ?? []) as { id: string; edits: Edits }[];
@@ -155,6 +156,10 @@ export const STUCK_STEPS: ["approach" | "open" | "take", string, string][] = [
   ["take", "Taking out the cup", "couldn’t find a way to take out the cup"],
 ];
 
+/** What the computer did, for one place it can stop. */
+export const stuckSaid = (at: Stuck): string => STUCK_STEPS.find(([step]) => step === at)?.[2]
+  ?? (at === "rest" ? "found all three steps, but the movement did not meet every check" : "did not record how far it got");
+
 /** The first of the three steps the stored checks do not show as done. */
 export function stuckAt(trial: Trial): Stuck {
   for (const [step] of STUCK_STEPS) {
@@ -184,10 +189,45 @@ export function caption(bundle: Bundle, design: string, body: string): string {
     return `${who}: no result. ${trial?.status === "error" ? "The computer hit an error." : "Nothing is stored for this person in this kitchen."}`;
   }
   const at = stuckAt(trial!);
-  const said = STUCK_STEPS.find(([step]) => step === at)?.[2];
-  return `${who}: not sure. ${said ? `The computer ${said}.`
-    : at === "rest" ? "The computer found all three steps, but the movement did not meet every check."
-    : "The computer did not record how far it got."} That does not mean they can’t.`;
+  let why = `The computer ${stuckSaid(at)}.`;
+  if ((trial!.unresolved ?? []).includes(ARM_TORSO)) {
+    // where every step was found, this is what was left to say
+    const arm = "simple body shape can’t tell this person’s arm from their torso, so it could never say yes.";
+    why = at === "rest" ? `The computer’s ${arm}` : `${why} Its ${arm}`;
+  }
+  return `${who}: not sure. ${why} That does not mean they can’t.`;
+}
+
+/** Who waits where in the crowd: for each place, row by row and `across` to a row, the index of
+ *  the body that stands there. Illustration, kept through the whole story. Whoever can't reach
+ *  stands in the middle of the front row, then those who manage it only with the story's change.
+ *  In the places left, row by row, those not sure are spread evenly among everyone else, so that
+ *  they bunch neither in front nor at the back. `actor` walks out of the crowd, so is always in the front row. */
+export function crowdSeats(bundle: Bundle, actor: number, across: number): number[] {
+  const kitchens = [today(bundle).id, bestDesign(bundle).id];
+  const some = (i: number, state: State) => kitchens.some((d) => stateOf(trialOf(bundle, d, bundle.bodies[i].id)) === state);
+  const all = bundle.bodies.map((_, i) => i);
+  const { gained } = changeFromToday(bundle);
+  const reach = all.filter((i) => some(i, "reach"));
+  const first = [...reach, ...all.filter((i) => gained.includes(bundle.bodies[i].id) && !reach.includes(i))];
+  if (!first.slice(0, across).includes(actor)) {
+    if (first.includes(actor)) first.splice(first.indexOf(actor), 1);
+    first.splice(Math.min(reach.length, across - 1), 0, actor);
+  }
+  const rest = all.filter((i) => !first.includes(i));
+  const open = rest.filter((i) => some(i, "unsure")), others = rest.filter((i) => !open.includes(i));
+  // each of the two lists is laid evenly over the whole length, and the two are merged
+  const mix = [open, others].flatMap((list) => list.map((body, k) => ({ body, at: (k + 0.5) / list.length })))
+    .sort((a, b) => a.at - b.at).map((p) => p.body);
+  // the places of each row from its middle outwards
+  const middleOut = all.map((slot) => {
+    const row = Math.floor(slot / across), count = Math.min(across, all.length - row * across);
+    return { slot, row, off: Math.abs((slot % across) - (count - 1) / 2) };
+  }).sort((a, b) => a.row - b.row || a.off - b.off);
+  const seats: number[] = new Array(all.length);
+  first.forEach((body, k) => { seats[middleOut[k].slot] = body; });
+  for (const slot of all) seats[slot] ??= mix.shift()!;
+  return seats;
 }
 
 /** Someone who managed it today, if anyone did, in as many kitchens as possible; ties go to
@@ -207,9 +247,9 @@ export function shortestManaged(bundle: Bundle): string {
   return tall.length ? `The shortest person who managed it in any kitchen is ${Math.min(...tall).toFixed(2)} m tall.` : "";
 }
 
-/** "31 are still not sure and 1 has no result", as far as either is true. */
+/** "31 are not sure and 1 has no result", as far as either is true. */
 function open({ unsure, none }: Record<State, number>): string {
-  return [unsure > 0 && `${unsure} ${unsure === 1 ? "is" : "are"} still not sure`,
+  return [unsure > 0 && `${unsure} ${unsure === 1 ? "is" : "are"} not sure`,
     none > 0 && `${none} ${none === 1 ? "has" : "have"} no result`].filter(Boolean).join(" and ");
 }
 
@@ -226,6 +266,31 @@ const NO_TODAY = "No results are stored for today’s kitchen";
 const NO_CHANGED = "No results are stored for any changed kitchen";
 const noChangedResults = (bundle: Bundle) =>
   bundle.designs.length > 1 && changedKitchens(bundle).every((d) => noResults(bundle, d.id));
+
+/** Why more people managing it proves nothing, where none of those a changed kitchen adds was
+ *  shown unable to do it today. Nothing where that is not so of every kitchen given. */
+function unproven(bundle: Bundle, kitchens: Design[]): string | undefined {
+  const base = today(bundle).id;
+  const is = (design: string, body: string) => stateOf(trialOf(bundle, design, body));
+  const all = kitchens.map((k) => {
+    const gained = bundle.bodies.filter((b) => is(k.id, b.id) === "managed" && is(base, b.id) !== "managed");
+    return {
+      gained: gained.map((b) => b.id), proven: gained.some((b) => is(base, b.id) !== "unsure"),
+      lost: bundle.bodies.some((b) => is(base, b.id) === "managed" && is(k.id, b.id) !== "managed"),
+    };
+  });
+  if (all.some((k) => !k.gained.length || k.proven)) return undefined;
+  // a number only where every kitchen adds the very same people
+  const same = new Set(all.map((k) => k.gained.join())).size === 1;
+  const n = all[0].gained.length, one = same && n === 1;
+  const change = kitchens.length === 1 ? "the" : "a";
+  const only = `who managed it only with ${change} change`;
+  const who = all.some((k) => k.lost)
+    ? (same ? `${plural(n, "person", "people")} ${only}` : `people in each ${only}`)
+    : (same ? `${n} extra ${n === 1 ? "person" : "people"}` : "extra people in each");
+  return `The ${who} ${one ? "was" : "were"} “not sure” in today’s kitchen, not proven unable. So we can’t say ${
+    change} change is what helped them.`;
+}
 
 /** What the counts suggest, and why that is not an answer. */
 export function hint(bundle: Bundle): string[] {
@@ -262,6 +327,8 @@ export function hint(bundle: Bundle): string[] {
     out.push(top.length === 1
       ? `The highest count is ${max}, with ${withWhat(top[0].design.edits_m)}. Today’s kitchen has ${now.managed}.`
       : `${top.length} changed kitchens tie for the highest count: ${people(max)} managed it in each. Today’s kitchen has ${now.managed}.`);
+    const nothing = !verdict(bundle).recommended && unproven(bundle, top.map((r) => r.design));
+    if (nothing) out.push(nothing);
     const most = top.reduce((a, b) => (b.unsure + b.none > a.unsure + a.none ? b : a));
     if (open(most)) out.push(`But ${open(most)} ${top.length === 1 ? "there" : "in one of them"}, so the real order could be different.`);
   }
@@ -410,8 +477,10 @@ export function stillUnsure(bundle: Bundle): string {
       : "Every person got an answer in the changed kitchens.";
   }
   const said = open(counts(bundle, shown.id));
-  // with nothing stored for today, the reader needs telling which kitchen this is
-  const where = noResults(bundle, today(bundle).id) ? inKitchen(shown) : "";
+  // the reader needs telling which kitchen this is, with nothing stored for today or where
+  // nothing but a tie picked it
+  const tied = !recommendedDesign(bundle) && mostManaged(bundle).length > 1;
+  const where = shown !== today(bundle) && (tied || noResults(bundle, today(bundle).id)) ? inKitchen(shown) : "";
   if (!said) return where ? `Every person got an answer ${where}.` : "Every person got an answer.";
   return where ? `But ${where}, ${said}.` : `But ${said}.`;
 }
@@ -419,14 +488,14 @@ export function stillUnsure(bundle: Bundle): string {
 export function why(bundle: Bundle): string {
   if (verdict(bundle).recommended) return "It is a suggestion from a computer model, not a result from real people.";
   const best = bestDesign(bundle);
+  const nothing = unproven(bundle, [best]);
+  if (nothing) return nothing;
   const unsure = best === today(bundle) && bundle.designs.length > 1
     ? leastSettled(bundle).counts.unsure : counts(bundle, best.id).unsure;
   return unsure * 2 > bundle.bodies.length
     ? "With so many people not sure, no change could be shown to be surely better than today’s kitchen."
     : "No change could be shown to be surely better than today’s kitchen.";
 }
-
-const ARM_TORSO = "arm_against_torso_not_modelled";
 
 /** How many of today's not-sure people the simple body shape alone would keep from a yes. */
 export function armAgainstTorso(bundle: Bundle): number {

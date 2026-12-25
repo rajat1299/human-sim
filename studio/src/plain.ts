@@ -7,7 +7,7 @@ import type { PeopleData } from "./people";
 import { Story, type Choice } from "./story";
 import {
   STATES, STUCK_STEPS, armAgainstTorso, caption, counts, defaultBody, guesses, headline, hint, incomplete, lead, managedCount,
-  noResults, personName, plainName, recommendedDesign, shortestManaged, stateKey, stateOf, stateShort, stature, stuckAt, today, trialOf, unchecked,
+  noResults, personName, plainName, recommendedDesign, shortestManaged, stateKey, stateOf, stateShort, stature, stuckAt, stuckSaid, today, trialOf, unchecked,
   withWhat, CREDIT, type State,
 } from "./words";
 import type { Quality } from "./world";
@@ -104,12 +104,16 @@ export function showPlain(bundle: Bundle, people: PeopleData | null, openStudio:
       h("div", {}, h("h3", {}, "It’s a hint, not an answer"), hint(bundle).map((line) => h("p", {}, line))),
       stuck.length > 0 && h("div", {},
         h("h3", {}, stuck.length * 2 > bodies ? "Why so many “not sure”" : "Why some are “not sure”"),
-        h("p", {}, `In today’s kitchen, ${stuck.length} of ${bodies} are not sure. Here is where the computer got stuck.`),
-        h("ul", { className: "p-stuck" }, where.map(([label, n]) => {
-          const bar = h("span", { className: "p-stuck-bar p-part unsure", "aria-hidden": "true" });
-          bar.style.width = `${(n / stuck.length) * 100}%`;
-          return h("li", {}, h("span", {}, label), h("strong", {}, String(n)), bar);
-        })),
+        // where all stopped at one place, a sentence says it better than a chart
+        new Set(stuck).size === 1
+          ? h("p", {}, `In today’s kitchen, ${stuck.length} of ${bodies} ${stuck.length === 1 ? "is" : "are"} not sure. For ${
+            stuck.length === 1 ? "that one" : "all of them"}, the computer ${stuckSaid(stuck[0])}.`)
+          : [h("p", {}, `In today’s kitchen, ${stuck.length} of ${bodies} are not sure. Here is where the computer got stuck.`),
+            h("ul", { className: "p-stuck" }, where.map(([label, n]) => {
+              const bar = h("span", { className: "p-stuck-bar p-part unsure", "aria-hidden": "true" });
+              bar.style.width = `${(n / stuck.length) * 100}%`;
+              return h("li", {}, h("span", {}, label), h("strong", {}, String(n)), bar);
+            }))],
         arm > 0 && h("p", {}, `For ${arm} of them the computer’s simple body shape can’t tell arm from torso, so it could never say yes.`),
         h("p", {}, "Not sure does not mean they can’t.")),
       (assumed.length > 0 || skipped.length > 0) && h("div", {},

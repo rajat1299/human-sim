@@ -9,7 +9,7 @@ import { paced, poseAt } from "../../studio/src/motion";
 import { carried, gripRest, skeleton, solve } from "../../studio/src/retarget";
 import { placeDecorations } from "../../studio/src/set";
 import {
-  bestDesign, changeFromToday, hint, incomplete, managedCount, plainName, qualifies, stateKey, stateOf, stateShort, stillUnsure,
+  bestDesign, caption, changeFromToday, crowdSeats, hint, incomplete, managedCount, plainName, qualifies, stateKey, stateOf, stateShort, stillUnsure,
   stuckAt, why, withWhat,
 } from "../../studio/src/words";
 import { ANALYTIC, INVENTED, MOTION, SERVICE } from "./playwright.config";
@@ -692,13 +692,13 @@ test.describe("what the plain page may say", () => {
     expect(change.lines).toEqual([
       "The change the simulation suggests: the shelf 10 cm lower.",
       "Another kitchen had a higher count: 3, with the cup 10 cm further forward. It is not the one suggested.",
-      "2 are still not sure and 1 has no result with this change.",
+      "2 are not sure and 1 has no result with this change.",
     ]);
-    expect(stillUnsure(b)).toBe("But 2 are still not sure and 1 has no result.");
+    expect(stillUnsure(b)).toBe("But 2 are not sure and 1 has no result.");
     expect(hint(b).slice(0, 3)).toEqual([
       "The simulation suggests the shelf 10 cm lower: 1 person managed it there. Today’s kitchen has 1.",
       "Another kitchen had a higher count: 3, with the cup 10 cm further forward. It is not the one suggested.",
-      "But 2 are still not sure and 1 has no result with the suggested change.",
+      "But 2 are not sure and 1 has no result with the suggested change.",
     ]);
   });
 
@@ -714,14 +714,92 @@ test.describe("what the plain page may say", () => {
   test("takes its caveats from the changed kitchens where today’s is as high as any", () => {
     const tied = tallied({ base: ["pass", "pass", "pass", "pass"], lower: ["pass", "pass", "pass", "pass"],
       forward: ["pass", "unknown", "unknown", "unknown"] });
-    expect(stillUnsure(tied)).toBe("But in one changed kitchen, 3 are still not sure.");
+    expect(stillUnsure(tied)).toBe("But in one changed kitchen, 3 are not sure.");
     expect(why(tied)).toContain("With so many people not sure");
     expect(changeFromToday(tied).lines).toEqual(["4 people managed it today. One changed kitchen had the same count.",
-      "But in one changed kitchen, 3 are still not sure."]);
+      "But in one changed kitchen, 3 are not sure."]);
     expect(hint(tied).slice(0, 2)).toEqual([
       "With the shelf 10 cm lower the count was the same as today’s: 4 people managed it in each.",
-      "But in one changed kitchen, 3 are still not sure, so a change could still turn out better.",
+      "But in one changed kitchen, 3 are not sure, so a change could still turn out better.",
     ]);
+  });
+
+  test("says why a gain made only of people not sure before proves nothing", () => {
+    const why7 = "were “not sure” in today’s kitchen, not proven unable. So we can’t say the change is what helped them.";
+    const two = tallied({ base: ["pass", "unknown", "unknown", "unknown"], lower: ["pass", "pass", "pass", "unknown"],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(why(two)).toBe(`The 2 extra people ${why7}`);
+    expect(hint(two)[1]).toBe(`The 2 extra people ${why7}`);
+    expect(stillUnsure(two)).toBe("But 1 is not sure.");
+    const one = tallied({ base: ["pass", "unknown", "unknown", "unknown"], lower: ["pass", "pass", "unknown", "unknown"],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(why(one)).toBe(`The 1 extra person ${why7.replace("were", "was")}`);
+    // two kitchens tie: the one shown is named, and neither change is credited
+    const tied = tallied({ base: ["pass", "unknown", "unknown", "unknown"], lower: ["pass", "pass", "unknown", "unknown"],
+      forward: ["pass", "unknown", "pass", "unknown"] });
+    expect(stillUnsure(tied)).toBe("But with the shelf 10 cm lower, 2 are not sure.");
+    // the kitchens add different people, so no number is true of both
+    const tiedWhy = "were “not sure” in today’s kitchen, not proven unable. So we can’t say a change is what helped them.";
+    expect(hint(tied)[1]).toBe(`The extra people in each ${tiedWhy}`);
+    const alike = tallied({ base: ["pass", "unknown", "unknown", "unknown"], lower: ["pass", "pass", "unknown", "unknown"],
+      forward: ["pass", "pass", "unknown", "unknown"] });
+    expect(hint(alike)[1]).toBe(`The 1 extra person ${tiedWhy.replace("were", "was")}`);
+    // where someone who managed it today is lost, the added people are not "extra"
+    const swapped = tallied({ base: ["pass", "pass", "unknown", "unknown"], lower: ["unknown", "pass", "pass", "pass"],
+      forward: ["pass", "unknown", "pass", "pass"] });
+    expect(hint(swapped)[1]).toBe(`The 2 people who managed it only with a change ${tiedWhy}`);
+    const uneven = tallied({ base: ["pass", "pass", "unknown", "unknown"], lower: ["unknown", "pass", "pass", "pass"],
+      forward: ["pass", "pass", "pass", "unknown"] });
+    expect(hint(uneven)[1]).toBe(`The people in each who managed it only with a change ${tiedWhy}`);
+    // someone shown unable today, or nobody gained: the gain is not all doubt
+    const proven = tallied({ base: ["pass", "fail", "unknown", "unknown"], lower: ["pass", "pass", "pass", "unknown"],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(why(proven)).toBe("No change could be shown to be surely better than today’s kitchen.");
+    expect(hint(proven).join(" ")).not.toContain("proven unable");
+    const none = tallied({ base: ["pass", "pass", "unknown", "unknown"], lower: ["pass", "pass", "unknown", "unknown"],
+      forward: ["pass", "unknown", "unknown", "unknown"] });
+    expect(why(none)).toContain("surely better");
+    expect(why(study(true))).toContain("a suggestion from a computer model");
+  });
+
+  test("says when the body shape alone kept a person from a yes", () => {
+    const b = tallied({ base: ["unknown", "pass", "pass", "pass"] });
+    const steps = (take: string) => ["approach", "open", "take"].map((step) =>
+      ({ predicate: `step:${step}`, status: step === "take" ? take : "pass" }));
+    Object.assign(b.trials[0], { checks: steps("pass"), unresolved: ["arm_against_torso_not_modelled"] });
+    const shape = "simple body shape can’t tell this person’s arm from their torso, so it could never say yes.";
+    expect(caption(b, "base", "b1")).toBe(`Person 1, 1.50 m tall: not sure. The computer’s ${shape} That does not mean they can’t.`);
+    b.trials[0].checks = steps("unknown");
+    expect(caption(b, "base", "b1")).toBe(
+      `Person 1, 1.50 m tall: not sure. The computer couldn’t find a way to take out the cup. Its ${shape} That does not mean they can’t.`);
+    b.trials[0].unresolved = [];
+    expect(caption(b, "base", "b1")).not.toContain("torso");
+  });
+
+  test("stands who can’t reach and who newly manages it where they can be seen", () => {
+    const b = study();
+    b.bodies = Array.from({ length: 40 }, (_, i) => ({ id: `b${i + 1}`, measurements_m: { stature: 1.7 } }));
+    // as in a full study: one can't reach, fourteen are not sure today, seven of those manage it with a change
+    const [reach, gained, open] = [34, [8, 11, 15, 18, 28, 29, 32], [2, 5, 13, 19, 23, 30, 31]];
+    const row = (changed: boolean) => b.bodies.map((_: unknown, i: number) => i === reach ? "fail"
+      : open.includes(i) || (!changed && gained.includes(i)) ? "unknown" : "pass");
+    b.trials = [["base", row(false)], ["lower", row(true)], ["forward", row(false)]].flatMap(([design, statuses]) =>
+      (statuses as string[]).map((status, i) => ({ design, body: `b${i + 1}`, policy: "standing", status, checks: [] })));
+    for (const across of [10, 6]) {
+      const seats = crowdSeats(b, 0, across);
+      expect([...seats].sort((x, y) => x - y)).toEqual(b.bodies.map((_: unknown, i: number) => i));
+      const at = (body: number) => seats.indexOf(body);
+      expect(Math.abs(at(reach) - (across - 1) / 2)).toBeLessThan(1);
+      expect(at(0)).toBeLessThan(across);
+      for (const body of gained) expect(at(body)).toBeLessThan(across === 10 ? across : 2 * across);
+      // those not sure are spread over every row behind the front, not run out partway back
+      const behind = [...Array(Math.ceil(40 / across)).keys()].slice(1);
+      const rows = open.map((body) => Math.floor(at(body) / across));
+      for (const row of behind) expect(rows).toContain(row);
+    }
+    // whoever walks out stands in front, even as the only one of many who can't reach
+    expect(crowdSeats(b, reach, 6).indexOf(reach)).toBeLessThan(6);
+    expect(crowdSeats(study(), 2, 10).slice().sort()).toEqual([0, 1, 2, 3]);
   });
 
   test("does not take a verdict from another record for the study’s own", () => {
@@ -779,7 +857,7 @@ test.describe("what the plain page may say", () => {
     expect(changeFromToday(gap).lines.join(" ")).not.toContain("did not manage it there");
 
     const unknownToday = tallied({ forward: ["pass", "unknown", "pass", "pass"] });
-    expect(stillUnsure(unknownToday)).toBe("But with the cup 10 cm further forward, 1 is still not sure.");
+    expect(stillUnsure(unknownToday)).toBe("But with the cup 10 cm further forward, 1 is not sure.");
   });
 
   test("tells only changes to the shelf and the cup", () => {
@@ -897,10 +975,10 @@ test.describe("plain front page of a simulated study", () => {
     await expect(card(page, 3).locator("[aria-current]")).toHaveCount(1);
     await chapter(page, 4);
     await expect(card(page, 4).locator("h2")).toHaveText("1 managed it today. 3 did with this change.");
-    await expect(card(page, 4)).toContainText("1 is still not sure with this change.");
+    await expect(card(page, 4)).toContainText("1 is not sure with this change.");
     await expect(card(page, 4)).toContainText("The highest count was with the cup 10 cm further forward.");
     await chapter(page, 5);
-    await expect(card(page, 5)).toContainText("But 1 is still not sure.");
+    await expect(card(page, 5)).toContainText("But 1 is not sure.");
     await expect(card(page, 5).locator("h2")).toHaveText("We can’t say yet which kitchen works best.");
     // The picture is a function of the scroll position alone: coming back draws it again.
     await chapter(page, 2);
@@ -917,7 +995,7 @@ test.describe("plain front page of a simulated study", () => {
     await expect(card(page, 4).locator("h2")).toHaveText("1 managed it today. 1 did with this change.");
     await expect(card(page, 4)).toContainText("Another kitchen had a higher count: 3, with the cup 10 cm further forward.");
     await chapter(page, 5);
-    await expect(card(page, 5)).toContainText("But 2 are still not sure and 1 has no result.");
+    await expect(card(page, 5)).toContainText("But 2 are not sure and 1 has no result.");
     await chapter(page, 6);
     await expect(page.locator(".s-kitchens button[aria-pressed=true]")).toContainText("Shelf 10 cm lower");
   });
@@ -981,6 +1059,9 @@ test.describe("plain front page of a simulated study", () => {
     await expect(plain(page)).toContainText("The highest count is 3, with the cup 10 cm further forward. Today’s kitchen has 1.");
     await expect(plain(page)).toContainText("Whether the change fits a budget");
     await expect(plain(page)).toContainText("constraint:something_new");
+    // where everyone not sure stopped at one place, a sentence stands for the chart
+    await expect(plain(page)).toContainText("In today’s kitchen, 1 of 4 is not sure. For that one, the computer couldn’t find a way to open the door.");
+    await expect(page.locator("#results .p-stuck")).toHaveCount(0);
     await expect(plain(page)).toContainText("how heavy the cup is (0.3 kg)");
     await expect(plain(page)).not.toContainText("published figures");
   });
