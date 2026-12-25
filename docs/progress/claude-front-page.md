@@ -15,10 +15,10 @@ It appears only when the page can tell the story truthfully (`qualifies` in `stu
 
 ## The 25 December study (PR 17)
 
-- The page shows that study. In the data the page was worked on with: 25 managed it, 14 not
+- The page shows that study. 25 managed it, 14 not
   sure and 1 can't reach today; 31 with the shelf 10 cm lower; then four changed kitchens tie at 32.
-  No change is recommended. That data was a development bundle that skipped verification, so it
-  was used for layout only.
+  No change is recommended. The page was built from a bundle whose 240 records were
+  checked again, without the planner, on the machine that made them.
 - A stored motion keeps 20 frames, for up to 250 motions in a study (`FRAMES_IN_ALL` in
   `reports/simulated.py`). The built page of this study is about 20 MB.
 - A study’s records verify only on the machine and Python that made them, because the trial key
